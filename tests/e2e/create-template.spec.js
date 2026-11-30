@@ -716,6 +716,12 @@ test("create import can save docker compose services as templates", async ({ pag
     "      options:",
     "        syslog-address: udp://127.0.0.1:5514",
     "        tag: \"{{.Name}}\"",
+    "    healthcheck:",
+    "      test: [\"CMD\", \"curl\", \"-f\", \"http://localhost/\"]",
+    "      interval: 30s",
+    "      timeout: 10s",
+    "      retries: 3",
+    "      start_period: 40s",
     "  worker:",
     "    container_name: worker",
     "    image: saashup/worker:latest",
@@ -763,6 +769,7 @@ test("create import can save docker compose services as templates", async ({ pag
     binds: [{ host_path: "/var/run/docker.sock", container_path: "/var/run/docker.sock", read_only: true }],
     log_driver: "syslog",
     log_driver_options: { "syslog-address": "udp://127.0.0.1:5514", tag: "{{.Name}}" },
+    healthcheck: { test: "curl -f http://localhost/", interval: 30, timeout: 10, retries: 3, start_period: 40 },
   });
   expect(templates.worker).toMatchObject({
     dns_name: "worker.staging.example.com",
@@ -775,6 +782,9 @@ test("create import can save docker compose services as templates", async ({ pag
 
   await page.locator("#templateSelect").selectOption("web");
   await expect(page.locator("#version")).toHaveValue("v1.2.3");
+  await expect(page.locator("#healthcheck_test")).toHaveValue("curl -f http://localhost/");
+  await expect(page.locator("#healthcheck_interval")).toHaveValue("30");
+  await expect(page.locator("#healthcheck_retries")).toHaveValue("3");
   await page.locator("#version").fill("v2.0.0");
   page.once("dialog", async (dialog) => {
     expect(dialog.message()).toBe("Template name");

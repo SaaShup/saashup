@@ -403,6 +403,8 @@ test("docker run parser supports quoted values and registry ports", async ({ pag
     "--publish 127.0.0.1:8443:443/tcp",
     "--volume tile-cache:/app/cache:ro",
     "--volume /var/run/docker.sock:/var/run/docker.sock:ro",
+    "--health-cmd \"curl -f http://localhost/ || exit 1\" --health-interval=30s --health-timeout=5s",
+    "--health-retries=3 --health-start-period=40s",
     "registry.example.com:5000/saashup/tile-api:v2.4.1",
   ].join(" ")));
 
@@ -413,6 +415,7 @@ test("docker run parser supports quoted values and registry ports", async ({ pag
     log_driver_options: { "syslog-address": "udp://127.0.0.1:5514", tag: "{{.Name}}" },
     image: "registry.example.com:5000/saashup/tile-api",
     version: "v2.4.1",
+    healthcheck: { test: "curl -f http://localhost/ || exit 1", interval: 30, timeout: 5, retries: 3, start_period: 40 },
   });
   expect(parsed.env).toContainEqual({ key: "PUBLIC_URL", value: "https://tiles.example.com/a?b=c" });
   expect(parsed.labels).toContainEqual({

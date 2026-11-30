@@ -1554,6 +1554,24 @@ input[type="checkbox"]:disabled {
   grid-template-columns: minmax(120px, 0.7fr) minmax(0, 1.4fr) minmax(120px, 1fr) 44px;
 }
 
+.healthcheck-row {
+  grid-template-columns: minmax(180px, 1.6fr) minmax(90px, 0.7fr) minmax(90px, 0.7fr) minmax(80px, 0.6fr) minmax(110px, 0.8fr) 44px;
+  align-items: end;
+}
+
+.healthcheck-row .field-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.healthcheck-row .field-cell label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--button-soft-text);
+}
+
 .mini-check {
   display: inline-flex;
   align-items: center;
@@ -2194,6 +2212,11 @@ input[type="checkbox"]:disabled {
   }
 
   .bind-row {
+    grid-template-columns: 1fr;
+  }
+
+  .logging-row,
+  .healthcheck-row {
     grid-template-columns: 1fr;
   }
 
