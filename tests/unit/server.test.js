@@ -933,6 +933,45 @@ describe("server helpers", () => {
     });
 
     expect(containerConfigPayloadFromForm({
+      instance: "no-healthcheck.example.com",
+      host_id: 7,
+    }, 9).healthcheck).toBeUndefined();
+
+    expect(containerConfigPayloadFromForm({
+      instance: "healthcheck.example.com",
+      host_id: 7,
+      healthcheck_test: "curl -f http://localhost/ || exit 1",
+    }, 9).healthcheck).toEqual({
+      test: ["CMD-SHELL", "curl -f http://localhost/ || exit 1"],
+      interval: 30,
+      timeout: 30,
+      retries: 3,
+      start_period: 0,
+    });
+
+    expect(containerConfigPayloadFromForm({
+      instance: "custom-healthcheck.example.com",
+      host_id: 7,
+      healthcheck_test: "curl -f http://localhost/",
+      healthcheck_interval: "15",
+      healthcheck_timeout: "5",
+      healthcheck_retries: "2",
+      healthcheck_start_period: "40",
+    }, 9).healthcheck).toEqual({
+      test: ["CMD-SHELL", "curl -f http://localhost/"],
+      interval: 15,
+      timeout: 5,
+      retries: 2,
+      start_period: 40,
+    });
+
+    expect(containerConfigPayloadFromForm({
+      instance: "blank-healthcheck.example.com",
+      host_id: 7,
+      healthcheck_test: "   ",
+    }, 9).healthcheck).toBeUndefined();
+
+    expect(containerConfigPayloadFromForm({
       instance: "owned.example.com",
       host_id: 7,
       var_env_key: ["SAASHUP_OWNER", "APP_ENV"],

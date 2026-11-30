@@ -101,6 +101,8 @@ const envList = document.getElementById("envList");
 const addEnvBtn = document.getElementById("addEnvBtn");
 const loggingList = document.getElementById("loggingList");
 const addLoggingBtn = document.getElementById("addLoggingBtn");
+const healthcheckList = document.getElementById("healthcheckList");
+const addHealthcheckBtn = document.getElementById("addHealthcheckBtn");
 const labelList = document.getElementById("labelList");
 const addLabelBtn = document.getElementById("addLabelBtn");
 const portList = document.getElementById("portList");
@@ -239,6 +241,13 @@ const defaultLogDriver = "syslog";
 const defaultLogDriverOptions = {
   "syslog-address": "udp://127.0.0.1:5514",
   tag: "{{.Name}}",
+};
+const defaultHealthcheck = {
+  test: "",
+  interval: 30,
+  timeout: 30,
+  retries: 3,
+  start_period: 0,
 };
 const sidebarCollapsedStorageKey = "sidebar_collapsed";
 
@@ -460,7 +469,7 @@ const actions = {
     description: "Create and manage reusable instance templates.",
     submitLabel: "Create instance",
     buttonClass: "btn btn-primary",
-    fields: ["config_profile", "network", "traefik", "logging", "max_instances", "images_to_keep", "registry_webhook_secret", "image", "version", "env_vars", "labels", "ports", "volumes", "binds"],
+    fields: ["config_profile", "network", "traefik", "logging", "healthcheck", "max_instances", "images_to_keep", "registry_webhook_secret", "image", "version", "env_vars", "labels", "ports", "volumes", "binds"],
   },
   workflow: {
     endpoint: "",
@@ -562,6 +571,7 @@ const allFieldNames = [
   "network",
   "traefik",
   "logging",
+  "healthcheck",
   "all_hosts",
   "saashup_enabled",
   "instance",
@@ -3045,6 +3055,43 @@ function setLoggingRow(template = null) {
   syncLoggingControls();
 }
 
+function healthcheckRow() {
+  return healthcheckList?.querySelector(".healthcheck-row") || null;
+}
+
+function isHealthcheckVisible() {
+  return Boolean(healthcheckRow() && !healthcheckRow().classList.contains("hidden"));
+}
+
+function syncHealthcheckControls() {
+  const row = healthcheckRow();
+  const wrapper = healthcheckList?.closest("[data-field]");
+  const fieldVisible = Boolean(wrapper && !wrapper.classList.contains("hidden"));
+  const rowVisible = Boolean(row && !row.classList.contains("hidden"));
+
+  row?.querySelectorAll("input, button").forEach((control) => {
+    control.disabled = !fieldVisible || !rowVisible;
+  });
+  if (addHealthcheckBtn) addHealthcheckBtn.disabled = !fieldVisible || rowVisible;
+}
+
+function setHealthcheckRow(template = null) {
+  const row = healthcheckRow();
+  if (!row) return;
+
+  const enabled = Boolean(template?.healthcheck);
+  row.classList.toggle("hidden", !enabled);
+
+  const healthcheck = normalizeHealthcheck(template?.healthcheck);
+  setFieldValue("healthcheck_test", enabled ? healthcheck.test : "");
+  setFieldValue("healthcheck_interval", enabled ? healthcheck.interval : "");
+  setFieldValue("healthcheck_timeout", enabled ? healthcheck.timeout : "");
+  setFieldValue("healthcheck_retries", enabled ? healthcheck.retries : "");
+  setFieldValue("healthcheck_start_period", enabled ? healthcheck.start_period : "");
+
+  syncHealthcheckControls();
+}
+
 function addEnvRow(key = "", value = "") {
   if (!envList) return;
 
@@ -4168,6 +4215,7 @@ function setAction(actionName, { skipAutoRefresh = false } = {}) {
     });
   });
   syncLoggingControls();
+  syncHealthcheckControls();
 
   if (refreshInstancesBtn && visibleFields.has("instance") && !isCreateFormAction(actionName)) {
     refreshInstancesBtn.disabled = false;
@@ -4260,6 +4308,7 @@ function clearActionFields() {
   clearVolumeRows();
   clearBindRows();
   setLoggingRow({ log_driver: defaultLogDriver, log_driver_options: defaultLogDriverOptions });
+  setHealthcheckRow(null);
   if (!isEnrollPage && !isOrderPage) {
     syncCreateNetwork();
   }
@@ -4722,6 +4771,18 @@ function parseDockerRun(command) {
     } else if (option === "--log-opt") {
       const [key, value] = splitOptionValue(readValue());
       if (key) parsed.log_driver_options = { ...plainObject(parsed.log_driver_options), [key]: value };
+    } else if (option === "--health-cmd") {
+      parsed.healthcheck = { ...plainObject(parsed.healthcheck), test: readValue() };
+    } else if (option === "--health-interval") {
+      parsed.healthcheck = { ...plainObject(parsed.healthcheck), interval: composeDurationSeconds(readValue()) };
+    } else if (option === "--health-timeout") {
+      parsed.healthcheck = { ...plainObject(parsed.healthcheck), timeout: composeDurationSeconds(readValue()) };
+    } else if (option === "--health-retries") {
+      parsed.healthcheck = { ...plainObject(parsed.healthcheck), retries: Number(readValue()) };
+    } else if (option === "--health-start-period") {
+      parsed.healthcheck = { ...plainObject(parsed.healthcheck), start_period: composeDurationSeconds(readValue()) };
+    } else if (option === "--no-healthcheck") {
+      parsed.healthcheck = null;
     } else if (option === "-e" || option === "--env") {
       const [key, value] = splitOptionValue(readValue());
       if (key) parsed.env.push({ key, value });
@@ -4748,6 +4809,8 @@ function parseDockerRun(command) {
 
     i += 1;
   }
+
+  if (!parsed.healthcheck?.test) delete parsed.healthcheck;
 
   applySaashupTemplateLabels(parsed);
   return parsed;
@@ -4898,6 +4961,26 @@ function templateLogDriverOptions(template = {}) {
   return normalizeLogDriverOptions(template.log_driver_options || template.log_options || template.logging_options);
 }
 
+function normalizeHealthcheck(healthcheck = {}) {
+  const data = plainObject(healthcheck);
+  const test = Array.isArray(data.test)
+    ? data.test.filter((part) => part !== "CMD" && part !== "CMD-SHELL").join(" ")
+    : String(data.test ?? "");
+
+  return {
+    test: test.trim(),
+    interval: Number(data.interval ?? defaultHealthcheck.interval) || defaultHealthcheck.interval,
+    timeout: Number(data.timeout ?? defaultHealthcheck.timeout) || defaultHealthcheck.timeout,
+    retries: Number(data.retries ?? defaultHealthcheck.retries) || defaultHealthcheck.retries,
+    start_period: Number(data.start_period ?? defaultHealthcheck.start_period) || 0,
+  };
+}
+
+function templateHealthcheck(template = {}) {
+  const healthcheck = normalizeHealthcheck(template.healthcheck);
+  return healthcheck.test ? healthcheck : null;
+}
+
 function normalizeCreateTemplate(template) {
   const normalized = { ...plainObject(template) };
   normalized.labels = Array.isArray(normalized.labels) ? normalized.labels.map((label) => ({ ...plainObject(label) })) : [];
@@ -4906,6 +4989,9 @@ function normalizeCreateTemplate(template) {
   normalized.images_to_keep = templateImagesToKeepValue(normalized);
   normalized.log_driver = String(Object.hasOwn(normalized, "log_driver") ? normalized.log_driver : defaultLogDriver).trim();
   normalized.log_driver_options = normalized.log_driver ? templateLogDriverOptions(normalized) : {};
+  const healthcheck = templateHealthcheck(normalized);
+  if (healthcheck) normalized.healthcheck = healthcheck;
+  else delete normalized.healthcheck;
   return applySaashupTemplateLabels(normalized);
 }
 
@@ -4942,6 +5028,7 @@ function templateLooksLikeTemplate(template) {
     "log_driver_options",
     "log_options",
     "logging_options",
+    "healthcheck",
     "ports",
     "labels",
     "env",
@@ -5121,6 +5208,63 @@ function parseComposeLogging(blockLines) {
   return logging;
 }
 
+function composeDurationSeconds(value) {
+  const text = yamlScalar(value);
+  const match = text.match(/^(\d+(?:\.\d+)?)(ms|s|m|h)?$/);
+  if (!match) return undefined;
+  const amount = Number(match[1]);
+  const multiplier = { ms: 0.001, s: 1, m: 60, h: 3600 }[match[2] || "s"];
+  return Math.round(amount * multiplier);
+}
+
+function composeHealthcheckTest(value) {
+  const inlineItems = splitYamlInlineList(value);
+  if (inlineItems.length) return inlineItems.filter((part) => part !== "CMD" && part !== "CMD-SHELL").join(" ");
+  return yamlScalar(value);
+}
+
+function parseComposeHealthcheck(inlineValue, blockLines) {
+  const healthcheck = {};
+  let testIndent = null;
+  const testItems = [];
+
+  blockLines.forEach(({ indent, text }) => {
+    const line = stripYamlComment(text).trim();
+    if (!line) return;
+
+    if (testIndent !== null && indent > testIndent) {
+      if (line.startsWith("- ")) testItems.push(yamlScalar(line.slice(2)));
+      return;
+    }
+    testIndent = null;
+
+    const match = line.match(/^([A-Za-z0-9_.-]+):\s*(.*)$/);
+    if (!match) return;
+    const [, key, value] = match;
+
+    if (key === "test") {
+      if (yamlScalar(value)) healthcheck.test = composeHealthcheckTest(value);
+      else testIndent = indent;
+    } else if (key === "interval") {
+      healthcheck.interval = composeDurationSeconds(value);
+    } else if (key === "timeout") {
+      healthcheck.timeout = composeDurationSeconds(value);
+    } else if (key === "start_period") {
+      healthcheck.start_period = composeDurationSeconds(value);
+    } else if (key === "retries") {
+      healthcheck.retries = Number(yamlScalar(value));
+    } else if (key === "disable") {
+      healthcheck.disable = yamlScalar(value) === "true";
+    }
+  });
+
+  if (testItems.length) healthcheck.test = testItems.filter((part) => part !== "CMD" && part !== "CMD-SHELL").join(" ");
+  if (!Object.keys(healthcheck).length) return null;
+  if (healthcheck.disable) return null;
+  delete healthcheck.disable;
+  return healthcheck.test ? healthcheck : null;
+}
+
 function parseComposeService(lines, serviceIndent, profileName = selectedProfileCredentials().profile) {
   const template = {
     config_profile: profileName,
@@ -5171,6 +5315,9 @@ function parseComposeService(lines, serviceIndent, profileName = selectedProfile
       template.binds = mounts.binds;
     } else if (key === "logging") {
       Object.assign(template, parseComposeLogging(blockLines));
+    } else if (key === "healthcheck") {
+      const healthcheck = parseComposeHealthcheck(inlineValue, blockLines);
+      if (healthcheck) template.healthcheck = healthcheck;
     }
   }
 
@@ -5423,6 +5570,7 @@ function currentCreateTemplate() {
   const credentials = selectedProfileCredentials();
   const existingTemplate = createTemplates[selectedTemplateName()] || {};
   const logDriver = isLoggingVisible() ? fieldValue("log_driver").trim() : "";
+  const healthcheckTest = isHealthcheckVisible() ? fieldValue("healthcheck_test").trim() : "";
 
   return {
     config_profile: credentials.profile,
@@ -5440,6 +5588,15 @@ function currentCreateTemplate() {
       "syslog-address": fieldValue("log_syslog_address").trim() || defaultLogDriverOptions["syslog-address"],
       tag: fieldValue("log_syslog_tag").trim() || defaultLogDriverOptions.tag,
     }) : {},
+    ...(healthcheckTest ? {
+      healthcheck: {
+        test: healthcheckTest,
+        interval: Number(fieldValue("healthcheck_interval")) || defaultHealthcheck.interval,
+        timeout: Number(fieldValue("healthcheck_timeout")) || defaultHealthcheck.timeout,
+        retries: Number(fieldValue("healthcheck_retries")) || defaultHealthcheck.retries,
+        start_period: Number(fieldValue("healthcheck_start_period")) || 0,
+      },
+    } : {}),
     image: fieldValue("image"),
     version: fieldValue("version") || existingTemplate.version,
     ...(templateCreatorEmailWrap && !templateCreatorEmailWrap.classList.contains("hidden") && !templateCreatorEmail?.disabled
@@ -5472,6 +5629,7 @@ function applyCreateTemplate(template) {
   setFieldValue("network", template.network || fieldValue("network"));
   setFieldValue("traefik", template.traefik ?? true);
   setLoggingRow(template.log_driver ? template : null);
+  setHealthcheckRow(template);
   setFieldValue("all_hosts", template.all_hosts ?? false);
   setFieldValue("saashup_enabled", template.saashup_enabled ?? true);
   setFieldValue("max_instances", templateMaxInstancesValue(template));
@@ -6004,6 +6162,7 @@ async function applyDockerRunCommand() {
   syncCreateVersion();
   if (parsed.version) setFieldValue("version", parsed.version);
   setLoggingRow(parsed.log_driver ? parsed : { log_driver: defaultLogDriver, log_driver_options: defaultLogDriverOptions });
+  setHealthcheckRow(parsed.healthcheck ? parsed : null);
 
   setRepeatRows(parsed.env, clearEnvRows, addEnvRow, { key: "var_env_key", value: "var_env_value" });
   setRepeatRows(parsed.labels, clearLabelRows, addLabelRow, { key: "label_key", value: "label_value" });
@@ -6474,6 +6633,7 @@ function workflowCreateBody(template, templateName) {
     body.set("log_driver", template.log_driver);
     body.set("log_driver_options", JSON.stringify(templateLogDriverOptions(template)));
   }
+  appendHealthcheckBody(body, template);
 
   appendWorkflowPairs(body, template.env || [], "var_env_key", "var_env_value", ["key", "var_name", "name"], ["value"]);
   appendWorkflowPairs(body, template.labels || [], "label_key", "label_value", ["key"], ["value"]);
@@ -6499,12 +6659,24 @@ function clearBodyKeys(body, keys) {
   keys.forEach((key) => body.delete(key));
 }
 
+function appendHealthcheckBody(body, template) {
+  const healthcheck = templateHealthcheck(template);
+  if (!healthcheck) return;
+  body.set("healthcheck_test", healthcheck.test);
+  body.set("healthcheck_interval", String(healthcheck.interval));
+  body.set("healthcheck_timeout", String(healthcheck.timeout));
+  body.set("healthcheck_retries", String(healthcheck.retries));
+  body.set("healthcheck_start_period", String(healthcheck.start_period));
+}
+
 function appendCreateTemplateBody(body, template, templateName = "") {
   template = normalizeCreateTemplate(template);
   const instanceName = String(body.get("instance") || template.instance || templateName || "").trim();
   const versionOverride = String(body.get("version") || "").trim();
   const templateKeys = [
-    "network", "log_driver", "log_driver_options", "log_syslog_address", "log_syslog_tag", "traefik", "saashup_enabled", "max_instances", "images_to_keep", "registry_webhook_secret",
+    "network", "log_driver", "log_driver_options", "log_syslog_address", "log_syslog_tag",
+    "healthcheck_test", "healthcheck_interval", "healthcheck_timeout", "healthcheck_retries", "healthcheck_start_period",
+    "traefik", "saashup_enabled", "max_instances", "images_to_keep", "registry_webhook_secret",
     "image", "version", "var_env_key", "var_env_value", "label_key", "label_value", "port_value",
     "volume_source", "volume_name", "bind_host_path", "bind_container_path", "bind_read_only",
   ];
@@ -6514,6 +6686,7 @@ function appendCreateTemplateBody(body, template, templateName = "") {
     body.set("log_driver", template.log_driver);
     body.set("log_driver_options", JSON.stringify(templateLogDriverOptions(template)));
   }
+  appendHealthcheckBody(body, template);
   body.set("traefik", template.traefik === false ? "false" : "true");
   body.set("saashup_enabled", template.saashup_enabled === false ? "false" : "true");
   body.set("max_instances", String(templateMaxInstancesValue(template)));
@@ -7259,6 +7432,18 @@ loggingList?.addEventListener("click", (event) => {
 addLoggingBtn?.addEventListener("click", () => {
   setLoggingRow({ log_driver: defaultLogDriver, log_driver_options: defaultLogDriverOptions });
   loggingRow()?.querySelector("input")?.focus();
+});
+
+healthcheckList?.addEventListener("click", (event) => {
+  const button = event.target.closest(".repeat-remove");
+  if (!button || button.disabled) return;
+
+  setHealthcheckRow(null);
+});
+
+addHealthcheckBtn?.addEventListener("click", () => {
+  setHealthcheckRow({ healthcheck: defaultHealthcheck });
+  healthcheckRow()?.querySelector("input")?.focus();
 });
 
 labelList?.addEventListener("click", (event) => {

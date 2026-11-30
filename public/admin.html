@@ -523,6 +523,36 @@
                 </div>
                 <button type="button" class="btn btn-secondary repeat-add" id="addLoggingBtn">+ Add logging</button>
               </div>
+
+              <div class="field repeat-field" data-field="healthcheck">
+                <span>Healthcheck</span>
+                <div class="repeat-list" id="healthcheckList">
+                  <div class="repeat-row healthcheck-row hidden">
+                    <div class="field-cell">
+                      <label for="healthcheck_test">Test command</label>
+                      <input type="text" id="healthcheck_test" name="healthcheck_test" placeholder="curl -f http://localhost/ || exit 1" aria-label="Healthcheck test command">
+                    </div>
+                    <div class="field-cell">
+                      <label for="healthcheck_interval">Interval (s)</label>
+                      <input type="number" id="healthcheck_interval" name="healthcheck_interval" min="0" placeholder="30" aria-label="Healthcheck interval (seconds)">
+                    </div>
+                    <div class="field-cell">
+                      <label for="healthcheck_timeout">Timeout (s)</label>
+                      <input type="number" id="healthcheck_timeout" name="healthcheck_timeout" min="0" placeholder="30" aria-label="Healthcheck timeout (seconds)">
+                    </div>
+                    <div class="field-cell">
+                      <label for="healthcheck_retries">Retries</label>
+                      <input type="number" id="healthcheck_retries" name="healthcheck_retries" min="0" placeholder="3" aria-label="Healthcheck retries">
+                    </div>
+                    <div class="field-cell">
+                      <label for="healthcheck_start_period">Start period (s)</label>
+                      <input type="number" id="healthcheck_start_period" name="healthcheck_start_period" min="0" placeholder="0" aria-label="Healthcheck start period (seconds)">
+                    </div>
+                    <button type="button" class="icon-btn repeat-remove" id="removeHealthcheckBtn" aria-label="Remove healthcheck">&times;</button>
+                  </div>
+                </div>
+                <button type="button" class="btn btn-secondary repeat-add" id="addHealthcheckBtn">+ Add healthcheck</button>
+              </div>
             </div>
 
             <div class="form-actions">
@@ -674,9 +704,11 @@
             <p><strong>Docker run import</strong> reads: the image and tag, <code>--name</code>,
               <code>--network</code>/<code>--net</code>, <code>-e</code>/<code>--env</code>,
               <code>-l</code>/<code>--label</code>, <code>-v</code>/<code>--volume</code> and <code>--mount</code>
-              (bind mounts and named volumes), <code>--log-driver</code>/<code>--log-opt</code>. Only the
-              <strong>first</strong> <code>-p</code>/<code>--publish</code> flag is kept if there are several.
-              Everything else (<code>--restart</code>, <code>--hostname</code>, <code>--user</code>,
+              (bind mounts and named volumes), <code>--log-driver</code>/<code>--log-opt</code>,
+              <code>--health-cmd</code>, <code>--health-interval</code>, <code>--health-timeout</code>,
+              <code>--health-retries</code>, <code>--health-start-period</code> and <code>--no-healthcheck</code>.
+              Only the <strong>first</strong> <code>-p</code>/<code>--publish</code> flag is kept if there are
+              several. Everything else (<code>--restart</code>, <code>--hostname</code>, <code>--user</code>,
               <code>--workdir</code>, <code>--entrypoint</code>, <code>--pull</code>, <code>--env-file</code>,
               <code>--add-host</code>, <code>--dns</code>, and any other flag) is read but has no effect on the
               template.
@@ -684,14 +716,16 @@
             <p><strong>Docker Compose import</strong> reads, per service: <code>image</code>,
               <code>container_name</code>, <code>networks</code> (name of the first network only),
               <code>environment</code>/<code>env</code>, <code>labels</code>, <code>ports</code>,
-              <code>volumes</code> (bind and named volumes, short syntax) and <code>logging</code>. One template
-              is created per service, in the order they appear in the file, and that order is also what the
-              Workflow feature replays.
+              <code>volumes</code> (bind and named volumes, short syntax), <code>logging</code> and
+              <code>healthcheck</code> (<code>test</code> as a list or a plain string, <code>interval</code>,
+              <code>timeout</code>, <code>retries</code>, <code>start_period</code>; a <code>disable: true</code>
+              healthcheck is imported as "no healthcheck"). One template is created per service, in the order they
+              appear in the file, and that order is also what the Workflow feature replays.
             </p>
             <p>
               The following are <strong>not supported</strong> and are always ignored: <code>depends_on</code>
               (including <code>condition:</code> such as <code>service_completed_successfully</code> — there is no
-              "run once before the others" / migration-style ordering), <code>healthcheck</code>, top-level
+              "run once before the others" / migration-style ordering), top-level
               <code>networks:</code> definitions (so a network's <code>internal: true</code> or any other
               network-level option is never read, only the network name used in a service), and top-level
               <code>volumes:</code> definitions (so <code>external: true</code> has no special handling — an
