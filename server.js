@@ -98,6 +98,14 @@ const oidcAuth = createOidcAuth({
   sessionSecret: oidc.sessionSecret,
 });
 
+const publicBaseUrl = (() => {
+  try {
+    return new URL(oidc.redirectUri).origin;
+  } catch {
+    return "";
+  }
+})();
+
 const metrics = createMetrics();
 const { readState, writeState, logLine } = createStateStore(dataPath);
 const { isAdminAllowed, selectedProfileConfig } = createAuthHelpers({ adminAllowedEmails, readState });
@@ -1008,8 +1016,10 @@ registerRegistryWebhookRoutes(app, {
 registerSystemRoutes(app, {
   authUserFromRequest,
   canCreatePublicImage,
+  dataPath,
   oidcAuth,
   packageJson,
+  publicBaseUrl,
   publicPath,
   readState,
   requireAdmin,
