@@ -352,6 +352,10 @@ const profileFieldHelp = {
     title: "Footer text",
     body: "Optional text shown in the footer of the customer pages instead of \"SaaShup © 2026\".",
   },
+  error_page_branding: {
+    title: "404 error page branding",
+    body: "When checked, this branding's logo, colors, background and footer are used on the fallback 404 page Traefik serves for unmatched hosts. Only one branding can be used for that page at a time.",
+  },
   operate_action: {
     title: "Action",
     body: "Choose the container operation to request. Start, stop, restart and kill can be applied to one instance or to all containers using the selected image version.",
@@ -449,7 +453,7 @@ const actions = {
     description: "Create reusable brandings (logo, colors, texts) and attach them to profiles from the Profiles form.",
     submitLabel: "Save branding",
     buttonClass: "btn btn-primary",
-    fields: ["branding_select", "branding_name", "brand_logo", "brand_primary", "brand_secondary", "brand_background", "brand_welcome", "brand_url", "brand_footer"],
+    fields: ["branding_select", "branding_name", "brand_logo", "brand_primary", "brand_secondary", "brand_background", "brand_welcome", "brand_url", "brand_footer", "error_page_branding"],
   },
   create: {
     endpoint: "/create",
@@ -2175,6 +2179,7 @@ async function handleBrandImageSelection(kindName) {
 let savedBrandings = {};
 let savedBrandingLimit = Infinity;
 let brandingsLoaded = false;
+let errorPageBranding = "";
 
 const brandingFieldNames = ["brand_logo", "brand_primary", "brand_secondary", "brand_background", "brand_welcome", "brand_url", "brand_footer"];
 
@@ -2207,9 +2212,11 @@ async function loadBrandings({ force = false } = {}) {
     const data = plainObject(await response.json());
     savedBrandings = plainObject(data.brandings);
     savedBrandingLimit = Number.isInteger(data.limit) && data.limit >= 0 ? data.limit : Infinity;
+    errorPageBranding = String(data.error_page_branding || "").trim();
     brandingsLoaded = true;
   } catch {
     savedBrandings = {};
+    errorPageBranding = "";
   }
   updateBrandingOptions();
   setFieldValue("profile_branding", profileCredentials(currentConfigProfile).branding);
@@ -2219,6 +2226,11 @@ function applyBrandingToFields(name = "") {
   const branding = plainObject(savedBrandings[name]);
   setFieldValue("branding_name", name);
   brandingFieldNames.forEach((fieldName) => setFieldValue(fieldName, branding[fieldName] || ""));
+  const errorPageCheckbox = field("error_page_branding");
+  if (errorPageCheckbox) {
+    errorPageCheckbox.checked = Boolean(name) && name === errorPageBranding;
+    errorPageCheckbox.disabled = !name;
+  }
   renderBrandSwatches([]);
   updateBrandColorPreviews();
   resetBrandUploads();
@@ -2362,10 +2374,31 @@ async function deleteBranding() {
     delete savedBrandings[name];
     updateBrandingOptions();
     applyBrandingToFields("");
+    if (errorPageBranding === name) errorPageBranding = "";
     await loadSavedConfig();
     setNotice(`Branding "${name}" deleted`, "success");
   } catch (error) {
     setNotice(`Branding delete failed: ${error.message || "unknown error"}`, "error");
+  }
+}
+
+async function toggleErrorPageBranding(checked) {
+  const name = fieldValue("branding_select").trim();
+  if (!name) return;
+  const checkbox = field("error_page_branding");
+  try {
+    const response = await fetch("/admin/error-page-branding", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ name: checked ? name : "" }),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    errorPageBranding = String(data.error_page_branding || "").trim();
+    setNotice(checked ? `Branding "${name}" now styles the 404 error page` : `Branding "${name}" no longer styles the 404 error page`, "success");
+  } catch (error) {
+    if (checkbox) checkbox.checked = !checked;
+    setNotice(`404 error page branding update failed: ${error.message || "unknown error"}`, "error");
   }
 }
 
@@ -7857,6 +7890,7 @@ document.getElementById("brandButtonSnippet")?.addEventListener("input", () => {
 });
 document.getElementById("copyBrandButtonBtn")?.addEventListener("click", copyBrandButtonSnippet);
 field("branding_select")?.addEventListener("change", () => applyBrandingToFields(fieldValue("branding_select")));
+field("error_page_branding")?.addEventListener("change", (event) => toggleErrorPageBranding(event.target.checked));
 deleteBrandingBtn?.addEventListener("click", deleteBranding);
 Object.entries(brandUploadKinds).forEach(([kindName, kind]) => {
   document.getElementById(kind.uploadBtnId)?.addEventListener("click", () => document.getElementById(kind.fileInputId)?.click());
