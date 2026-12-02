@@ -400,7 +400,24 @@ function registerConfigRoutes(app, {
     }));
   });
   app.get("/admin/brandings", requireAdmin, (req, res) => {
-    res.json({ brandings: plainObject(readState().brandings), limit: brandingLimit });
+    const state = readState();
+    res.json({
+      brandings: plainObject(state.brandings),
+      limit: brandingLimit,
+      error_page_branding: String(state.error_page_branding || ""),
+    });
+  });
+  app.post("/admin/error-page-branding", requireAdmin, (req, res) => {
+    const name = String(plainObject(req.body).name || "").trim();
+    if (name && !Object.hasOwn(plainObject(readState().brandings), name)) {
+      res.status(400).json({ error: "Unknown branding" });
+      return;
+    }
+    writeState((state) => {
+      state.error_page_branding = name;
+      return state;
+    });
+    res.json({ error_page_branding: name });
   });
   app.post("/admin/brandings", requireAdmin, (req, res) => {
     const body = plainObject(req.body);
@@ -487,6 +504,7 @@ function registerConfigRoutes(app, {
         }
       });
       state.config = { ...config, profiles };
+      if (String(state.error_page_branding || "").trim() === name) state.error_page_branding = "";
       return state;
     });
     res.json({ deleted: name });

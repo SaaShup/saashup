@@ -868,6 +868,45 @@ describe("server routes", () => {
     });
   });
 
+  test("serves the branded 404 error page unauthenticated", async () => {
+    const { request } = await loadServer();
+
+    await request.get("/api/error-pages/404").expect(404).expect((res) => {
+      expect(res.text).toContain("404 not found");
+      expect(res.text).toContain("SaaShup");
+    });
+  });
+
+  test("404 error page uses the branding selected as the error page style", async () => {
+    const { request } = await loadServer({ adminEmails: "allowed@example.com" });
+    const asAdmin = (req) => req.set("x-auth-request-email", "allowed@example.com");
+
+    await asAdmin(request.post("/admin/brandings")).send({
+      name: "acme",
+      brand_primary: "#e11d48",
+      brand_footer: "Acme Inc.",
+      brand_url: "https://acme.example.com",
+    }).expect(200);
+
+    await request.get("/api/error-pages/404").expect(404).expect((res) => {
+      expect(res.text).not.toContain("Acme Inc.");
+    });
+
+    await asAdmin(request.post("/admin/error-page-branding")).send({ name: "acme" }).expect(200);
+
+    await request.get("/api/error-pages/404").expect(404).expect((res) => {
+      expect(res.text).toContain("#e11d48");
+      expect(res.text).toContain("Acme Inc.");
+      expect(res.text).toContain("https://acme.example.com");
+    });
+
+    await asAdmin(request.delete("/admin/brandings/acme")).expect(200);
+
+    await request.get("/api/error-pages/404").expect(404).expect((res) => {
+      expect(res.text).not.toContain("Acme Inc.");
+    });
+  });
+
   test("session user reports public image permission from env only", async () => {
     const disabled = await loadServer({ adminEmails: "allowed@example.com", publicImage: "false" });
     await disabled.request.get("/session/user").set("x-auth-request-email", "buyer@example.com").expect(200).expect((res) => {

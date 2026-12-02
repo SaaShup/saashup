@@ -1,3 +1,4 @@
+const fs = require("fs");
 const path = require("path");
 
 function sendNoCachePage(publicPath, res, fileName) {
@@ -7,11 +8,75 @@ function sendNoCachePage(publicPath, res, fileName) {
   res.sendFile(path.join(publicPath, fileName));
 }
 
+function escapeHtml(value) {
+  return String(value || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function hexColorValue(value) {
+  const hex = String(value || "").trim().toLowerCase();
+  return /^#[0-9a-f]{6}$/.test(hex) ? hex : "";
+}
+
+function httpUrlValue(value) {
+  const url = String(value || "").trim();
+  return /^https?:\/\/\S+$/i.test(url) ? url : "";
+}
+
+function hexToRgb(hex) {
+  const value = hexColorValue(hex) || "#246bfe";
+  return [1, 3, 5].map((offset) => parseInt(value.slice(offset, offset + 2), 16));
+}
+
+const defaultLogo = `<svg viewBox="0 0 512 476" aria-hidden="true">
+        <g>
+          <polygon fill="#6fb2f3" points="90.98 200.38 169.87 164.38 248.51 200.38 170.89 238 90.98 200.38"/>
+          <polygon fill="#1b82e5" points="248.51 275.45 169.74 311.4 170.89 238 248.51 200.38 248.51 275.45"/>
+          <polygon fill="#268aeb" points="169.74 90.85 169.87 164.38 248.51 200.38 248.51 128.13 169.74 90.85"/>
+          <polygon fill="#6fb2f3" points="248.51 54.34 169.74 90.85 248.51 128.13 327.91 90.85 248.51 54.34"/>
+          <polygon fill="#4ea3f5" points="327.91 164.38 327.91 90.85 248.51 128.13 248.51 200.38 327.91 164.38"/>
+          <polygon fill="#0979e6" points="327.91 237.5 327.91 164.38 248.51 200.38 248.51 275.45 327.91 237.5"/>
+          <polygon fill="#6fb2f3" points="327.91 90.85 406.04 128.13 327.91 164.38 327.91 90.85"/>
+          <polygon fill="#05539e" points="406.04 201.19 406.04 128.13 327.91 164.38 327.91 237.5 406.04 201.19"/>
+          <polygon fill="#268aeb" points="169.74 311.4 170.89 238 90.98 200.38 90.98 273.91 169.74 311.4"/>
+        </g>
+      </svg>
+      <span>SaaShup</span>`;
+
+function renderError404Html(publicPath, branding) {
+  const data = branding && typeof branding === "object" ? branding : {};
+  const accent = hexColorValue(data.brand_primary) || "#246bfe";
+  const href = httpUrlValue(data.brand_url) || "https://saashup.com";
+  const logo = String(data.brand_logo || "").trim();
+  const footer = String(data.brand_footer || "").trim();
+  const background = String(data.brand_background || "").trim();
+
+  const logoHtml = logo
+    ? `<img src="${escapeHtml(logo)}" alt="Logo">`
+    : defaultLogo;
+  const footerHtml = footer ? `<p class="footer">${escapeHtml(footer)}</p>` : "";
+  const [r, g, b] = hexToRgb(accent);
+  const bodyBackground = background
+    ? `url("${encodeURI(background)}") center / cover no-repeat, #f4f7fb`
+    : `radial-gradient(circle at top left, rgba(${r}, ${g}, ${b}, 0.12), transparent 32rem), #f4f7fb`;
+
+  return fs.readFileSync(path.join(publicPath, "error-404.html"), "utf8")
+    .replace("__BODY_BACKGROUND__", bodyBackground)
+    .replace("__ACCENT_COLOR__", accent)
+    .replace("__BRAND_HREF__", escapeHtml(href))
+    .replace("__BRAND_LOGO__", logoHtml)
+    .replace("__FOOTER__", footerHtml);
+}
+
 function registerSystemRoutes(app, {
   authUserFromRequest,
   oidcAuth,
   packageJson,
   publicPath,
+  readState,
   requireAdmin,
   isAdminAllowed,
   canCreatePublicImage,
@@ -30,6 +95,12 @@ function registerSystemRoutes(app, {
   app.get("/oidc/callback", oidcAuth.callback);
   app.get("/logout", (req, res, next) => Promise.resolve(oidcAuth.logout(req, res)).catch(next));
   app.get("/version", (req, res) => res.json({ name: packageJson.name, version: packageJson.version }));
+  app.get("/api/error-pages/404", (req, res) => {
+    const state = readState();
+    const brandingName = String(state.error_page_branding || "").trim();
+    const branding = brandingName ? (state.brandings || {})[brandingName] : null;
+    res.status(404).type("html").send(renderError404Html(publicPath, branding));
+  });
 
   app.get("/admin", oidcAuth.loginRequired, requireAdmin, (req, res) => res.sendFile(path.join(publicPath, "admin.html")));
   app.get("/admin.html", oidcAuth.loginRequired, requireAdmin, (req, res) => res.sendFile(path.join(publicPath, "admin.html")));
@@ -51,4 +122,4 @@ function registerSystemRoutes(app, {
   app.get("/catalog.html", oidcAuth.loginRequired, (req, res) => sendNoCachePage(publicPath, res, "catalog.html"));
 }
 
-module.exports = { registerSystemRoutes };
+module.exports = { registerSystemRoutes, renderError404Html };

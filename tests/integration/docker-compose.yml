@@ -1,33 +1,112 @@
+x-flowg-logging: &flowg-logging
+  driver: syslog
+  options:
+    # Targets 127.0.0.1, not integration-flowg: the syslog driver runs
+    # inside dockerd itself (host-side), which isn't on integration_default
+    # and can't resolve container names — only the published host port works.
+    syslog-address: "udp://127.0.0.1:${INTEGRATION_FLOWG_SYSLOG_PORT:-5514}"
+    tag: "{{.Name}}"
+
 services:
   agent:
-    image: ghcr.io/saashup/netbox-docker-agent:2.0.0
+    image: agent:latest
     container_name: integration-agent
     environment:
       ENABLE_EDITOR: 1
       NETBOX_URL: http://integration-paasbox:8000
-    group_add:
-      - "${DOCKER_SOCK_GID:-0}"
+    user: "1000:1000"
     ports:
       - "${INTEGRATION_AGENT_PORT:-1881}:1880"
+    group_add:
+      - "${DOCKER_SOCK_GID:-0}"
+    restart: unless-stopped
+    logging: *flowg-logging
+    labels:
+      - "prometheus_address=integration-agent:1880"
+      - "prometheus_scrape_agent=true"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:rw
+      - type: bind
+        source: ${HOME}/.ssh/authorized_keys
+        target: /host-ssh/authorized_keys
+        bind:
+          create_host_path: false
+
+  # Second Docker host (isolated daemon) to test per-host parallel upgrades.
+  # Register it in NetBox/paasbox as http://integration-agent2:1880.
+  dind:
+    image: docker:dind
+    container_name: integration-dind
+    privileged: true
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+    # Socket group 2375 so agent2 can reach it without being root.
+    command: ["--group=2375"]
+    ports:
+      # Traefik entrypoint of the dind host (traefik container publishes 80 inside dind).
+      - "${INTEGRATION_DIND_TRAEFIK_PORT:-8088}:80"
+    volumes:
+      - integration-dind-run:/var/run
+      - integration-dind-data:/var/lib/docker
     restart: unless-stopped
 
+  agent2:
+    image: agent:2.4.0
+    container_name: integration-agent2
+    environment:
+      ENABLE_EDITOR: 1
+      NETBOX_URL: http://integration-paasbox:8000
+    group_add:
+      - "2375"
+    ports:
+      - "${INTEGRATION_AGENT2_PORT:-1882}:1880"
+    volumes:
+      - integration-dind-run:/var/run
+    depends_on:
+      - dind
+    restart: unless-stopped
+    logging: *flowg-logging
+
   paasbox:
-    image: saashup/paasbox:v1.10.3
+    image: paashup
     container_name: integration-paasbox
     environment:
       PB_MIGRATE: 1
-      PB_AUTH_REQUIRED: 0
+      PB_AUTH_REQUIRED: 1
+      PB_OIDC_CLIENT_ID: ${INTEGRATION_PAASBOX_OIDC_CLIENT_ID:-paashup}
+      PB_OIDC_CLIENT_SECRET: ${INTEGRATION_PAASBOX_OIDC_CLIENT_SECRET:-ykmUiC95VxI1VyobjEoktSLFQR9lz9Bi}
+      PB_OIDC_ISSUER: http://saashup.localhost/auth/realms/paashup
+      PB_OIDC_WRITE_EMAILS: ${INTEGRATION_PAASBOX_OIDC_WRITE_EMAILS:-anastasiia@lvbh.xyz}
+      PB_OIDC_ALLOWED_DOMAINS: ${INTEGRATION_PAASBOX_OIDC_ALLOWED_DOMAINS:-lvbh.xyz}
+      PB_SSH_AGENT_USER: admin
+      PB_SSH_AGENT_PASSWORD: saashup
+      PB_SEED_TOKEN: secret
+      PB_ENCRYPTION_KEY: c7f7bac95ab8053252320d5c0f392c47092302d064cf768965cb9c41faa30086
+      PB_REMOTE_PAASBOX_URL: https://paasbox.saashup.com
+      PB_REMOTE_PAASBOX_HOST: climbroot
+      PB_REMOTE_PAASBOX_TOKEN: ${INTEGRATION_REMOTE_PAASBOX_TOKEN:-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}
     ports:
       - "${INTEGRATION_PAASBOX_PORT:-8001}:8000"
     depends_on:
       - agent
+    logging: 
+      driver: "json-file"
+
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.paasbox.rule=Host(`saashup.localhost`) && PathPrefix(`/datacenter`)"
+      - "traefik.http.routers.paasbox.entrypoints=http"
+      - "traefik.http.middlewares.paasbox-force-https-header.headers.customrequestheaders.X-Forwarded-Port=80"
+      - "traefik.http.routers.paasbox.middlewares=paasbox-force-https-header"
+      - "traefik.http.middlewares.paasbox-force-https-header.headers.customrequestheaders.X-Forwarded-Proto=http"
+
+    volumes:
+      - integration-paasbox-data:/data
 
   smtp:
     build:
       context: ./smtp-sink
-    image: netbox-docker-image-upgrade-smtp-sink:integration
+    image: saashup-smtp-sink:integration
     container_name: integration-smtp
     ports:
       - "${INTEGRATION_SMTP_PORT:-587}:587"
@@ -35,8 +114,10 @@ services:
       - ./smtp-out:/mail
 
   traefik:
-    image: saashup/traefik:v3.7.5
+    image: traefik
     container_name: integration-traefik
+    environment:
+      SAASHUP_URL: http://localhost:${INTEGRATION_APP_PORT:-3000}
     command:
       - --providers.docker=true
       - --providers.docker.exposedbydefault=false
@@ -50,24 +131,56 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     depends_on:
       - agent
-  
+    logging: *flowg-logging
+    labels:
+      - "prometheus_address=integration-traefik:8081"
+      - "prometheus_scrape=true"
+    networks:
+      default:
+        aliases:
+          - saashup.localhost
+    
+
   keycloak:
-    image: quay.io/keycloak/keycloak:26.6
+    image: keycloak-saashup
     container_name: integration-keycloak
-    command: start-dev --import-realm
+    command: start-dev
     environment:
-      KEYCLOAK_ADMIN: admin
-      KEYCLOAK_ADMIN_PASSWORD: admin
-      KC_HOSTNAME_URL: http://integration-keycloak:8080
-    volumes:
-      - ./keycloak-realm.json:/opt/keycloak/data/import/realm.json:ro
+      BASE_DOMAIN: saashup.localhost
+      GRAFANA_OIDC_CLIENT_SECRET: ${INTEGRATION_GRAFANA_OIDC_CLIENT_SECRET:-saashup-grafana-dev-secret}
+      # Guessed to follow the same "<CLIENT>_OIDC_CLIENT_SECRET" auto-provisioning
+      # convention as GRAFANA_OIDC_CLIENT_SECRET above. If the keycloak-saashup
+      # image doesn't create a "saashup" client from this, create it manually
+      # (realm paashup, redirect URI http://localhost:3000/oidc/callback) and
+      # set INTEGRATION_APP_OIDC_CLIENT_ID/_SECRET to match.
+      SAASHUP_OIDC_CLIENT_SECRET: ${INTEGRATION_APP_OIDC_CLIENT_SECRET:-saashup-app-dev-secret}
+      SAASHUP_OIDC_REDIRECT_URI: http://localhost:${INTEGRATION_APP_PORT:-3000}/*
+      PAASBOX_OIDC_CLIENT_SECRET: ${INTEGRATION_PAASBOX_OIDC_CLIENT_SECRET:-ykmUiC95VxI1VyobjEoktSLFQR9lz9Bi}
+      PAASBOX_OIDC_REDIRECT_URI: http://localhost:8001/*
+      PAASBOX_OIDC_CLIENT_ID: paashup
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: saashup
+      KEYCLOAK_SEED_PASSWORD: saashup
+      KEYCLOAK_SEED_USERNAME: saashup
+      THEME_REALMS: test
+      KEYCLOAK_LOGO_URL:
+    logging: *flowg-logging
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.keycloak.rule=Host(`saashup.localhost`) && PathPrefix(`/auth`)"
+      - "traefik.docker.network=integration_default"
+      - "traefik.http.middlewares.keycloak-force-https-header.headers.customrequestheaders.X-Forwarded-Port=80"
+      - "traefik.http.routers.keycloak.middlewares=keycloak-force-https-header"
+      - "traefik.http.middlewares.keycloak-force-https-header.headers.customrequestheaders.X-Forwarded-Proto=http"
+    networks:
+      default:
     ports:
-      - "${INTEGRATION_KEYCLOAK_PORT:-8083}:8080"
+      - "${INTEGRATION_KEYCLOAK_PORT:-8080}:8080"
 
   app:
     build:
       context: ../..
-    image: netbox-docker-image-upgrade:integration
+    image: saashup:integration
     container_name: integration-app
     environment:
       APP_OWNER_EMAIL: contact@saashup.com
@@ -79,10 +192,15 @@ services:
       ENROLL_CREATE_RECREATE_DELAY_MS: 2000
       REGISTRY_WEBHOOK_SECRET: secret
       ENABLE_EDITOR: 1
-      ADMIN_ALLOWED_EMAILS: admin@local.test
+      ADMIN_ALLOWED_EMAILS: admin@local.test,contact@saashup.com
       LOCAL_DEV_EMAIL: admin@local.test
-      OIDC_ENABLED: false
-      PUBLIC_IMAGE: true
+      OIDC_ENABLED: true
+      OIDC_ISSUER_URL: http://saashup.localhost/auth/realms/paashup
+      OIDC_CLIENT_ID: ${INTEGRATION_APP_OIDC_CLIENT_ID:-saashup}
+      OIDC_CLIENT_SECRET: ${INTEGRATION_APP_OIDC_CLIENT_SECRET:-saashup-app-dev-secret}
+      OIDC_REDIRECT_URI: http://localhost:${INTEGRATION_APP_PORT:-3000}/oidc/callback
+      SESSION_SECRET: ${INTEGRATION_APP_SESSION_SECRET:-saashup-integration-session-secret}
+      PUBLIC_IMAGE: false
       BRANDING_LIMIT: 5
       NODE_TLS_REJECT_UNAUTHORIZED: 0
     ports:
@@ -90,8 +208,116 @@ services:
     depends_on:
       - paasbox
       - smtp
+    logging: *flowg-logging
     volumes:
       - integration-app-data:/data
+    
+
+  grafana:
+    image: grafana
+    container_name: integration-grafana
+    environment:
+      BASE_DOMAIN: saashup.localhost
+      GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET: ${INTEGRATION_GRAFANA_OIDC_CLIENT_SECRET:-saashup-grafana-dev-secret}
+      GF_SECURITY_ADMIN_PASSWORD: saashup
+      GF_SERVER_ROOT_URL: http://saashup.localhost/dashboard/
+      GF_AUTH_GENERIC_OAUTH_AUTH_URL: http://saashup.localhost/auth/realms/paashup/protocol/openid-connect/auth
+      GF_AUTH_GENERIC_OAUTH_TOKEN_URL: http://integration-keycloak:8080/auth/realms/paashup/protocol/openid-connect/token
+      GF_AUTH_GENERIC_OAUTH_API_URL: http://integration-keycloak:8080/auth/realms/paashup/protocol/openid-connect/userinfo
+      PROM_URL: http://integration-prometheus:9090/monitoring
+      DISCORD_ALERT_WEBHOOK_URL: https://discord.com/api/webhooks/1549365850715332618/9dASvshqxzdXoeofb-RXS9j0_SLLLV7-szVlETrzQCYgPzNa0pDqkUkZ9p6
+
+    logging: *flowg-logging
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.grafana.rule=Host(`saashup.localhost`) && PathPrefix(`/dashboard`)"
+      - "prometheus_address=integration-grafana:3000"
+      - "traefik.docker.network=integration_default"
+      - "traefik.http.middlewares.grafana-force-https-header.headers.customrequestheaders.X-Forwarded-Port=80"
+      - "traefik.http.routers.grafana.middlewares=grafana-force-https-header"
+      - "traefik.http.middlewares.grafana-force-https-header.headers.customrequestheaders.X-Forwarded-Proto=http"
+
+
+
+  flowg:
+    image: flowg
+    container_name: integration-flowg
+    environment:
+      FLOWG_AUTH_INITIAL_PASSWORD: saashup
+      FLOWG_SYSLOG_INITIAL_ALLOWED_ORIGINS: "172.20.0.1,127.0.0.1"
+    ports:
+      - "${INTEGRATION_FLOWG_SYSLOG_PORT:-5514}:5514/udp"
+    volumes:
+      - integration-flowg-data:/data
+    labels:
+      - "traefik.docker.network=integration_default"
+      - "traefik.http.routers.flowg.rule=Host(`saashup.localhost`) && PathPrefix(`/logging`)"
+      - "traefik.http.routers.flowg.entrypoints=http"
+      - "traefik.http.services.flowg.loadbalancer.server.port=5080"
+      - "traefik.http.middlewares.flowg-force-https-header.headers.customrequestheaders.X-Forwarded-Port=80"
+      - "traefik.http.routers.flowg.middlewares=flowg-force-https-header"
+      - "traefik.http.middlewares.flowg-force-https-header.headers.customrequestheaders.X-Forwarded-Proto=http"
+      - "prometheus_address=integration-flowg:9113"
+      - "prometheus_scrape=true"
+
+  prometheus:
+    image: saashup/prometheus:v0.4.0
+    container_name: integration-prometheus
+    environment:
+      PROM_ROUTE_PREFIX: /monitoring
+      PROM_EXTERNAL_URL: http://saashup.localhost:9090/monitoring
+      AGENT_BASIC_AUTH_USER: admin
+      AGENT_BASIC_AUTH_PASSWORD: saashup
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    logging: *flowg-logging
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.prometheus.rule=Host(`saashup.localhost`) && PathPrefix(`/monitoring`)"
+      - "traefik.http.routers.prometheus.entrypoints=http"
+      - "traefik.http.services.prometheus.loadbalancer.server.port=9090"
+      - 'traefik.http.middlewares.prometheus-metrics-auth.basicauth.users=admin:$2a$12$6Uu27SaV/lhTt7uN/a7sIeRqkgLgoZzFoAQMoQxAXO1o5dmD4yQH2'
+      - 'traefik.http.routers.prometheus.middlewares=prometheus-metrics-auth, prometheus-force-https-header'
+      - "traefik.http.middlewares.prometheus-force-https-header.headers.customrequestheaders.X-Forwarded-Port=80"
+      - "traefik.http.middlewares.prometheus-force-https-header.headers.customrequestheaders.X-Forwarded-Proto=http"
+
+    ports:
+      - 9090
+  
+  cadvisor:
+    image: cadvisor
+    container_name: integration-cadvisor
+    logging: *flowg-logging
+    labels:
+      - "prometheus_address=integration-cadvisor:8080"
+    volumes:
+      - /:/rootfs:ro
+      - /sys:/sys:ro
+      - /var/lib/docker:/var/lib/docker:ro
+      - /var/run:/var/run
+
+  # Host (VM) metrics: CPU/mem/disk/network, running kernel (node_uname_info).
+  node-exporter:
+    image: node-exporter-v130
+    container_name: integration-node-exporter
+    # the image's entrypoint already sets --path.rootfs, --path.udev.data and the textfile dir
+    environment:
+      # host network: only on the gateway of the compose network, reachable by Prometheus
+      LISTEN_ADDRESS: 172.21.0.1:9100
+    network_mode: host
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+    restart: unless-stopped
+    logging: *flowg-logging
+    labels:
+      - "prometheus_address=172.21.0.1:9100"
+      - "prometheus_scrape=true"
+
 
 volumes:
   integration-app-data:
+  integration-paasbox-data:
+  integration-flowg-data:
+  integration-dind-run:
+  integration-dind-data:

@@ -194,3 +194,60 @@ test("the admin branding form processes the upload and saves it", async ({ page 
   await expect(page.locator("#branding_select")).toHaveValue("acme");
   await expect(page.locator("#brandLogoPreviewImg")).toBeVisible();
 });
+
+test("the 404 error page branding checkbox reflects the saved selection and toggles it", async ({ page }) => {
+  await page.route("**/admin/brandings", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({
+      brandings: {
+        acme: { id: "abc123abc123", brand_primary: "#e11d48" },
+        globex: { id: "def456def456", brand_primary: "#7c3aed" },
+      },
+      limit: 2,
+      error_page_branding: "acme",
+    }),
+  }));
+
+  await openAdmin(page, {});
+  await page.click("#menu_branding");
+
+  await expect(page.locator("#branding_select")).toHaveValue("acme");
+  await expect(page.locator("#error_page_branding")).toBeChecked();
+
+  await page.selectOption("#branding_select", "globex");
+  await expect(page.locator("#error_page_branding")).not.toBeChecked();
+
+  let savedBody = null;
+  await page.route("**/admin/error-page-branding", async (route) => {
+    savedBody = JSON.parse(route.request().postData() || "{}");
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ error_page_branding: savedBody.name }),
+    });
+  });
+
+  await page.check("#error_page_branding");
+  await expect(page.locator("#notif")).toContainText('Branding "globex" now styles the 404 error page');
+  expect(savedBody).toEqual({ name: "globex" });
+
+  await page.uncheck("#error_page_branding");
+  await expect(page.locator("#notif")).toContainText('Branding "globex" no longer styles the 404 error page');
+  expect(savedBody).toEqual({ name: "" });
+});
+
+test("the 404 error page branding checkbox is disabled for a new, unsaved branding", async ({ page }) => {
+  await page.route("**/admin/brandings", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ brandings: {}, limit: 1, error_page_branding: "" }),
+  }));
+
+  await openAdmin(page, {});
+  await page.click("#menu_branding");
+
+  await expect(page.locator("#branding_select")).toHaveValue("");
+  await expect(page.locator("#error_page_branding")).toBeDisabled();
+  await expect(page.locator("#error_page_branding")).not.toBeChecked();
+});

@@ -1011,6 +1011,7 @@ registerSystemRoutes(app, {
   oidcAuth,
   packageJson,
   publicPath,
+  readState,
   requireAdmin,
   isAdminAllowed,
 });

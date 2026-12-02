@@ -141,6 +141,33 @@ describe("api config helpers", () => {
     expect(replacement.statusCode).toBe(200);
   });
 
+  test("error page branding can be set to a saved branding, rejects unknown names, and clears on delete", async () => {
+    const { routes } = createRoutes({});
+
+    await routes["POST /admin/brandings"]({ body: { name: "acme", brand_primary: "#e11d48" } }, mockResponse());
+
+    const unknown = mockResponse();
+    await routes["POST /admin/error-page-branding"]({ body: { name: "ghost" } }, unknown);
+    expect(unknown.statusCode).toBe(400);
+
+    const set = mockResponse();
+    await routes["POST /admin/error-page-branding"]({ body: { name: "acme" } }, set);
+    expect(set.statusCode).toBe(200);
+    expect(set.body.error_page_branding).toBe("acme");
+
+    const listing = mockResponse();
+    await routes["GET /admin/brandings"]({}, listing);
+    expect(listing.body.error_page_branding).toBe("acme");
+
+    const deletion = mockResponse();
+    await routes["DELETE /admin/brandings/:name"]({ params: { name: "acme" } }, deletion);
+    expect(deletion.statusCode).toBe(200);
+
+    const listingAfterDelete = mockResponse();
+    await routes["GET /admin/brandings"]({}, listingAfterDelete);
+    expect(listingAfterDelete.body.error_page_branding).toBe("");
+  });
+
   test("branding limit follows the configured brandingLimit value", async () => {
     const { routes } = createRoutes({ brandingLimit: 2 });
 
