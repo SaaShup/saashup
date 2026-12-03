@@ -880,12 +880,14 @@ describe("server routes", () => {
   test("404 error page uses the branding selected as the error page style", async () => {
     const { request } = await loadServer({ adminEmails: "allowed@example.com" });
     const asAdmin = (req) => req.set("x-auth-request-email", "allowed@example.com");
+    const webpBase64 = Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBP"), Buffer.alloc(16)]).toString("base64");
 
     await asAdmin(request.post("/admin/brandings")).send({
       name: "acme",
       brand_primary: "#e11d48",
       brand_footer: "Acme Inc.",
       brand_url: "https://acme.example.com",
+      logo_upload: webpBase64,
     }).expect(200);
 
     await request.get("/api/error-pages/404").expect(404).expect((res) => {
@@ -898,12 +900,32 @@ describe("server routes", () => {
       expect(res.text).toContain("#e11d48");
       expect(res.text).toContain("Acme Inc.");
       expect(res.text).toContain("https://acme.example.com");
+      expect(res.text).not.toContain("/branding-assets/");
+      expect(res.text).toContain(`data:image/webp;base64,${webpBase64}`);
     });
 
     await asAdmin(request.delete("/admin/brandings/acme")).expect(200);
 
     await request.get("/api/error-pages/404").expect(404).expect((res) => {
       expect(res.text).not.toContain("Acme Inc.");
+    });
+  });
+
+  test("404 error page links branding images as absolute URLs when the app's public URL is known", async () => {
+    const { request } = await loadServer({ adminEmails: "allowed@example.com", oidc: true });
+    const asAdmin = (req) => req.set("x-auth-request-email", "allowed@example.com");
+    const webpBase64 = Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBP"), Buffer.alloc(16)]).toString("base64");
+
+    await asAdmin(request.post("/admin/brandings")).send({
+      name: "acme",
+      brand_primary: "#e11d48",
+      logo_upload: webpBase64,
+    }).expect(200);
+    await asAdmin(request.post("/admin/error-page-branding")).send({ name: "acme" }).expect(200);
+
+    await request.get("/api/error-pages/404").expect(404).expect((res) => {
+      expect(res.text).toContain("https://app.example.com/branding-assets/");
+      expect(res.text).not.toContain("data:image/webp;base64,");
     });
   });
 

@@ -46,13 +46,37 @@ const defaultLogo = `<svg viewBox="0 0 512 476" aria-hidden="true">
       </svg>
       <span>SaaShup</span>`;
 
-function renderError404Html(publicPath, branding) {
+// Branding images are referenced by the app's own /branding-assets/ path. This page is served by
+// Traefik as the fallback for hosts that match no router, so the browser rendering it has no other
+// working route on that host: a relative (or same-host) image URL would just loop back into the
+// same fallback instead of loading the image. When the app's own public URL is known (derived from
+// OIDC_REDIRECT_URI), build an absolute URL to it instead; otherwise inline the file as a data URI
+// so the browser doesn't need a second request at all.
+function inlinedBrandingAsset(dataPath, storedPath) {
+  const match = /^\/branding-assets\/([a-f0-9]{12}-(?:logo|bg)\.webp)(?:\?.*)?$/.exec(String(storedPath || "").trim());
+  if (!match) return "";
+  try {
+    const buffer = fs.readFileSync(path.join(dataPath, "branding", match[1]));
+    return `data:image/webp;base64,${buffer.toString("base64")}`;
+  } catch {
+    return "";
+  }
+}
+
+function resolvedBrandingAsset(publicBaseUrl, dataPath, storedPath) {
+  const stored = String(storedPath || "").trim();
+  if (!stored) return "";
+  if (publicBaseUrl) return `${publicBaseUrl}${stored}`;
+  return inlinedBrandingAsset(dataPath, stored);
+}
+
+function renderError404Html(publicPath, dataPath, publicBaseUrl, branding) {
   const data = branding && typeof branding === "object" ? branding : {};
   const accent = hexColorValue(data.brand_primary) || "#246bfe";
   const href = httpUrlValue(data.brand_url) || "https://saashup.com";
-  const logo = String(data.brand_logo || "").trim();
+  const logo = resolvedBrandingAsset(publicBaseUrl, dataPath, data.brand_logo);
   const footer = String(data.brand_footer || "").trim();
-  const background = String(data.brand_background || "").trim();
+  const background = resolvedBrandingAsset(publicBaseUrl, dataPath, data.brand_background);
 
   const logoHtml = logo
     ? `<img src="${escapeHtml(logo)}" alt="Logo">`
@@ -60,7 +84,7 @@ function renderError404Html(publicPath, branding) {
   const footerHtml = footer ? `<p class="footer">${escapeHtml(footer)}</p>` : "";
   const [r, g, b] = hexToRgb(accent);
   const bodyBackground = background
-    ? `url("${encodeURI(background)}") center / cover no-repeat, #f4f7fb`
+    ? `url("${background}") center / cover no-repeat, #f4f7fb`
     : `radial-gradient(circle at top left, rgba(${r}, ${g}, ${b}, 0.12), transparent 32rem), #f4f7fb`;
 
   return fs.readFileSync(path.join(publicPath, "error-404.html"), "utf8")
@@ -73,8 +97,10 @@ function renderError404Html(publicPath, branding) {
 
 function registerSystemRoutes(app, {
   authUserFromRequest,
+  dataPath,
   oidcAuth,
   packageJson,
+  publicBaseUrl,
   publicPath,
   readState,
   requireAdmin,
@@ -99,7 +125,7 @@ function registerSystemRoutes(app, {
     const state = readState();
     const brandingName = String(state.error_page_branding || "").trim();
     const branding = brandingName ? (state.brandings || {})[brandingName] : null;
-    res.status(404).type("html").send(renderError404Html(publicPath, branding));
+    res.status(404).type("html").send(renderError404Html(publicPath, dataPath, publicBaseUrl, branding));
   });
 
   app.get("/admin", oidcAuth.loginRequired, requireAdmin, (req, res) => res.sendFile(path.join(publicPath, "admin.html")));
