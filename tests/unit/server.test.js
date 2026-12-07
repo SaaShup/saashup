@@ -1774,17 +1774,17 @@ describe("server helpers", () => {
     setNetBoxFetchForTests(async (url) => {
       calls.push(String(url));
       if (String(url).includes("/hosts/") && String(url).includes("page=2")) return { status: 200, text: async () => '{"next":null,"results":[{"id":2}]}' };
-      if (String(url).includes("/hosts/")) return { status: 200, text: async () => '{"next":"https://netbox.example.com/paasbox/api/plugins/docker/hosts/?page=2","results":[{"id":1}]}' };
+      if (String(url).includes("/hosts/")) return { status: 200, text: async () => '{"next":"https://netbox.example.com/paashup/api/plugins/docker/hosts/?page=2","results":[{"id":1}]}' };
       return { status: 200, text: async () => "{}" };
     });
 
-    const client = new NetBoxClient({ netbox: "https://netbox.example.com/paasbox", token: "secret" });
+    const client = new NetBoxClient({ netbox: "https://netbox.example.com/paashup", token: "secret" });
     await expect(client.request("GET", "/api/status/")).resolves.toMatchObject({ statusCode: 200 });
-    expect(calls.at(-1)).toBe("https://netbox.example.com/paasbox/api/status/");
+    expect(calls.at(-1)).toBe("https://netbox.example.com/paashup/api/status/");
 
     await expect(client.list("/api/plugins/docker/hosts/")).resolves.toEqual([{ id: 1 }, { id: 2 }]);
-    expect(calls).toContain("https://netbox.example.com/paasbox/api/plugins/docker/hosts/");
-    expect(calls).toContain("https://netbox.example.com/paasbox/api/plugins/docker/hosts/?page=2");
+    expect(calls).toContain("https://netbox.example.com/paashup/api/plugins/docker/hosts/");
+    expect(calls).toContain("https://netbox.example.com/paashup/api/plugins/docker/hosts/?page=2");
 
     setNetBoxFetchForTests();
   });

@@ -1,10 +1,10 @@
 services:
   agent:
-    image: ghcr.io/saashup/netbox-docker-agent:2.0.0
+    image: ghcr.io/saashup/agent:v2.9.0
     container_name: integration-agent
     environment:
       ENABLE_EDITOR: 1
-      NETBOX_URL: http://integration-paasbox:8000
+      NETBOX_URL: http://integration-paashup:8000
     group_add:
       - "${DOCKER_SOCK_GID:-0}"
     ports:
@@ -13,21 +13,21 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:rw
     restart: unless-stopped
 
-  paasbox:
-    image: saashup/paasbox:v1.10.3
-    container_name: integration-paasbox
+  paashup:
+    image: ghcr.io/saashup/paashup:2.9.0
+    container_name: integration-paashup
     environment:
       PB_MIGRATE: 1
       PB_AUTH_REQUIRED: 0
     ports:
-      - "${INTEGRATION_PAASBOX_PORT:-8001}:8000"
+      - "${INTEGRATION_PAASHUP_PORT:-8001}:8000"
     depends_on:
       - agent
 
   smtp:
     build:
       context: ./smtp-sink
-    image: netbox-docker-image-upgrade-smtp-sink:integration
+    image: saashup-smtp-sink:integration
     container_name: integration-smtp
     ports:
       - "${INTEGRATION_SMTP_PORT:-587}:587"
@@ -35,7 +35,7 @@ services:
       - ./smtp-out:/mail
 
   traefik:
-    image: saashup/traefik:v3.7.5
+    image: saashup/traefik:v3.8.0
     container_name: integration-traefik
     command:
       - --providers.docker=true
@@ -54,21 +54,22 @@ services:
   keycloak:
     image: quay.io/keycloak/keycloak:26.6
     container_name: integration-keycloak
-    command: start-dev --import-realm
+    command: start-dev --import-realm --hostname http://localhost:${INTEGRATION_KEYCLOAK_PORT:-8083} --http-port ${INTEGRATION_KEYCLOAK_PORT:-8083}
     environment:
       KEYCLOAK_ADMIN: admin
       KEYCLOAK_ADMIN_PASSWORD: admin
-      KC_HOSTNAME_URL: http://integration-keycloak:8080
     volumes:
       - ./keycloak-realm.json:/opt/keycloak/data/import/realm.json:ro
     ports:
-      - "${INTEGRATION_KEYCLOAK_PORT:-8083}:8080"
+      - "${INTEGRATION_KEYCLOAK_PORT:-8083}:${INTEGRATION_KEYCLOAK_PORT:-8083}"
+      - "${INTEGRATION_APP_PORT:-3000}:1880"
 
-  app:
+  saashup:
+    network_mode: service:keycloak
     build:
       context: ../..
-    image: netbox-docker-image-upgrade:integration
-    container_name: integration-app
+    image: saashup:integration
+    container_name: integration-saashup
     environment:
       APP_OWNER_EMAIL: contact@saashup.com
       OPERATION_TIMEOUT_SECONDS: 120
@@ -78,17 +79,20 @@ services:
       RECREATE_OPERATION_SETTLE_DELAY_MS: 10000
       ENROLL_CREATE_RECREATE_DELAY_MS: 2000
       REGISTRY_WEBHOOK_SECRET: secret
-      ENABLE_EDITOR: 1
       ADMIN_ALLOWED_EMAILS: admin@local.test
-      LOCAL_DEV_EMAIL: admin@local.test
-      OIDC_ENABLED: false
+      OIDC_ENABLED: "true"
+      OIDC_ISSUER_URL: http://localhost:${INTEGRATION_KEYCLOAK_PORT:-8083}/realms/integration-realm
+      OIDC_CLIENT_ID: saashup-browser
+      OIDC_CLIENT_SECRET: integration-only
+      OIDC_REDIRECT_URI: http://127.0.0.1:${INTEGRATION_APP_PORT:-3000}/oidc/callback
+      OIDC_BEARER_AUDIENCE: saashup-api
+      SESSION_SECRET: integration-only
       PUBLIC_IMAGE: true
       BRANDING_LIMIT: 5
       NODE_TLS_REJECT_UNAUTHORIZED: 0
-    ports:
-      - "${INTEGRATION_APP_PORT:-3000}:1880"
     depends_on:
-      - paasbox
+      - keycloak
+      - paashup
       - smtp
     volumes:
       - integration-app-data:/data

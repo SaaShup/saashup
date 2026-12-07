@@ -90,6 +90,7 @@ const saashupEmailLogo = (() => {
 })();
 const startedAt = Date.now();
 const oidcAuth = createOidcAuth({
+  bearerAudience: oidc.bearerAudience,
   clientId: oidc.clientId,
   clientSecret: oidc.clientSecret,
   enabled: oidc.enabled,
@@ -971,6 +972,7 @@ async function sendTestEmail(data) {
 }
 
 function requireAdmin(req, res, next) {
+  if (oidcAuth.rejectInvalidBearer(req, res)) return;
   const user = authUserFromRequest(req);
   if (oidcAuth.enabled && !user.email && !user.user && !user.name) return oidcAuth.loginRequired(req, res, next);
   if (isAdminAllowed(req)) return next();
@@ -1505,6 +1507,8 @@ registerOperationRoutes(app, {
   waitForHostReady,
   waitForRequest,
 });
+
+app.get("/openapi.json", (req, res) => res.json(require("./api/openapi")));
 
 app.use(express.static(publicPath));
 

@@ -1,13 +1,28 @@
-const { request: apiRequest, test, expect } = require("@playwright/test");
+const { request: apiRequest, test: base, expect } = require("@playwright/test");
+const test = base.extend({
+  request: async ({}, use) => {
+    const context = await apiRequest.newContext({ baseURL: integrationAppUrl, extraHTTPHeaders: defaultUserHeaders });
+    await use(context);
+    await context.dispose();
+  },
+  page: async ({ page }, use) => {
+    await page.goto("/login");
+    await page.locator("#username").fill("admin");
+    await page.locator("#password").fill("saashup");
+    await page.locator("#kc-login").click();
+    await page.waitForURL(`${integrationAppUrl}/`);
+    await use(page);
+  },
+});
 const crypto = require("crypto");
 const dns = require("dns").promises;
 const fs = require("fs");
 const path = require("path");
 
 const profile = process.env.INTEGRATION_PROFILE || "integration";
-const netboxUrl = process.env.INTEGRATION_NETBOX_URL || "http://integration-paasbox:8000";
+const netboxUrl = process.env.INTEGRATION_NETBOX_URL || "http://integration-paashup:8000";
 const netboxToken = process.env.INTEGRATION_NETBOX_TOKEN || "integration";
-const paasboxUrl = process.env.INTEGRATION_PAASBOX_URL || "http://localhost:8001";
+const paashupUrl = process.env.INTEGRATION_PAASHUP_URL || "http://localhost:8001";
 const integrationAppUrl = process.env.INTEGRATION_APP_URL || "http://127.0.0.1:3000";
 const imageName = process.env.INTEGRATION_IMAGE || "saashup/curioo-tiles";
 const imageVersion = process.env.INTEGRATION_IMAGE_VERSION || "v2.7.1";
@@ -28,7 +43,7 @@ const integrationLogDriverOptions = {
 const smtpOutputDir = process.env.INTEGRATION_SMTP_OUTPUT_DIR || path.join(__dirname, "smtp-out");
 const smtpMessagesFile = path.join(smtpOutputDir, "messages.jsonl");
 const smtpLatestFile = path.join(smtpOutputDir, "latest.eml");
-const integrationKeycloakUrl = String(process.env.INTEGRATION_KEYCLOAK_URL || "http://integration-keycloak:8080").trim().replace(/\/+$/, "");
+const integrationKeycloakUrl = String(process.env.INTEGRATION_KEYCLOAK_URL || `http://integration-keycloak:${process.env.INTEGRATION_KEYCLOAK_PORT || "8083"}`).trim().replace(/\/+$/, "");
 const integrationKeycloakServerName = String(process.env.INTEGRATION_KEYCLOAK_SERVER_NAME || "keycloak-integration").trim();
 const integrationKeycloakAdmin = String(process.env.INTEGRATION_KEYCLOAK_ADMIN || "admin").trim();
 const integrationKeycloakPassword = String(process.env.INTEGRATION_KEYCLOAK_PASSWORD || "admin").trim();
@@ -57,11 +72,11 @@ flow.templateInstanceName = integrationInstanceName(flow.templateInstance);
 flow.orderInstanceName = integrationInstanceName(flow.orderInstance);
 flow.orderInstanceOtherUserName = integrationInstanceName(flow.orderInstanceOtherUser);
 const defaultUserEmail = String(process.env.INTEGRATION_DEFAULT_USER || "admin@local.test").trim().toLowerCase();
-const defaultUserHeaders = requestHeaders(defaultUserEmail);
+const defaultUserHeaders = {};
 const otherUserEmail = String(process.env.INTEGRATION_OTHER_USER || "demo@local.test").trim().toLowerCase();
-const otherUserHeaders = requestHeaders(otherUserEmail);
+const otherUserHeaders = {};
 
-test.skip(!netboxToken, "Set INTEGRATION_NETBOX_TOKEN to a Paasbox/NetBox API token before running integration tests.");
+test.skip(!netboxToken, "Set INTEGRATION_NETBOX_TOKEN to a Paashup/NetBox API token before running integration tests.");
 test.describe.configure({ mode: "serial" });
 
 async function responseText(response) {
@@ -114,7 +129,7 @@ async function appLogText(request) {
 }
 
 async function findKeycloakServer(request) {
-  const response = await request.get(`${paasboxUrl}/api/plugins/keycloak/servers/`);
+  const response = await request.get(`${paashupUrl}/api/plugins/keycloak/servers/`);
   if (!response.ok()) return null;
   const servers = (await response.json()).results || [];
   return servers.find((item) => String(item?.name || "") === integrationKeycloakServerName) || null;
@@ -140,7 +155,7 @@ function withAuthLabels(fields) {
 }
 
 async function keycloakRedirectUris(request) {
-  const response = await request.get(`${paasboxUrl}/api/plugins/keycloak/redirect-urls/from-keycloak/`, {
+  const response = await request.get(`${paashupUrl}/api/plugins/keycloak/redirect-urls/from-keycloak/`, {
     params: { realm_id: keycloakRealmId, client: keycloakClientId },
   });
   await expectOk(response, "read redirect urls from keycloak");
@@ -179,18 +194,38 @@ async function createUserRequestContext(emailOrHeaders) {
 }
 
 function requestHeaders(email) {
-  const normalized = String(email || "").trim().toLowerCase();
-  if (!normalized) return {};
-  return {
-    "x-auth-request-email": normalized,
-    "x-forwarded-email": normalized,
-    "x-auth-request-user-email": normalized,
-    "x-auth-request-user": normalized,
-    "x-forwarded-user": normalized,
-    "x-auth-request-preferred-username": normalized,
-    "x-forwarded-preferred-username": normalized,
-  };
+  return String(email || "").trim().toLowerCase() === otherUserEmail ? otherUserHeaders : defaultUserHeaders;
 }
+
+test.beforeAll(async () => {
+  const context = await apiRequest.newContext();
+  const keycloak = process.env.INTEGRATION_KEYCLOAK_HOST_URL || `http://127.0.0.1:${process.env.INTEGRATION_KEYCLOAK_PORT || "8083"}`;
+  const discovery = `${keycloak}/realms/integration-realm/.well-known/openid-configuration`;
+  try {
+    let discoveryFailure = "no response";
+    try {
+      await expect.poll(async () => {
+        try {
+          const response = await context.get(discovery, { timeout: 3000 });
+          discoveryFailure = `HTTP ${response.status()}`;
+          return response.status();
+        } catch (error) {
+          discoveryFailure = error.message.split("\n")[0];
+          return 0;
+        }
+      }, { timeout: 60_000, message: `Keycloak discovery at ${discovery} should be available` }).toBe(200);
+    } catch (error) {
+      throw new Error(`Keycloak discovery failed at ${discovery}: ${discoveryFailure}. Start the integration stack with npm run integration:up and check docker compose -f tests/integration/docker-compose.yml logs keycloak. Set INTEGRATION_KEYCLOAK_HOST_URL if Keycloak is exposed at another address.`, { cause: error });
+    }
+    for (const [username, headers] of [["admin", defaultUserHeaders], ["demo", otherUserHeaders]]) {
+      const response = await context.post(`${keycloak}/realms/integration-realm/protocol/openid-connect/token`, {
+        form: { grant_type: "password", client_id: "bearer-test-client", username, password: "saashup", scope: "openid email profile" },
+      });
+      await expectOk(response, `obtain ${username} Keycloak token`);
+      headers.Authorization = `Bearer ${(await response.json()).access_token}`;
+    }
+  } finally { await context.dispose(); }
+});
 
 async function firstResult(response, label) {
   await expectOk(response, label);
@@ -260,15 +295,41 @@ function templateCatalogContextName() {
   return `saashup-template-catalog-${profilePart}-${scopeKey}`;
 }
 
+test("authenticates API and browser users with Keycloak", async ({ request, page }) => {
+  const user = await requestSessionUser(request);
+  expect(user.email).toBe(defaultUserEmail);
+  expect(user.admin).toBe(true);
+  await expect(page).toHaveURL(`${integrationAppUrl}/`);
+  const cookies = await page.context().cookies();
+  expect(cookies.some((cookie) => cookie.name === "saashup_session" && cookie.value)).toBe(true);
+});
+
+test("signs in when SaaShup is opened using localhost", async ({ browser }) => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    const app = new URL(integrationAppUrl);
+    app.hostname = "localhost";
+    await page.goto(app.origin + "/login");
+    await page.locator("#username").fill("admin");
+    await page.locator("#password").fill("saashup");
+    await page.locator("#kc-login").click();
+    await page.waitForURL(`${integrationAppUrl}/`);
+    expect((await context.cookies()).some((cookie) => cookie.name === "saashup_session" && cookie.value)).toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
 test('create docker host', async ({ request }) => {
   test.setTimeout(60000);
   let tag = await firstResult(
-    await request.get(`${paasboxUrl}/api/extras/tags/`, { params: { slug: "integration" } }),
+    await request.get(`${paashupUrl}/api/extras/tags/`, { params: { slug: "integration" } }),
     "lookup integration tag",
   );
   if (!tag) {
     const tagResponse = await request.post(
-      `${paasboxUrl}/api/extras/tags/`,
+      `${paashupUrl}/api/extras/tags/`,
       {
         data: {
           name: "integration",
@@ -281,18 +342,18 @@ test('create docker host', async ({ request }) => {
   }
 
   let host = await firstResult(
-    await request.get(`${paasboxUrl}/api/plugins/docker/hosts/`, { params: { name: "integration-agent" } }),
+    await request.get(`${paashupUrl}/api/plugins/docker/hosts/`, { params: { name: "integration-agent" } }),
     "lookup integration host",
   );
   if (!host) {
     const hostResponse = await request.post(
-      `${paasboxUrl}/api/plugins/docker/hosts/`,
+      `${paashupUrl}/api/plugins/docker/hosts/`,
       {
         data: {
           endpoint: "http://admin:saashup@integration-agent:1880",
           name: "integration-agent",
           tags: [tag.id],
-          netbox_base_url: 'http://integration-paasbox:8000'
+          netbox_base_url: 'http://integration-paashup:8000'
         }
       }
     );
@@ -302,7 +363,7 @@ test('create docker host', async ({ request }) => {
   }
 
   await expect.poll(async () => {
-    const containersResponse = await request.get(`${paasboxUrl}/api/plugins/docker/containers/`, {
+    const containersResponse = await request.get(`${paashupUrl}/api/plugins/docker/containers/`, {
       params: { limit: 1000 },
     });
     await expectOk(containersResponse, "lookup integration containers");
@@ -312,8 +373,8 @@ test('create docker host', async ({ request }) => {
     return containerNames
       .filter((name) => [
         "integration-agent",
-        "integration-paasbox",
-        "integration-app",
+        "integration-paashup",
+        "integration-saashup",
       ].includes(name))
       .sort();
   }, {
@@ -322,16 +383,16 @@ test('create docker host', async ({ request }) => {
     message: "integration agent should report the three stack containers",
   }).toEqual([
     "integration-agent",
-    "integration-app",
-    "integration-paasbox",
+    "integration-paashup",
+    "integration-saashup",
   ]);
 });
 
-test("create cloudflare in paasbox", async ({ request }) => {
+test("create cloudflare in paashup", async ({ request }) => {
   if (!integrationCloudflareZone || !integrationCloudflareZoneId || !integrationCloudflareApiSecret) {
     throw new Error("Set INTEGRATION_CLOUDFLARE_ZONE, INTEGRATION_CLOUDFLARE_ZONE_ID and INTEGRATION_CLOUDFLARE_API_TOKEN (or INTEGRATION_CLOUDFLARE_SECRET_KEY) before running the cloudflare provisioning test.");
   }
-  const account = await ensureCloudflareAccountInPaasbox(request);
+  const account = await ensureCloudflareAccountInPaashup(request);
   expect(account).not.toBeNull();
   expect(account).toMatchObject({
     zone_name: integrationCloudflareZone,
@@ -339,9 +400,9 @@ test("create cloudflare in paasbox", async ({ request }) => {
   });
 });
 
-test("create keycloak server in paasbox", async ({ request }) => {
-  const listResponse = await request.get(`${paasboxUrl}/api/plugins/keycloak/servers/`);
-  test.skip(listResponse.status() === 404, "This Paasbox build does not serve the keycloak plugin.");
+test("create keycloak server in paashup", async ({ request }) => {
+  const listResponse = await request.get(`${paashupUrl}/api/plugins/keycloak/servers/`);
+  test.skip(listResponse.status() === 404, "This Paashup build does not serve the keycloak plugin.");
   await expectOk(listResponse, "list keycloak servers");
 
   let server = null;
@@ -352,7 +413,7 @@ test("create keycloak server in paasbox", async ({ request }) => {
       return "ready";
     }
 
-    const createResponse = await request.post(`${paasboxUrl}/api/plugins/keycloak/servers/`, {
+    const createResponse = await request.post(`${paashupUrl}/api/plugins/keycloak/servers/`, {
       data: {
         name: integrationKeycloakServerName,
         server_url: integrationKeycloakUrl,
@@ -368,13 +429,13 @@ test("create keycloak server in paasbox", async ({ request }) => {
   }, {
     timeout: 90_000,
     intervals: [3000],
-    message: `paasbox should reach keycloak at ${integrationKeycloakUrl}`,
+    message: `paashup should reach keycloak at ${integrationKeycloakUrl}`,
   }).toBe("ready");
 
   expect(server?.id).toBeTruthy();
 
   await expect.poll(async () => {
-    const realmsResponse = await request.get(`${paasboxUrl}/api/plugins/keycloak/realms/`, {
+    const realmsResponse = await request.get(`${paashupUrl}/api/plugins/keycloak/realms/`, {
       params: { server: server.id },
     });
     if (!realmsResponse.ok()) return [];
@@ -391,7 +452,7 @@ test("create keycloak server in paasbox", async ({ request }) => {
   expect(keycloakRealmId).toBeTruthy();
 
   await expect.poll(async () => {
-    const clientsResponse = await request.get(`${paasboxUrl}/api/plugins/keycloak/clients/`, {
+    const clientsResponse = await request.get(`${paashupUrl}/api/plugins/keycloak/clients/`, {
       params: { realm: keycloakRealmId },
     });
     if (!clientsResponse.ok()) return [];
@@ -456,7 +517,7 @@ async function expectAppAndNetBoxReady(request) {
   }, {
     timeout: 10_000,
     intervals: [2_000],
-    message: "configured Paasbox/NetBox profile should be reachable",
+    message: "configured Paashup/NetBox profile should be reachable",
   }).toBe(200);
 }
 
@@ -524,7 +585,7 @@ function cloudflareAccountMatch(item, zoneName, zoneId) {
 }
 
 async function listCloudflareAccounts(request, nameLike = "") {
-  const endpoint = `${paasboxUrl}/api/plugins/cloudflare/dns/accounts/`;
+  const endpoint = `${paashupUrl}/api/plugins/cloudflare/dns/accounts/`;
   const response = await request.get(endpoint, {
     params: { zone_name: nameLike || integrationCloudflareZone, limit: 1000 },
   });
@@ -534,7 +595,7 @@ async function listCloudflareAccounts(request, nameLike = "") {
 }
 
 async function tryCreateCloudflareAccount(request, postBody) {
-  const endpoint = `${paasboxUrl}/api/plugins/cloudflare/dns/accounts/`;
+  const endpoint = `${paashupUrl}/api/plugins/cloudflare/dns/accounts/`;
   const createResponse = await request.post(endpoint, { data: postBody });
   if (createResponse.ok()) {
     return {
@@ -573,9 +634,9 @@ function cloudflareCreatePayloadFromSchema(schema, fallbackZoneName, fallbackZon
   return postBody;
 }
 
-async function ensureCloudflareAccountInPaasbox(request) {
+async function ensureCloudflareAccountInPaashup(request) {
   if (!integrationCloudflareZone || !integrationCloudflareZoneId || !integrationCloudflareApiSecret) return null;
-  const endpoint = `${paasboxUrl}/api/plugins/cloudflare/dns/accounts/`;
+  const endpoint = `${paashupUrl}/api/plugins/cloudflare/dns/accounts/`;
 
   const existing = (await listCloudflareAccounts(request, integrationCloudflareZone))
     .find((item) => cloudflareAccountMatch(item, integrationCloudflareZone, integrationCloudflareZoneId));
@@ -626,7 +687,7 @@ async function ensureCloudflareAccountInPaasbox(request) {
     }, {
       timeout: 10_000,
       intervals: [2_000],
-      message: `cloudflare account ${integrationCloudflareZone} should be created in Paasbox`,
+      message: `cloudflare account ${integrationCloudflareZone} should be created in Paashup`,
     }).toBe(true);
     const account = (await listCloudflareAccounts(request, integrationCloudflareZone))
       .find((item) => cloudflareAccountMatch(item, integrationCloudflareZone, integrationCloudflareZoneId));
@@ -711,7 +772,7 @@ async function expectNetBoxContainerLogging(request, instance) {
   }, {
     timeout: 45_000,
     intervals: [3_000],
-    message: `Paasbox container ${instance} should have ${integrationLogDriver} logging configured`,
+    message: `Paashup container ${instance} should have ${integrationLogDriver} logging configured`,
   }).toContainEqual(expect.objectContaining({
     log_driver: integrationLogDriver,
     log_driver_options: expect.objectContaining(integrationLogDriverOptions),
@@ -730,7 +791,7 @@ async function expectNetBoxContainerImageVersion(request, instance, version) {
   }, {
     timeout: 60_000,
     intervals: [3_000],
-    message: `Paasbox container ${instance} should use image version ${version}`,
+    message: `Paashup container ${instance} should use image version ${version}`,
   }).toContain(version);
 }
 
@@ -784,7 +845,7 @@ async function expectDnsRecordPresent(instance) {
 }
 
 async function cloudflareDnsRecordsByName(request, instance) {
-  const response = await request.get(`${paasboxUrl}/api/plugins/cloudflare/dns/records/`, {
+  const response = await request.get(`${paashupUrl}/api/plugins/cloudflare/dns/records/`, {
     params: { name: instance, limit: 1000 },
   });
   await expectOk(response, `lookup Cloudflare DNS record ${instance}`);
@@ -803,7 +864,7 @@ async function expectCloudflareDnsRecordRemoved(request, instance) {
   await expect.poll(async () => (await cloudflareDnsRecordsByName(request, instance)).length, {
     timeout: 60_000,
     intervals: [3_000],
-    message: `${instance} Cloudflare DNS record should be removed from Paasbox`,
+    message: `${instance} Cloudflare DNS record should be removed from Paashup`,
   }).toBe(0);
 }
 
@@ -835,10 +896,10 @@ async function expectEnrollmentListed(request, templateName, listed) {
 
 async function netBoxContainersByInstance(request, instance) {
   const shortName = instanceShort(instance);
-  const response = await request.get(`${paasboxUrl}/api/plugins/docker/containers/`, {
+  const response = await request.get(`${paashupUrl}/api/plugins/docker/containers/`, {
     params: { name: shortName, limit: 1000 },
   });
-  await expectOk(response, `lookup Paasbox container ${instance}`);
+  await expectOk(response, `lookup Paashup container ${instance}`);
   const payload = await response.json();
   const containers = Array.isArray(payload.results) ? payload.results : [];
   return containers.filter((item) => {
@@ -850,10 +911,10 @@ async function netBoxContainersByInstance(request, instance) {
 }
 
 async function netBoxContainersForTemplate(request, templateName, ownerEmail = "") {
-  const response = await request.get(`${paasboxUrl}/api/plugins/docker/containers/`, {
+  const response = await request.get(`${paashupUrl}/api/plugins/docker/containers/`, {
     params: { limit: 1000 },
   });
-  await expectOk(response, "lookup Paasbox containers");
+  await expectOk(response, "lookup Paashup containers");
   const payload = await response.json();
   const containers = Array.isArray(payload.results) ? payload.results : [];
   const normalizedTemplate = String(templateName || "").trim().toLowerCase();
@@ -880,10 +941,10 @@ async function resolveTemplateInstanceContainer(request, templateName, ownerEmai
     return normalizedContainerInstance(enrollMatch || labeledContainers[0]);
   }
 
-  const response = await request.get(`${paasboxUrl}/api/plugins/docker/containers/`, {
+  const response = await request.get(`${paashupUrl}/api/plugins/docker/containers/`, {
     params: { limit: 1000 },
   });
-  await expectOk(response, "lookup Paasbox containers");
+  await expectOk(response, "lookup Paashup containers");
   const payload = await response.json();
   const containers = Array.isArray(payload.results) ? payload.results : [];
   const normalizedTemplate = String(templateName || "").trim().toLowerCase();
@@ -915,7 +976,7 @@ async function expectNetBoxContainerListed(request, instance, listed) {
   const containerCount = expect.poll(async () => (await netBoxContainersByInstance(request, instance)).length, {
     timeout: 45_000,
     intervals: [2_000],
-    message: `Paasbox container ${instance} should ${listed ? "exist" : "be deleted"}`,
+    message: `Paashup container ${instance} should ${listed ? "exist" : "be deleted"}`,
   });
   if (listed) {
     await containerCount.toBeGreaterThan(0);
@@ -926,10 +987,10 @@ async function expectNetBoxContainerListed(request, instance, listed) {
 
 async function netBoxTemplateNames(request) {
   const contextName = templateCatalogContextName();
-  const response = await request.get(`${paasboxUrl}/api/extras/config-contexts/`, {
+  const response = await request.get(`${paashupUrl}/api/extras/config-contexts/`, {
     params: { q: contextName, limit: 20 },
   });
-  await expectOk(response, "lookup Paasbox template catalog config context");
+  await expectOk(response, "lookup Paashup template catalog config context");
   const payload = await response.json();
   const contexts = Array.isArray(payload.results) ? payload.results : [];
   const context = contexts.find((item) => String(item?.name || "") === contextName);
@@ -944,7 +1005,7 @@ async function expectNetBoxTemplateListed(request, templateName, listed) {
   }, {
     timeout: 45_000,
     intervals: [2_000],
-    message: `Paasbox template ${templateName} should ${listed ? "exist" : "be deleted"}`,
+    message: `Paashup template ${templateName} should ${listed ? "exist" : "be deleted"}`,
   }).toBe(listed);
 }
 

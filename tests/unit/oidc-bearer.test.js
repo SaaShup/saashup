@@ -1,0 +1,54 @@
+const express = require('express');
+const request = require('supertest');
+const { createOidcAuth, setOidcFetchForTests } = require('../../lib/oidc');
+
+describe('Keycloak bearer authentication', () => {
+  let jose, privateKey, jwk, app;
+  const issuer = 'https://keycloak.example/realms/test';
+  beforeAll(async () => {
+    jose = await import('jose');
+    const keys = await jose.generateKeyPair('RS256', { extractable: true });
+    privateKey = keys.privateKey;
+    jwk = { ...await jose.exportJWK(keys.publicKey), kid: 'test-key', alg: 'RS256', use: 'sig' };
+    setOidcFetchForTests(async (url) => new Response(JSON.stringify(String(url).includes('openid-configuration')
+      ? { issuer, jwks_uri: 'https://keycloak.example/keys' } : { keys: [jwk] }), { headers: { 'Content-Type': 'application/json' } }));
+    const auth = createOidcAuth({ enabled: true, clientId: 'web', clientSecret: 'secret', issuerUrl: issuer, redirectUri: 'https://app.example/oidc/callback', bearerAudience: 'saashup-api' });
+    app = express();
+    app.use(auth.attachUser);
+    app.get('/protected', auth.loginRequired, (req, res) => res.json(req.authUser));
+    app.get('/public', (req, res) => res.json({ ok: true }));
+  });
+  afterAll(() => setOidcFetchForTests());
+  async function token(overrides = {}, options = {}) {
+    return new jose.SignJWT({ typ: 'Bearer', email: 'admin@example.com', email_verified: true, ...overrides })
+      .setProtectedHeader({ alg: 'RS256', kid: 'test-key' }).setIssuer(options.issuer || issuer)
+      .setAudience(options.audience || 'saashup-api').setSubject('user-1').setIssuedAt()
+      .setExpirationTime(options.expiration || '5m').sign(privateKey);
+  }
+  it('normalizes localhost login to the configured callback host', async () => {
+    const local = createOidcAuth({ enabled: true, clientId: 'web', clientSecret: 'secret', issuerUrl: issuer, redirectUri: 'http://127.0.0.1:3000/oidc/callback' });
+    const localApp = express();
+    localApp.get('/login', (req, res, next) => local.login(req, res).catch(next));
+    const response = await request(localApp).get('/login?rd=%2Fadmin').set('Host', 'localhost:3000').expect(302);
+    expect(response.headers.location).toBe('http://127.0.0.1:3000/login?rd=%2Fadmin');
+    expect(response.headers['set-cookie']).toBeUndefined();
+  });
+  it('accepts a verified access token and exposes its identity', async () => {
+    const response = await request(app).get('/protected').set('Authorization', `Bearer ${await token()}`).expect(200);
+    expect(response.body.email).toBe('admin@example.com');
+  });
+  it('does not trust an unverified email', async () => {
+    const response = await request(app).get('/protected').set('Authorization', `Bearer ${await token({ email_verified: false })}`).expect(200);
+    expect(response.body.email).toBe('');
+  });
+  it('rejects invalid tokens, wrong audience, expired tokens and ID tokens', async () => {
+    const wrongKey = await jose.generateKeyPair('RS256');
+    const forged = await new jose.SignJWT({ typ: 'Bearer' }).setProtectedHeader({ alg: 'RS256', kid: 'test-key' }).setIssuer(issuer).setAudience('saashup-api').setSubject('user-1').setIssuedAt().setExpirationTime('5m').sign(wrongKey.privateKey);
+    for (const value of ['invalid', forged, await token({}, { issuer: 'https://other.example' }), await token({}, { audience: 'other' }), await token({}, { expiration: '0s' }), await token({ typ: 'ID' })]) {
+      await request(app).get('/protected').set('Authorization', `Bearer ${value}`).set('Accept', 'application/json').expect(401);
+    }
+  });
+  it('does not protect a public route even when a token is invalid', async () => {
+    await request(app).get('/public').set('Authorization', 'Bearer invalid').expect(200);
+  });
+});
