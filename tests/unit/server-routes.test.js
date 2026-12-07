@@ -911,6 +911,23 @@ describe("server routes", () => {
     });
   });
 
+  test("serves the branded 404 page for unmatched routes requested by a browser", async () => {
+    const { request } = await loadServer();
+
+    await request.get("/logging").set("accept", "text/html").expect(404).expect((res) => {
+      expect(res.text).toContain("404 not found");
+      expect(res.text).toContain("SaaShup");
+    });
+  });
+
+  test("returns a JSON 404 for unmatched routes requested as JSON", async () => {
+    const { request } = await loadServer();
+
+    await request.get("/logging").set("accept", "application/json").expect(404).expect((res) => {
+      expect(res.body).toEqual({ detail: "not found" });
+    });
+  });
+
   test("404 error page links branding images as absolute URLs when the app's public URL is known", async () => {
     const { request } = await loadServer({ adminEmails: "allowed@example.com", oidc: true });
     const asAdmin = (req) => req.set("x-auth-request-email", "allowed@example.com");
