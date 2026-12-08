@@ -13,7 +13,7 @@ const { registerOperationRoutes } = require("./api/operations");
 const { createOrderHelpers, registerOrderRoutes } = require("./api/order");
 const { registerRegistryWebhookRoutes } = require("./api/registry-webhooks");
 const { createReportHandlers } = require("./api/reports");
-const { registerSystemRoutes } = require("./api/system");
+const { registerSystemRoutes, renderError404Html } = require("./api/system");
 const { createUsersHelpers, registerUsersRoutes } = require("./api/users");
 const { authUserFromRequest, createAuthHelpers, createPublicImageAccess, imagesToKeepValue, maxInstancesValue } = require("./lib/auth");
 const {
@@ -1511,6 +1511,14 @@ registerOperationRoutes(app, {
 app.get("/openapi.json", (req, res) => res.json(require("./api/openapi")));
 
 app.use(express.static(publicPath));
+
+app.use((req, res) => {
+  if (!req.accepts("html")) return res.status(404).json({ detail: "not found" });
+  const state = readState();
+  const brandingName = String(state.error_page_branding || "").trim();
+  const branding = brandingName ? (state.brandings || {})[brandingName] : null;
+  res.status(404).type("html").send(renderError404Html(publicPath, dataPath, publicBaseUrl, branding));
+});
 
 /* v8 ignore next 6 */
 if (require.main === module) {
