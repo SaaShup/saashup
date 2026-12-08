@@ -1508,7 +1508,16 @@ registerOperationRoutes(app, {
   waitForRequest,
 });
 
-app.get("/openapi.json", (req, res) => res.json(require("./api/openapi")));
+app.get("/openapi.json", (req, res) => res.json(require("./api/openapi-config").openapiForOidc({
+  enabled: oidcAuth.enabled,
+  issuerUrl: oidc.issuerUrl,
+  bearerAudience: oidc.bearerAudience,
+})));
+
+const swaggerUi = require("swagger-ui-express");
+app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(null, {
+  swaggerOptions: { url: "../openapi.json" },
+}));
 
 app.use(express.static(publicPath));
 

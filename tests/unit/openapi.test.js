@@ -1,8 +1,30 @@
 const request = require('supertest');
 const { app } = require('../../server');
 const spec = require('../../api/openapi');
+const { openapiForOidc } = require('../../api/openapi-config');
 
 describe('OpenAPI document', () => {
+  it('advertises discovery only when OIDC bearer authentication is enabled', () => {
+    const config = { enabled: true, issuerUrl: 'https://identity.example/realms/test/', bearerAudience: 'saashup-api' };
+    const configured = openapiForOidc(config);
+    expect(configured.components.securitySchemes.OpenIdConnect).toMatchObject({
+      type: 'openIdConnect',
+      openIdConnectUrl: 'https://identity.example/realms/test/.well-known/openid-configuration',
+    });
+    expect(configured.paths['/create'].post.security).toContainEqual({ OpenIdConnect: [] });
+    expect(configured.paths['/version'].get.security).toBeUndefined();
+    expect(openapiForOidc({ ...config, bearerAudience: '' }).components.securitySchemes.OpenIdConnect).toBeUndefined();
+    expect(openapiForOidc({ ...config, enabled: false }).components.securitySchemes.OpenIdConnect).toBeUndefined();
+    expect(spec.components.securitySchemes.OpenIdConnect).toBeUndefined();
+  });
+  it('serves Swagger UI and its locally hosted assets', async () => {
+    const page = await request(app).get('/api-docs/').expect('Content-Type', /html/).expect(200);
+    expect(page.text).toContain('swagger-ui-init.js');
+    const init = await request(app).get('/api-docs/swagger-ui-init.js').expect(200);
+    expect(init.text).toContain('../openapi.json');
+    await request(app).get('/api-docs/swagger-ui-bundle.js').expect(200);
+  });
+
   it('serves the versioned specification', async () => {
     const response = await request(app).get('/openapi.json').expect('Content-Type', /json/).expect(200);
     expect(response.body.openapi).toBe('3.0.3');

@@ -30,6 +30,8 @@ OIDC_BEARER_AUDIENCE=saashup-api
 
 Send the token as `Authorization: Bearer <access-token>`. Saashup verifies Keycloak RS256 signatures using its discovery document and JWKS, and checks issuer, audience, expiration, issue time, subject and Keycloak access-token type. Signing keys are cached and refreshed on key rotation. Invalid tokens receive HTTP 401 on session-protected routes. Existing cookie authentication continues to work, and routes that do not require a session retain their current access rules.
 
+When bearer authentication is enabled, `/openapi.json` advertises the configured issuer's OpenID Connect discovery URL for protected operations. Swagger UI is available at `/api-docs/`. The identity provider must allow the Swagger UI origin in its CORS settings, and any client used from the browser must be configured appropriately; do not expose a confidential client secret in Swagger UI. The issued access token must include the configured audience. You can also use Swagger UI's bearer authorization with an access token obtained separately.
+
 Administrator access still follows `ADMIN_ALLOWED_EMAILS`; a bearer token supplies an email for that check only when its `email_verified` claim is true. Configure Keycloak to include a verified email in the access token for administrators. When the allowlist is empty, the existing administrator policy remains unchanged. Saashup does not issue access tokens: obtain them from Keycloak.
 
 ### Local integration example

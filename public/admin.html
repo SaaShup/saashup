@@ -675,6 +675,7 @@
             <button type="button" class="doc-nav-item" data-doc-view="create" role="tab" aria-selected="false">Instance creation</button>
             <button type="button" class="doc-nav-item" data-doc-view="upgrade" role="tab" aria-selected="false">Upgrading containers</button>
             <button type="button" class="doc-nav-item" data-doc-view="keycloak" role="tab" aria-selected="false">Keycloak automation</button>
+            <button type="button" class="doc-nav-item" data-doc-view="authentication" role="tab" aria-selected="false">Authentication</button>
             <p class="doc-search-empty hidden" id="docSearchEmpty">No results.</p>
           </div>
 
@@ -818,6 +819,56 @@
               from those public pages entirely, so customers can no longer order instances from it themselves;
               only an admin can still create instances for that profile from the admin console's "Create" menu.
             </p>
+          </div>
+
+          <!-- Keep this guidance in sync with docs/authentication.md. -->
+          <div class="doc-panel hidden" data-doc-panel="authentication">
+            <h4>OIDC authentication</h4>
+            <p>Configure a confidential OIDC client with the redirect URI <code>https://your-domain.example/oidc/callback</code>, then start the app with:</p>
+            <pre><code>OIDC_ISSUER_URL=https://your-domain.example/auth/realms/paashup
+OIDC_CLIENT_ID=saashup
+OIDC_CLIENT_SECRET=...
+OIDC_REDIRECT_URI=https://your-domain.example/oidc/callback
+SAASHUP_SESSION_SECRET=...
+ADMIN_ALLOWED_EMAILS=admin@example.com
+APP_OWNER_EMAIL=owner@example.com</code></pre>
+            <p>Unauthenticated users visiting <code>/admin</code> or <code>/order</code> are redirected to Keycloak. <code>ADMIN_ALLOWED_EMAILS</code> controls access to administrator actions.</p>
+
+            <h4>Keycloak bearer access tokens</h4>
+            <p>Bearer authentication is optional. When OIDC is configured, set <code>OIDC_BEARER_AUDIENCE=saashup-api</code> and configure a Keycloak audience mapper to include that value in the access token's <code>aud</code> claim. The client must obtain an access token for this audience; an ID token is not accepted. Use HTTPS for the issuer and public keys in production.</p>
+            <p>Send <code>Authorization: Bearer &lt;access-token&gt;</code>. SaaShup verifies the Keycloak RS256 signature using discovery and JWKS, and checks the issuer, audience, expiration, issue time, subject and Keycloak access-token type. Keys are cached and refreshed on rotation. Invalid tokens receive HTTP 401 on session-protected routes. Cookie authentication and the access rules of routes without a session requirement continue to work.</p>
+            <p>Administrator access still follows <code>ADMIN_ALLOWED_EMAILS</code>. A bearer token supplies an email for that check only when its <code>email_verified</code> claim is true, so configure Keycloak to include a verified email for administrators. An empty allowlist retains the existing administrator policy. SaaShup does not issue access tokens; obtain them from Keycloak.</p>
+
+            <h4>Local integration example</h4>
+            <p>Start the stack with <code>npm run integration:up</code>. This example uses its <code>integration-realm</code>, <code>bearer-test-client</code> and <code>admin</code> test user; the fixture configures the <code>saashup-api</code> audience. The commands require <code>curl</code> and <code>jq</code>.</p>
+            <pre><code>TOKEN=$(curl -fsS \
+  -X POST 'http://localhost:8083/realms/integration-realm/protocol/openid-connect/token' \
+  -d 'grant_type=password' \
+  -d 'client_id=bearer-test-client' \
+  -d 'username=admin' \
+  -d 'password=saashup' \
+  -d 'scope=openid email profile' | jq -r '.access_token')</code></pre>
+            <p>The password grant is enabled for the <strong>local integration fixture only</strong>. In production, use an appropriate authorization-code flow with PKCE or another suitable OAuth flow; see <a href="https://www.keycloak.org/securing-apps/oidc-layers" target="_blank" rel="noopener noreferrer">Keycloak's OIDC documentation</a>. Treat the token as a password: anyone possessing it can use it until it expires.</p>
+            <p>Check the authenticated identity; the response should identify the test administrator and include <code>"admin": true</code>:</p>
+            <pre><code>curl -sS 'http://localhost:3000/session/user' \
+  -H "Authorization: Bearer $TOKEN"</code></pre>
+            <p>To create a container, first configure the <code>integration</code> profile and connect it to PaaShup and an available Docker host. Adapt the image, network and profile to your setup:</p>
+            <pre><code>curl -sS -X POST 'http://localhost:3000/create' \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "profile": "integration",
+    "config_profile": "integration",
+    "instance": "demo-bearer.integration.localhost",
+    "image": "saashup/curioo-tiles",
+    "version": "v2.7.1",
+    "network": "integration_default",
+    "port_value": "3000",
+    "traefik": "true",
+    "cloudflare_filter": "false",
+    "wait": true
+  }'</code></pre>
+            <p>With <code>wait: true</code>, SaaShup waits for completion and may return <code>{"status":"finished"}</code>. Without it, the operation normally runs asynchronously and returns HTTP 202 with <code>{"status":"requested"}</code>. Remove the token from your shell when finished with <code>unset TOKEN</code>.</p>
           </div>
 
           <div class="doc-panel hidden" data-doc-panel="keycloak">
