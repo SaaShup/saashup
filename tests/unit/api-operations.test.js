@@ -26,6 +26,7 @@ function createRoutes(overrides = {}) {
     },
   };
   const defaultDependencies = {
+    authorization: { requireAdmin: (_req, _res, next) => next(), isAdmin: () => true },
     asyncOperation: (res, fn) => {
       res.status(202).json({ status: "requested" });
       const promise = fn();
@@ -509,4 +510,61 @@ describe("api operation routes", () => {
     expect(unregisterAuthRedirects).not.toHaveBeenCalled();
     expect(logs).toContain("DELETE : redirect urls skipped for guide reason=no-public-url");
   });
+});
+
+test('an owner can restart only a single owned instance using a trusted profile', async () => {
+  const operation = vi.fn().mockResolvedValue();
+  const trustedProfile = vi.fn(() => ({ profile: 'prod', token: 'stored', tag: 'trusted' }));
+  const containers = [{ id: 1, owner: 'owner@example.com' }];
+  const { routes } = createRoutes({
+    oidcAuth: { enabled: true, loginRequired: (_req, _res, next) => next() },
+    authorization: { isAdmin: () => false, requireAdmin: (_req, _res, next) => next(), policy: () => ({ restart_instances: true }), trustedProfile, ownsContainer: (_req, item) => item.owner === 'owner@example.com' },
+    NetBoxClient: class { async list() { return containers; } },
+    requestContainerOperation: operation,
+  });
+  const good = mockResponse();
+  await routes['/restart']({ body: { restart_mode: 'instance', instance: 'app.example', profile: 'prod', token: 'attacker' } }, good);
+  expect(good.statusCode).toBe(202);
+  expect(operation).toHaveBeenCalledWith(expect.anything(), containers[0], 'restart', 'RESTART');
+  const bad = mockResponse();
+  containers[0].owner = 'other@example.com';
+  await routes['/restart']({ body: { restart_mode: 'instance', instance: 'other.example' } }, bad);
+  expect(bad.statusCode).toBe(404);
+  const broad = mockResponse();
+  await routes['/restart']({ body: { restart_mode: 'image', image: 'app' } }, broad);
+  expect(broad.statusCode).toBe(403);
+  expect(operation).toHaveBeenCalledTimes(1);
+});
+
+test('owner deletion only targets one owned instance and its recorded DNS name', async () => {
+  const remove = vi.fn().mockResolvedValue({});
+  const deleteDnsRecord = vi.fn().mockResolvedValue();
+  const deleteVolumesEnabled = vi.fn(() => false);
+  const container = { id: 1, name: 'mine', owner: 'alice', labels: { dns_name: 'mine.example.com' } };
+  const { routes } = createRoutes({
+    oidcAuth: { enabled: true, loginRequired: (_req, _res, next) => next() },
+    authorization: { isAdmin: () => false, requireAdmin: (_req, _res, next) => next(), policy: () => ({ delete_instances: true }), trustedProfile: () => ({ tag: 'trusted' }), ownsContainer: (_req, item) => item.owner === 'alice' },
+    NetBoxClient: class { async list() { return [container]; } async request(...args) { return remove(...args); } },
+    labelMapFromContainer: (item) => item.labels,
+    templateLabelValue: (labels, key) => labels[key],
+    deleteDnsRecord,
+    deleteVolumesEnabled,
+  });
+  const mismatch = mockResponse();
+  await routes['/delete']({ body: { instance: 'mine.attacker.example', wait: 'true' } }, mismatch);
+  expect(mismatch.statusCode).toBe(404);
+  expect(remove).not.toHaveBeenCalled();
+  const good = mockResponse();
+  await routes['/delete']({ body: { instance: 'mine.example.com', wait: 'true' } }, good);
+  expect(good.body).toEqual({ status: 'finished' });
+  expect(deleteVolumesEnabled).toHaveBeenCalledWith(expect.objectContaining({ delete_volumes: false }));
+  expect(deleteDnsRecord).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ instance: 'mine.example.com' }));
+  container.owner = 'bob';
+  const other = mockResponse();
+  await routes['/delete']({ body: { instance: 'mine.example.com', wait: 'true' } }, other);
+  expect(other.statusCode).toBe(404);
+  const bulk = mockResponse();
+  await routes['/delete']({ body: { delete_mode: 'image', instance: 'mine.example.com' } }, bulk);
+  expect(bulk.statusCode).toBe(403);
+  expect(remove).toHaveBeenCalledTimes(1);
 });

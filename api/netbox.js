@@ -1,4 +1,6 @@
 function registerNetBoxRoutes(app, {
+  authorization,
+  oidcAuth,
   checkRegistryImageExists,
   containerNetworkNames,
   hostIdQuery,
@@ -12,14 +14,17 @@ function registerNetBoxRoutes(app, {
   app.get("/test", requireAdmin, testConnection);
   app.post("/test", requireAdmin, testConnection);
 
-  app.get("/instances", async (req, res) => {
+  app.get("/instances", oidcAuth.loginRequired, async (req, res) => {
     try {
-      const config = selectedProfileConfig(req.query);
+      const admin = authorization.isAdmin(req);
+      if (!admin && !authorization.policy().view_instances) return res.status(403).json({ detail: "Instance viewing is disabled for owners" });
+      const config = admin ? selectedProfileConfig(req.query) : authorization.trustedProfile(req.query);
       const client = new NetBoxClient(config);
-      const hostFilter = await hostIdQuery(client, req.query.tag || config.tag);
+      const hostFilter = await hostIdQuery(client, admin ? (req.query.tag || config.tag) : config.tag);
       if (hostFilter.host_id === "__none__") return res.json([]);
       const containers = await client.list("/api/plugins/docker/containers/", { limit: 1000, ...hostFilter });
-      res.json(containers.map((item) => ({ ...item, instance: item.display || item.name, networks: containerNetworkNames(item) })));
+      const visible = admin ? containers : containers.filter((item) => authorization.ownsContainer(req, item, config));
+      res.json(visible.map((item) => ({ ...item, instance: item.display || item.name, networks: containerNetworkNames(item) })));
     } catch (error) {
       res.status(error.statusCode || 502).json({ detail: error.message });
     }

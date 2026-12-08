@@ -1,4 +1,5 @@
 function registerOperationRoutes(app, {
+  authorization,
   asyncOperation,
   authRedirectPayloadFromContainer,
   authRedirectRequested,
@@ -19,6 +20,7 @@ function registerOperationRoutes(app, {
   instanceShort,
   isContainerRunning,
   labelMapFromContainer,
+  templateLabelValue,
   logLine,
   NetBoxClient,
   oidcAuth,
@@ -56,7 +58,7 @@ function registerOperationRoutes(app, {
       .some((name) => name.toLowerCase() === requested);
   }
 
-  async function deleteOneContainer(client, data, container, instanceName = "") {
+  async function deleteOneContainer(client, data, container, instanceName = "", { deleteDns = true } = {}) {
     const name = instanceName || valueText(container.display || container.name);
     if (isContainerRunning(container)) {
       await client.request("PATCH", "/api/plugins/docker/containers/", { body: [{ id: container.id, operation: "stop" }] });
@@ -73,7 +75,7 @@ function registerOperationRoutes(app, {
     await client.request("DELETE", `/api/plugins/docker/containers/${container.id}/`, { expected: [200, 202, 204] });
     logLine(`DELETE : container ${instanceShort(name)} deleted id=${container.id}`);
     if (deleteVolumesEnabled(data)) await deleteContainerVolumes(client, container);
-    await deleteDnsRecord(client, { ...data, instance: name });
+    if (deleteDns) await deleteDnsRecord(client, { ...data, instance: name });
   }
 
   async function deleteByImage(client, data) {
@@ -122,6 +124,9 @@ function registerOperationRoutes(app, {
   }
 
   app.post("/create", oidcAuth.loginRequired, async (req, res) => {
+    if (oidcAuth.enabled && !authorization.isAdmin(req) && req.body.order_request !== "true" && req.body.enroll_request !== "true") {
+      return res.status(403).json({ detail: "Administrator access required" });
+    }
     const data = selectedProfileConfig(req.body);
     const authUser = authUserFromRequest(req);
     const requesterEmail = String(authUser.email || authUser.user || "").trim().toLowerCase();
@@ -198,12 +203,29 @@ function registerOperationRoutes(app, {
     });
   });
 
-  app.post("/recreate", (req, res) => {
+  app.post("/recreate", authorization.requireAdmin, (req, res) => {
     const data = selectedProfileConfig(req.body);
     asyncOperation(res, () => recreateContainers(data));
   });
 
-  app.post("/restart", (req, res) => {
+  app.post("/restart", oidcAuth.loginRequired, async (req, res) => {
+    if (oidcAuth.enabled && !authorization.isAdmin(req)) {
+      if (!authorization.policy().restart_instances) return res.status(403).json({ detail: "Instance restart is disabled for owners" });
+      if (req.body.restart_mode !== "instance" || !req.body.instance || (req.body.operate_action && req.body.operate_action !== "restart")) {
+        return res.status(403).json({ detail: "Only restarting an owned instance is permitted" });
+      }
+      try {
+        const data = authorization.trustedProfile(req.body);
+        const client = new NetBoxClient(data);
+        const hostFilter = await hostIdQuery(client, data.tag);
+        if (hostFilter.host_id === "__none__") return res.status(404).json({ detail: "Instance not found" });
+        const matches = exactContainerNameMatches(await client.list("/api/plugins/docker/containers/", { name: instanceShort(req.body.instance), ...hostFilter }), req.body.instance);
+        if (matches.length !== 1 || !authorization.ownsContainer(req, matches[0], data)) return res.status(404).json({ detail: "Instance not found" });
+        return asyncOperation(res, () => requestContainerOperation(client, matches[0], "restart", "RESTART"));
+      } catch (error) {
+        return res.status(error.statusCode || 502).json({ detail: error.message || "Instance lookup failed" });
+      }
+    }
     const data = selectedProfileConfig(req.body);
     asyncOperation(res, async () => {
       const operation = ["start", "stop", "restart", "kill"].includes(data.operate_action) ? data.operate_action : "restart";
@@ -223,7 +245,29 @@ function registerOperationRoutes(app, {
     });
   });
 
-  app.post("/delete", async (req, res) => {
+  app.post("/delete", oidcAuth.loginRequired, async (req, res) => {
+    if (oidcAuth.enabled && !authorization.isAdmin(req)) {
+      if (!authorization.policy().delete_instances) return res.status(403).json({ detail: "Instance deletion is disabled for owners" });
+      if (!req.body.instance || (req.body.delete_mode && req.body.delete_mode !== "instance")) return res.status(403).json({ detail: "Only deleting an owned instance is permitted" });
+      try {
+        const data = authorization.trustedProfile(req.body);
+        const client = new NetBoxClient(data);
+        const hostFilter = await hostIdQuery(client, data.tag);
+        if (hostFilter.host_id === "__none__") return res.status(404).json({ detail: "Instance not found" });
+        const matches = exactContainerNameMatches(await client.list("/api/plugins/docker/containers/", { name: instanceShort(req.body.instance), ...hostFilter }), req.body.instance);
+        if (matches.length !== 1 || !authorization.ownsContainer(req, matches[0], data)) return res.status(404).json({ detail: "Instance not found" });
+        const recordedDns = String(templateLabelValue(labelMapFromContainer(matches[0]), "dns_name") || "").trim();
+        if (recordedDns && recordedDns.toLowerCase() !== String(req.body.instance).trim().toLowerCase()) return res.status(404).json({ detail: "Instance not found" });
+        const deleteOwned = () => deleteOneContainer(client, { ...data, delete_volumes: false }, matches[0], recordedDns || valueText(matches[0].name || matches[0].display), { deleteDns: Boolean(recordedDns) });
+        if (waitForRequest(req.body)) {
+          await deleteOwned();
+          return res.json({ status: "finished" });
+        }
+        return asyncOperation(res, deleteOwned);
+      } catch (error) {
+        return res.status(error.statusCode || 502).json({ detail: error.message || "Instance deletion failed" });
+      }
+    }
     const data = selectedProfileConfig(req.body);
     if (waitForRequest(data)) {
       try {
@@ -237,7 +281,7 @@ function registerOperationRoutes(app, {
     asyncOperation(res, () => runDeleteOperation(req, data));
   });
 
-  app.post("/refresh-hosts", (req, res) => {
+  app.post("/refresh-hosts", authorization.requireAdmin, (req, res) => {
     const data = selectedProfileConfig(req.body);
     asyncOperation(res, async () => {
       const client = new NetBoxClient(data);

@@ -35,6 +35,7 @@ async function loadServer({
   configureDelayMs = "0",
   registrySecret = "",
   oidc = false,
+  oidcDisabled = false,
   operationTimeoutSeconds = "1",
   ownerEmail = "",
   publicApiAllowedOrigins = "",
@@ -68,6 +69,8 @@ async function loadServer({
   else delete process.env.PUBLIC_IMAGE;
   if (turnstileSecretKey) process.env.TURNSTILE_SECRET_KEY = turnstileSecretKey;
   else delete process.env.TURNSTILE_SECRET_KEY;
+  if (oidcDisabled) process.env.OIDC_ENABLED = 'false';
+  else delete process.env.OIDC_ENABLED;
   if (oidc) {
     process.env.OIDC_ISSUER_URL = "https://id.example.com/auth/realms/paashup";
     process.env.OIDC_CLIENT_ID = "saashup";
@@ -929,7 +932,7 @@ describe("server routes", () => {
   });
 
   test("404 error page links branding images as absolute URLs when the app's public URL is known", async () => {
-    const { request } = await loadServer({ adminEmails: "allowed@example.com", oidc: true });
+    const { request } = await loadServer({ adminEmails: "allowed@example.com", oidc: true, oidcDisabled: true });
     const asAdmin = (req) => req.set("x-auth-request-email", "allowed@example.com");
     const webpBase64 = Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBP"), Buffer.alloc(16)]).toString("base64");
 

@@ -146,6 +146,35 @@ const reportTableHead = document.getElementById("reportTableHead");
 const reportTableBody = document.getElementById("reportTableBody");
 const reportViewButtons = Array.from(document.querySelectorAll("[data-report-view]"));
 const usersCard = document.getElementById("usersCard");
+const ownerPolicyForm = document.getElementById("ownerPolicyForm");
+const ownerPolicyStatus = document.getElementById("ownerPolicyStatus");
+
+async function loadOwnerPolicy() {
+  try {
+    const response = await fetch('/admin/owner-policy');
+    if (!response.ok) throw new Error('Unable to load permissions');
+    const policy = await response.json();
+    for (const [key, value] of Object.entries(policy)) {
+      const input = ownerPolicyForm?.elements.namedItem(key);
+      if (input) input.checked = value;
+    }
+    if (ownerPolicyStatus) ownerPolicyStatus.textContent = '';
+  } catch (error) {
+    if (ownerPolicyStatus) ownerPolicyStatus.textContent = error.message;
+  }
+}
+
+ownerPolicyForm?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const policy = Object.fromEntries(['view_instances', 'restart_instances', 'delete_instances', 'manage_templates'].map((key) => [key, ownerPolicyForm.elements.namedItem(key).checked]));
+  try {
+    const response = await fetch('/admin/owner-policy', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(policy) });
+    if (!response.ok) throw new Error('Unable to save permissions');
+    ownerPolicyStatus.textContent = 'Permissions saved.';
+  } catch (error) {
+    ownerPolicyStatus.textContent = error.message;
+  }
+});
 const refreshUsersBtn = document.getElementById("refreshUsersBtn");
 const usersTableBody = document.getElementById("usersTableBody");
 const documentationCard = document.getElementById("documentationCard");
@@ -4234,7 +4263,7 @@ function setAction(actionName, { skipAutoRefresh = false } = {}) {
   testBtn?.classList.toggle("hidden", actionName === "documentation");
   logsCard?.classList.toggle("hidden", actionName === "documentation");
   toolbar?.classList.toggle("hidden", actionName === "documentation");
-  if (actionName === "users") loadUsers();
+  if (actionName === "users") { loadUsers(); loadOwnerPolicy(); }
 
   const visibleFields = new Set(config.fields);
 

@@ -635,6 +635,19 @@
             </div>
           </div>
 
+          <div class="card-header">
+            <h3>Owner permissions</h3>
+            <p>These permissions apply to each owner's own resources. Bulk deletion and upgrading other users' instances remain administrator actions.</p>
+            <form id="ownerPolicyForm">
+              <label><input type="checkbox" name="view_instances"> View own instances</label><br>
+              <label><input type="checkbox" name="restart_instances"> Restart own instances</label><br>
+              <label><input type="checkbox" name="delete_instances"> Delete own instances</label><br>
+              <label><input type="checkbox" name="manage_templates"> Edit and delete own templates</label><br>
+              <button type="submit" class="btn btn-primary">Save permissions</button>
+              <span id="ownerPolicyStatus" role="status"></span>
+            </form>
+          </div>
+
           <div class="report-table-wrap">
             <table class="report-table">
               <thead>

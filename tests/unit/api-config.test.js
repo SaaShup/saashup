@@ -56,8 +56,13 @@ function createRoutes(overrides = {}) {
     post(path, ...handlers) {
       routes[`POST ${path}`] = handlers.at(-1);
     },
+    put(path, ...handlers) {
+      routes[`PUT ${path}`] = handlers.at(-1);
+    },
   };
   const defaultDependencies = {
+    oidcAuth: { loginRequired: (_req, _res, next) => next() },
+    authorization: { email: () => 'owner@example.com', isAdmin: () => true, policy: () => ({ view_instances: true, restart_instances: true, manage_templates: true }) },
     appOwnerEmail: "",
     authUserFromRequest: () => ({ email: "owner@example.com" }),
     maxInstancesValue: (value) => Number(value || 0),
@@ -1202,4 +1207,32 @@ describe("api config routes", () => {
     expect(emptyRes.body).toEqual({ status: "imported", profiles: 0 });
     expect(getState().config.profile).toBe("");
   });
+});
+
+test('template edits preserve ownership and reject another owner and privileged fields', async () => {
+  const { routes, setState, getState } = createRoutes({ authorization: { email: () => 'owner@example.com', isAdmin: () => false, policy: () => ({ manage_templates: true }) } });
+  setState({ config: {}, templates: { mine: { creator_email: 'owner@example.com', image: 'old', config_profile: 'prod' }, theirs: { creator_email: 'other@example.com', image: 'other', config_profile: 'prod' } }, workflows: {} });
+  const good = mockResponse();
+  await routes['PUT /enroll/template/:name']({ params: { name: 'mine' }, query: { profile: 'prod' }, body: { image: 'new' } }, good);
+  expect(good.statusCode).toBe(200);
+  expect(getState().templates.mine).toMatchObject({ image: 'new', creator_email: 'owner@example.com' });
+  const other = mockResponse();
+  await routes['PUT /enroll/template/:name']({ params: { name: 'theirs' }, query: { profile: 'prod' }, body: { image: 'new' } }, other);
+  expect(other.statusCode).toBe(404);
+  const spoof = mockResponse();
+  await routes['PUT /enroll/template/:name']({ params: { name: 'mine' }, query: { profile: 'prod' }, body: { creator_email: 'other@example.com' } }, spoof);
+  expect(spoof.statusCode).toBe(400);
+  expect(getState().templates.theirs.image).toBe('other');
+});
+
+test('owner policy rejects malformed updates and persists all settings', async () => {
+  const { routes, getState } = createRoutes();
+  const bad = mockResponse();
+  await routes['PUT /admin/owner-policy']({ body: { restart_instances: 'true' } }, bad);
+  expect(bad.statusCode).toBe(400);
+  const policy = { view_instances: true, restart_instances: false, delete_instances: true, manage_templates: true };
+  const good = mockResponse();
+  await routes['PUT /admin/owner-policy']({ body: policy }, good);
+  expect(good.body).toEqual(policy);
+  expect(getState().owner_policy).toEqual(policy);
 });

@@ -805,3 +805,19 @@ test("saving config refreshes templates for that profile", async ({ page }) => {
   expect(localTemplates.Remote).toMatchObject({ image: "saashup/remote", version: "v1" });
   expect(localTemplates.Stale).toBeUndefined();
 });
+
+test('administrators can configure owner permissions', async ({ page }) => {
+  let saved;
+  await page.route('**/admin/owner-policy', async (route) => {
+    if (route.request().method() === 'PUT') saved = route.request().postDataJSON();
+    await route.fulfill({ json: saved || { view_instances: true, restart_instances: true, delete_instances: true, manage_templates: true } });
+  });
+  await openAdmin(page, {});
+  await page.getByRole('link', { name: 'Customers' }).click();
+  const form = page.locator('#ownerPolicyForm');
+  await expect(form.locator('[name=restart_instances]')).toBeChecked();
+  await form.locator('[name=restart_instances]').uncheck();
+  await form.getByRole('button', { name: 'Save permissions' }).click();
+  await expect(page.locator('#ownerPolicyStatus')).toHaveText('Permissions saved.');
+  expect(saved).toEqual({ view_instances: true, restart_instances: false, delete_instances: true, manage_templates: true });
+});

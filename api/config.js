@@ -341,6 +341,8 @@ async function templatesResponseForRequest(req, {
 }
 
 function registerConfigRoutes(app, {
+  authorization,
+  oidcAuth,
   appOwnerEmail,
   authUserFromRequest,
   brandingLimit = 1,
@@ -371,6 +373,14 @@ function registerConfigRoutes(app, {
   workflowsForRequest,
   workflowsForVisibleProfiles = workflowsForRequest,
 }) {
+  app.get("/admin/owner-policy", requireAdmin, (req, res) => res.json(authorization.policy()));
+  app.put("/admin/owner-policy", requireAdmin, (req, res) => {
+    const keys = ["view_instances", "restart_instances", "delete_instances", "manage_templates"];
+    if (!req.body || keys.some((key) => typeof req.body[key] !== "boolean") || Object.keys(req.body).some((key) => !keys.includes(key))) return res.status(400).json({ detail: "Expected all owner policy settings as booleans" });
+    const policy = Object.fromEntries(keys.map((key) => [key, req.body[key]]));
+    writeState((state) => { state.owner_policy = policy; return state; });
+    return res.json(policy);
+  });
   app.get("/admin/config", requireAdmin, (req, res) => {
     const config = readState().config || {};
     if (!Object.keys(plainObject(config)).length) {
@@ -691,7 +701,47 @@ function registerConfigRoutes(app, {
     }
   });
 
-  app.delete("/enroll/template/:name", async (req, res) => {
+  app.put("/enroll/template/:name", oidcAuth.loginRequired, async (req, res) => {
+    if (!authorization.isAdmin(req) && !authorization.policy().manage_templates) return res.status(403).json({ detail: "Template management is disabled for owners" });
+    const creator = authorization.email(req);
+    if (!creator) return res.status(403).json({ detail: "A verified email is required" });
+    const profile = String(req.query.profile || req.query.config_profile || readState().config?.profile || readState().config?.config_profile || "");
+    const changes = plainObject(req.body);
+    const allowed = new Set(["image", "version", "instance", "dns_name", "network", "log_driver", "log_driver_options", "traefik", "all_hosts", "saashup_enabled", "max_instances", "images_to_keep", "env", "labels", "ports"]);
+    if (!Object.keys(changes).length || Object.keys(changes).some((key) => !allowed.has(key))) return res.status(400).json({ detail: "Unsupported or empty template changes" });
+    try {
+      const templates = await templatesForRequest(req, profile);
+      const entry = templateEntryByName(templates, req.params.name);
+      const template = plainObject(entry?.template);
+      const templateProfile = String(template.config_profile || template.profile || "");
+      if (!entry || String(template.creator_email || "").trim().toLowerCase() !== creator || (templateProfile && templateProfile !== profile)) {
+        return res.status(404).json({ detail: "Owned template not found" });
+      }
+      const updated = { ...template, ...changes, creator_email: template.creator_email, config_profile: template.config_profile || profile };
+      const nextTemplates = { ...templates, [entry.name]: updated };
+      const workflows = plainObject(await workflowsForRequest(req, profile));
+      const nextWorkflows = Object.fromEntries(Object.entries(workflows).map(([key, workflow]) => {
+        const value = plainObject(workflow);
+        if (!Array.isArray(value.steps)) return [key, workflow];
+        return [key, { ...value, steps: value.steps.map((step) => {
+          if (typeof step === "string" || String(step?.template || "").toLowerCase() !== entry.name.toLowerCase()) return step;
+          return { ...step, template_data: { ...plainObject(step.template_data), ...updated } };
+        }) }];
+      }));
+      const result = await syncTemplatesToNetBoxConfigContext(req, profile, nextTemplates, nextWorkflows);
+      if (!result) writeState((state) => {
+        state.templates = { ...plainObject(state.templates), [entry.name]: updated };
+        state.workflows = { ...plainObject(state.workflows), ...nextWorkflows };
+        return state;
+      });
+      return res.json({ name: entry.name, template: updated });
+    } catch (error) {
+      return res.status(error.statusCode || 502).json({ detail: error.message || "Template update failed" });
+    }
+  });
+
+  app.delete("/enroll/template/:name", oidcAuth.loginRequired, async (req, res) => {
+    if (!authorization.isAdmin(req) && !authorization.policy().manage_templates) return res.status(403).json({ detail: "Template management is disabled for owners" });
     const name = String(req.params.name || "").trim();
     const profile = req.query.profile || req.query.config_profile || readState().config?.profile || readState().config?.config_profile || "";
     const authUser = authUserFromRequest(req);
