@@ -682,7 +682,7 @@
           <div class="doc-panel" data-doc-panel="getting-started">
             <h4>Profile and Template: the two core concepts</h4>
             <p>
-              A <strong>Profile</strong> (menu "Profiles") is the connection to a NetBox / PaaSBox: think of it as a
+              A <strong>Profile</strong> (menu "Profiles") is the connection to a NetBox / PaaShup: think of it as a
               <strong>manageable datacenter</strong>. It holds the NetBox URL, the token, and the options describing
               how that datacenter should be driven.
             </p>
@@ -737,7 +737,7 @@
               external volume is imported the same as any other named volume, just its name and mount path).
               Private registry images (e.g. <code>ghcr.io/org/image:tag</code>) are parsed correctly as the image
               reference, but registry credentials are never part of the import — they are configured separately,
-              at the PaaSBox/NetBox host level.
+              at the PaaShup/NetBox host level.
             </p>
             <p>
               Once a profile and at least one template are ready, the operations (Create, Upgrade, Operate,
@@ -746,7 +746,7 @@
             <h4>The profile tag</h4>
             <p>
               The <strong>tag</strong> set on the profile (field "tag") must be present on the Docker hosts on the
-              PaaSBox / NetBox side. It is used to scope exactly which machines this application should be managed
+              PaaShup / NetBox side. It is used to scope exactly which machines this application should be managed
               on: that same tag is what selects the hosts during upgrades and determines the order in which
               instances are created.
             </p>
@@ -879,7 +879,7 @@
               Don't forget the registry prefix on the image name when it isn't Docker Hub — for example
               <code>ghcr.io/org/image</code> for GitHub Container Registry, instead of just <code>org/image</code>
               which is assumed to be on Docker Hub. If the image comes from a private registry, the credentials to
-              pull it must be configured on PaaSBox first, otherwise the upgrade will fail to pull the new tag.
+              pull it must be configured on PaaShup first, otherwise the upgrade will fail to pull the new tag.
             </p>
             <p>
               Once started, the upgrade is applied on <strong>every host carrying the profile's tag</strong>: on

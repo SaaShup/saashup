@@ -5,7 +5,6 @@
   "defaultSignatureAlgorithm": "RS256",
   "revokeRefreshToken": false,
   "refreshTokenMaxReuse": 0,
-  "accessTokenLifespan": 300,
   "accessTokenLifespanForImplicitFlow": 900,
   "ssoSessionIdleTimeout": 1800,
   "ssoSessionMaxLifespan": 36000,
@@ -117,7 +116,96 @@
       }
     ]
   },
+  "accessTokenLifespan": 14400,
+  "users": [
+    {
+      "username": "admin",
+      "firstName": "Test",
+      "lastName": "Admin",
+      "enabled": true,
+      "email": "admin@local.test",
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "saashup",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "demo",
+      "firstName": "Test",
+      "lastName": "User",
+      "enabled": true,
+      "email": "demo@local.test",
+      "emailVerified": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "saashup",
+          "temporary": false
+        }
+      ]
+    }
+  ],
   "clients": [
+    {
+      "clientId": "bearer-test-client",
+      "enabled": true,
+      "publicClient": true,
+      "directAccessGrantsEnabled": true,
+      "standardFlowEnabled": false,
+      "protocol": "openid-connect",
+      "protocolMappers": [
+        {
+          "name": "saashup audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "saashup-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ],
+      "defaultClientScopes": [
+        "basic",
+        "profile",
+        "email"
+      ]
+    },
+    {
+      "clientId": "wrong-audience-client",
+      "enabled": true,
+      "publicClient": true,
+      "directAccessGrantsEnabled": true,
+      "standardFlowEnabled": false,
+      "protocol": "openid-connect",
+      "defaultClientScopes": [
+        "basic",
+        "profile",
+        "email"
+      ]
+    },
+    {
+      "clientId": "saashup-browser",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "integration-only",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": [
+        "http://127.0.0.1:3000/oidc/callback"
+      ],
+      "webOrigins": [],
+      "protocol": "openid-connect",
+      "defaultClientScopes": [
+        "basic",
+        "profile",
+        "email"
+      ]
+    },
     {
       "id": "164f1016-b787-4319-8ab9-8bcace266142",
       "clientId": "account",

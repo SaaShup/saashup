@@ -58,7 +58,7 @@ debugged from reports instead of rerunning blindly.
 
 ## Local Integration Strategy
 
-The optional integration suite in `tests/integration` starts the app, Paasbox,
+The optional integration suite in `tests/integration` starts the app, Paashup,
 and the SaaShup Docker agent with Docker Compose. It saves a real config profile,
 enrolls a real image, creates a real instance, then checks the catalog and order
 pages through Playwright. Keep this suite local unless the CI runner has a Docker

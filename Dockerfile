@@ -18,6 +18,7 @@ ENV NODE_ENV=production \
     TURNSTILE_SECRET_KEY="" \
     OIDC_ENABLED=true \
     OIDC_ISSUER_URL="" \
+    OIDC_BEARER_AUDIENCE="" \
     OIDC_CLIENT_ID="" \
     OIDC_CLIENT_SECRET="" \
     OIDC_REDIRECT_URI="" \

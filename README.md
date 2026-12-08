@@ -44,3 +44,7 @@ npm run dev
 ```sh
 npm test
 ```
+
+## API documentation
+
+The OpenAPI 3.0 document is available at `GET /openapi.json`. It describes the HTTP routes, including authentication requirements and asynchronous operations.

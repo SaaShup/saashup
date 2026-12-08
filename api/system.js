@@ -132,12 +132,14 @@ function registerSystemRoutes(app, {
   app.get("/admin.html", oidcAuth.loginRequired, requireAdmin, (req, res) => res.sendFile(path.join(publicPath, "admin.html")));
   app.get("/order", oidcAuth.loginRequired, (req, res) => res.sendFile(path.join(publicPath, "order.html")));
   app.get("/enroll", (req, res, next) => {
+    if (oidcAuth.rejectInvalidBearer?.(req, res)) return;
     const user = authUserFromRequest(req);
     if (oidcAuth.enabled && !user.email && !user.user && !user.name) return oidcAuth.loginRequired(req, res, next);
     if (canCreatePublicImage?.(req) || isAdminAllowed?.(req)) return next();
     res.status(403).sendFile(path.join(publicPath, "forbidden.html"));
   }, (req, res) => sendNoCachePage(publicPath, res, "enroll.html"));
   app.get("/enroll.html", (req, res, next) => {
+    if (oidcAuth.rejectInvalidBearer?.(req, res)) return;
     const user = authUserFromRequest(req);
     if (oidcAuth.enabled && !user.email && !user.user && !user.name) return oidcAuth.loginRequired(req, res, next);
     if (canCreatePublicImage?.(req) || isAdminAllowed?.(req)) return next();

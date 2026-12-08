@@ -5853,7 +5853,7 @@ describe("server routes", () => {
       body: options?.body ? JSON.parse(options.body) : undefined,
     }));
     const stopIndex = calls.findIndex((call) => call.path === "/api/plugins/docker/containers/" && call.method === "PATCH" && call.body.some((item) => item.operation === "stop"));
-    const stoppedIndex = calls.findIndex((call) => call.path === "/api/plugins/docker/containers/30/" && call.method === "GET");
+    const stoppedIndex = calls.findIndex((call, index) => index > stopIndex && call.path === "/api/plugins/docker/containers/30/" && call.method === "GET");
     const deleteIndex = calls.findIndex((call) => call.path === "/api/plugins/docker/containers/30/" && call.method === "DELETE");
 
     expect(stopIndex).toBeGreaterThanOrEqual(0);
