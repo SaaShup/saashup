@@ -1,8 +1,8 @@
 # SaaShup
 
-Self-service platform to deploy, upgrade and run Docker applications on hosts managed through NetBox.
+Self-service platform to deploy, upgrade and run Docker applications on managed hosts.
 
-SaaShup sits on top of NetBox with the [netbox-docker-plugin](https://github.com/SaaShup/netbox-docker-plugin) or [Passhup](https://github.com/SaaShup/paashup) and an [agent](https://github.com/SaaShup/agent) on each Docker host. Admins describe applications as templates. Users order instances of them, or enroll their own images. SaaShup creates the containers, wires the DNS and reverse proxy, keeps them up to date when new image versions are pushed, and notifies the people concerned.
+SaaShup works with [PaaShup](https://github.com/SaaShup/paashup) and an [agent](https://github.com/SaaShup/agent) on each Docker host. Admins describe applications as templates. Users order instances of them, or enroll their own images. SaaShup creates the containers, wires the DNS and reverse proxy, keeps them up to date when new image versions are pushed, and notifies the people concerned.
 
 ![Version](https://img.shields.io/github/package-json/v/SaaShup/saashup)
 ![Node](https://img.shields.io/badge/node-24--alpine-green)
@@ -47,4 +47,4 @@ npm test
 
 ## API documentation
 
-The OpenAPI 3.0 document is available at `GET /openapi.json`. It describes the HTTP routes, including authentication requirements and asynchronous operations.
+The OpenAPI 3.0 document is available at `GET /openapi.json`. It describes the HTTP routes, including authentication requirements and asynchronous operations. Browse and try the API interactively with Swagger UI at `/api-docs/`.
