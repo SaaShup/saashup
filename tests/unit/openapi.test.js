@@ -41,6 +41,14 @@ describe('OpenAPI document', () => {
     }
   });
 
+  it('documents template redaction and owner instance actions', () => {
+    expect(spec.paths['/templates'].get.description).toMatch(/profile identifiers only/);
+    expect(spec.paths['/restart'].post.description).toMatch(/wait to true/);
+    expect(spec.paths['/delete'].post.description).toMatch(/recorded DNS label/);
+    expect(spec.paths['/delete'].post.responses['404']).toBeDefined();
+    expect(spec.components.schemas.OperationRequest.properties.delete_mode.description).toMatch(/administrator/);
+  });
+
   it('documents every explicitly registered route and method', () => {
     for (const layer of app.router.stack) {
       if (!layer.route) continue;
