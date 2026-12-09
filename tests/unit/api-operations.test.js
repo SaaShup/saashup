@@ -610,6 +610,10 @@ test('owner deletion only targets one owned instance and its recorded DNS name',
   await routes['/delete']({ body: { instance: 'mine.attacker.example', wait: 'true' } }, mismatch);
   expect(mismatch.statusCode).toBe(404);
   expect(remove).not.toHaveBeenCalled();
+  const listedName = mockResponse();
+  await routes['/delete']({ body: { instance: 'mine', wait: 'true', dns_name: 'attacker.example', delete_volumes: true } }, listedName);
+  expect(listedName.body).toEqual({ status: 'finished' });
+  expect(deleteDnsRecord).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ instance: 'mine.example.com' }));
   const good = mockResponse();
   await routes['/delete']({ body: { instance: 'mine.example.com', wait: 'true' } }, good);
   expect(good.body).toEqual({ status: 'finished' });
@@ -622,7 +626,30 @@ test('owner deletion only targets one owned instance and its recorded DNS name',
   const bulk = mockResponse();
   await routes['/delete']({ body: { delete_mode: 'image', instance: 'mine.example.com' } }, bulk);
   expect(bulk.statusCode).toBe(403);
-  expect(remove).toHaveBeenCalledTimes(1);
+  expect(remove).toHaveBeenCalledTimes(2);
+});
+
+test('owner deletion rejects ambiguous matches and skips DNS cleanup without a recorded label', async () => {
+  const remove = vi.fn().mockResolvedValue({});
+  const deleteDnsRecord = vi.fn();
+  const containers = [{ id: 1, name: 'mine', owner: 'alice', labels: {} }];
+  const { routes } = createRoutes({
+    authorization: { isProtectedAdmin: () => false, trustedProfile: () => ({}), ownsContainer: (_req, item) => item.owner === 'alice' },
+    NetBoxClient: class { async list() { return containers; } async request(...args) { return remove(...args); } },
+    labelMapFromContainer: (item) => item.labels,
+    templateLabelValue: (labels, key) => labels[key],
+    deleteDnsRecord,
+  });
+  containers.push({ ...containers[0], id: 2 });
+  const ambiguous = mockResponse();
+  await routes['/delete']({ body: { instance: 'mine', wait: 'true' } }, ambiguous);
+  expect(ambiguous.statusCode).toBe(404);
+  expect(remove).not.toHaveBeenCalled();
+  containers.pop();
+  const result = mockResponse();
+  await routes['/delete']({ body: { instance: 'mine', wait: 'true' } }, result);
+  expect(result.body).toEqual({ status: 'finished' });
+  expect(deleteDnsRecord).not.toHaveBeenCalled();
 });
 
 test('non-admin create uses stored upstream credentials instead of caller overrides', async () => {

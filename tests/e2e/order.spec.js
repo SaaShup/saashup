@@ -612,6 +612,25 @@ test("order page hides the order form when the requested template is missing", a
   await expect(page.locator("#orderStatus .order-status-home")).toHaveCount(0);
 });
 
+test("redacted order template selects its owning profile before submitting", async ({ page }) => {
+  let submitted;
+  await page.route('**/order/limit*', async (route) => route.fulfill({ json: { instances: [], max: 1, remaining: 1, reached: false, used: 0 } }));
+  await page.route('**/create', async (route) => {
+    submitted = new URLSearchParams(route.request().postData() || '');
+    await route.fulfill({ status: 202, json: {} });
+  });
+  await openAdmin(page, {
+    profile: 'first',
+    profiles: JSON.stringify({ first: { tag: 'first' }, second: { tag: 'second' } }),
+  }, { templates: { demo: { config_profile: 'second' }, legacy: {} }, workflows: {} }, [], undefined, '/order?template=demo');
+  await expect(page.locator('#orderLoading')).toBeHidden();
+  await expect(page.locator('#config_profile')).toHaveValue('second');
+  await page.locator('#submitBtn').click();
+  await expect.poll(() => submitted?.get('order_template')).toBe('demo');
+  expect(submitted.get('profile') || submitted.get('config_profile')).toBe('second');
+  for (const key of ['image', 'version', 'bind_host_path', 'volume_name', 'token']) expect(submitted.has(key)).toBe(false);
+});
+
 test("order page uses the server default profile for bare template links", async ({ page }) => {
   let createBody = "";
   await page.addInitScript(() => {

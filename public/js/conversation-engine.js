@@ -37,15 +37,14 @@
     if (/^(?:what(?: is|'s) (?:the |my )?(?:saashup )?version|show (?:the )?version)$/.test(normalized)) return available('get_version') ? { name: 'get_version', arguments: {} } : { answer: 'That request is not available for your account.' };
     if (/^(?:who am i|show my account)$/.test(normalized)) return available('get_session_user') ? { name: 'get_session_user', arguments: {} } : { answer: 'That request is not available for your account.' };
     if (/\b(?:not|never|avoid|without|don't|dont|do not)\b/i.test(input)) return { answer: 'Please state the action you want to take. No changes were made.' };
-    const actions = [...new Set((normalized.match(/\b(?:restart|delete|remove|stop|start|kill)\b/g) || []).map((action) => action === 'remove' ? 'delete' : action))];
-    if (actions.length !== 1) return { answer: 'I can help with instance lists, templates, account details, version, or an explicit instance action. Please rephrase your request.' };
-    const action = actions[0];
+    // Write actions must be a complete command, not merely contain an action
+    // word and instance name (e.g. "what happens if I delete ...?").
+    const command = normalized.match(/^(?:(?:please |(?:can|could|would) you (?:please )?))?(restart|delete|remove|stop|start|kill) (.+?)(?: please)?$/);
+    if (!command) return { answer: 'I can help with instance lists, templates, account details, version, or an explicit instance action. Please rephrase your request.' };
+    const action = command[1] === 'remove' ? 'delete' : command[1];
     const name = action === 'delete' ? 'post_delete' : 'post_restart';
     if (!available(name)) return { answer: 'That action is not available for your account.' };
-    const matches = instances.filter((instance) => {
-      const escaped = instance.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      return new RegExp(`(^|[^a-zA-Z0-9_.-])${escaped}(?=$|[^a-zA-Z0-9_.-])`, 'i').test(input);
-    });
+    const matches = instances.filter((instance) => instance.toLowerCase() === command[2]);
     if (matches.length !== 1) return { answer: 'Please list your instances first, then specify exactly one instance name and action.' };
     const body = action === 'delete' ? { instance: matches[0], delete_mode: 'instance' } : { instance: matches[0], restart_mode: 'instance', operate_action: action };
     return { name, arguments: { body } };

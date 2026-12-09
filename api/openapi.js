@@ -47,7 +47,7 @@ route('get', '/registry-webhook-secret', 'Get registry webhook secrets', { tag: 
 route('post', '/test-email', 'Send a test email', { tag: 'Configuration', admin: true, body: object, errors: ['500'] });
 route('get', '/logs', 'Get operation logs', { tag: 'System', admin: true, content: text('text/plain') });
 route('delete', '/logs', 'Clear operation logs', { tag: 'System', admin: true });
-route('get', '/templates', 'Get templates and optionally workflows', { tag: 'Templates', session: true, params: [...profile, ...query('owner_only', 'enroll', 'include_workflows')], errors: ['401', '503'], note: 'Administrators receive full template and workflow details. Other authenticated users receive template names only.' });
+route('get', '/templates', 'Get templates and optionally workflows', { tag: 'Templates', session: true, params: [...profile, ...query('owner_only', 'enroll', 'include_workflows')], errors: ['401', '503'], note: 'Administrators receive full template and workflow details. Other authenticated users receive template names and profile identifiers only.' });
 route('post', '/templates', 'Save templates and workflows', { tag: 'Templates', admin: true, params: [...profile, ...query('include_workflows')], body: object, errors: ['409', '502'] });
 route('delete', '/enroll/template/{name}', 'Delete an owned enrollment template', { tag: 'Templates', params: profile, errors: ['400', '401', '403', '404', '409', '502'] });
 route('put', '/enroll/template/{name}', 'Update an owned enrollment template', { tag: 'Templates', session: true, params: profile, body: object, errors: ['400', '401', '403', '404', '502'] });

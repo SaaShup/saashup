@@ -104,8 +104,9 @@ unset TOKEN
 
 `GET /templates` also requires OIDC and is unavailable when OIDC is disabled.
 Administrators receive full template and workflow definitions. Other signed-in
-users receive only template names; when `include_workflows=true`, the response
-keeps the catalog envelope but contains no workflow details or profiles.
+users receive template names and their profile identifiers, without template settings;
+when `include_workflows=true`, the response keeps the catalog envelope but contains
+no workflow details or profile list.
 
 Orders submitted to `/create` require the name of an existing enabled template
 with an image and version. The server takes image and container configuration

@@ -645,8 +645,12 @@ function registerConfigRoutes(app, {
       allowWorkflows: admin,
     });
     if (admin) return res.json(result);
-    // Preserve the name-keyed response shape without returning template settings.
-    const names = Object.fromEntries(Object.keys(result).map((name) => [name, {}]));
+    // Profile identifiers let the order page select the right catalog without
+    // exposing image settings, environment variables, or other template data.
+    const names = Object.fromEntries(Object.entries(result).map(([name, template]) => {
+      const profile = template?.config_profile || template?.profile || req.query.profile || req.query.config_profile;
+      return [name, typeof profile === 'string' && profile.trim() ? { config_profile: profile.trim() } : {}];
+    }));
     return res.json(includeTemplateWorkflows(req.query) ? { templates: names, workflows: {}, profiles: [] } : names);
   });
   app.post("/templates", requireAdmin, async (req, res) => {

@@ -30,9 +30,24 @@ test('tolerates one typo in read-only listing vocabulary', () => {
 test('only proposes an explicit action for one exact listed instance', () => {
   expect(decide('restart alpha.example.com', context)).toEqual({ name: 'post_restart', arguments: { body: { instance: 'alpha.example.com', restart_mode: 'instance', operate_action: 'restart' } } });
   expect(decide('delete alpha.example.com', context).name).toBe('post_delete');
+  expect(decide('Could you please delete alpha.example.com?', context).name).toBe('post_delete');
+  expect(decide('Please stop alpha.example.com', context).arguments.body.operate_action).toBe('stop');
   for (const text of ['restart alpha.example.com.evil', 'restart alpha.example.com and beta.example.com', 'do not restart alpha.example.com', 'do   not restart alpha.example.com', 'restart and delete alpha.example.com', 'restart unknown']) {
     expect(decide(text, context).name).toBeUndefined();
   }
   expect(decide('restart alpha.example.com', { tools, instances: [] }).answer).toContain('list your instances');
   expect(decide('delete alpha.example.com', { tools: [], instances: context.instances }).answer).toContain('not available');
+});
+
+test('never executes informational, hypothetical, or qualified action requests', () => {
+  for (const text of [
+    'How do I delete alpha.example.com?',
+    'What happens if I delete alpha.example.com?',
+    'Should I restart alpha.example.com?',
+    'If needed, delete alpha.example.com',
+    'delete alpha.example.com if it is stopped',
+    'Can you explain how to delete alpha.example.com?',
+    'delete alpha.example.com and tell me what happens',
+    'Please do not delete alpha.example.com',
+  ]) expect(decide(text, context).name, text).toBeUndefined();
 });

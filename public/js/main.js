@@ -5100,7 +5100,7 @@ function looksLikeWorkflowRecord(value) {
 
 function normalizeCreateTemplates(templates) {
   const entries = Object.entries(plainObject(templates));
-  if (isOrderPage && entries.length && entries.every(([, template]) => isTemplateRecord(template) && Object.keys(template).length === 0)) {
+  if (isOrderPage && entries.length && entries.every(([, template]) => isTemplateRecord(template) && Object.keys(template).every((key) => key === 'config_profile'))) {
     return Object.fromEntries(entries.filter(([name]) => name.trim() && !templateCatalogReservedKeys.has(name.trim().toLowerCase())).map(([name, template]) => [name, normalizeCreateTemplate(template)]));
   }
   const normalizedStrict = Object.fromEntries(

@@ -302,7 +302,10 @@ function registerOperationRoutes(app, {
         const matches = exactContainerNameMatches(await client.list("/api/plugins/docker/containers/", { name: instanceShort(req.body.instance), ...hostFilter }), req.body.instance);
         if (matches.length !== 1 || !authorization.ownsContainer(req, matches[0], data)) return res.status(404).json({ detail: "Instance not found" });
         const recordedDns = String(templateLabelValue(labelMapFromContainer(matches[0]), "dns_name") || "").trim();
-        if (recordedDns && recordedDns.toLowerCase() !== String(req.body.instance).trim().toLowerCase()) return res.status(404).json({ detail: "Instance not found" });
+        const requested = String(req.body.instance).trim().toLowerCase();
+        const identities = [matches[0].name, matches[0].display, matches[0].container_name, matches[0].container, recordedDns]
+          .map((value) => valueText(value).trim().toLowerCase()).filter(Boolean);
+        if (!identities.includes(requested)) return res.status(404).json({ detail: "Instance not found" });
         const deleteOwned = () => deleteOneContainer(client, { ...data, delete_volumes: false }, matches[0], recordedDns || valueText(matches[0].name || matches[0].display), { deleteDns: Boolean(recordedDns) });
         if (waitForRequest(req.body)) {
           await deleteOwned();

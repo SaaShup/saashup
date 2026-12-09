@@ -6273,7 +6273,7 @@ test('logs require an administrator and webhook audit excludes credentials and b
   await anonymous.request.get('/logs').set('Accept', 'application/json').expect(401);
 });
 
-test('templates require OIDC and expose only names to non-admin users', async () => {
+test('templates require OIDC and expose only names and profiles to non-admin users', async () => {
   const { app, dataPath, request, asUser } = await loadAuthenticatedServer({ fixtureEmail: 'admin@example.com' });
   writeState(dataPath, {
     config: { profile: 'prod', config_profile: 'prod' },
@@ -6289,7 +6289,7 @@ test('templates require OIDC and expose only names to non-admin users', async ()
   const owner = await asUser('owner@example.com');
   for (const query of [{ profile: 'prod' }, { profile: 'prod', include_workflows: 'true' }, { profile: 'prod', owner_only: 'true' }]) {
     const response = await owner.get('/templates').query(query).expect(200);
-    expect(query.include_workflows ? response.body.templates : response.body).toEqual({ Example: {} });
+    expect(query.include_workflows ? response.body.templates : response.body).toEqual({ Example: { config_profile: 'prod' } });
     expect(JSON.stringify(response.body)).not.toMatch(/fixture-secret|fixture-password|fixture-workflow-token|example\/image/);
     if (query.include_workflows) expect(response.body.workflows).toEqual({});
   }
