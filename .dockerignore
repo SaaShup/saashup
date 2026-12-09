@@ -5,4 +5,5 @@ coverage/
 data/
 test-results/
 tests/
-docs/
+docs/*
+!docs/mcp-management.md

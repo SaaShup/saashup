@@ -88,7 +88,7 @@ function createOrderHelpers({
     const userOverride = creator && requestedTemplate ? userMaxInstancesOverride(creator, requestedTemplate) : null;
     const max = userOverride !== null && userOverride !== undefined
       ? userOverride
-      : maxInstancesValue(template.max_instances ?? body.max_instances ?? 1);
+      : maxInstancesValue(template.max_instances ?? 1);
     const visibleInstances = await orderInstancesForUser(req, profile, requestedTemplate);
     const used = visibleInstances.length;
     return {
@@ -142,23 +142,63 @@ function createOrderHelpers({
 
   async function validateOrderTemplate(req, res, profile = "") {
     const requestedName = String(req.body.order_template || "").trim();
-    if (!requestedName) return true;
-
+    if (!requestedName) {
+      res.status(400).json({ code: "template_required", detail: "An existing order template is required" });
+      return false;
+    }
     const entry = await templateEntryForRequest(req, profile, requestedName);
     if (!entry) {
-      return true;
+      res.status(404).json({ code: "template_not_found", detail: "Order template not found" });
+      return false;
     }
-
     if (!orderTemplateEnabled(entry.template.saashup_enabled, true)) {
       res.status(403).json({ code: "template_disabled", detail: `Template "${entry.name}" is disabled for orders` });
       return false;
     }
+    if (!String(entry.template.image || '').trim() || !String(entry.template.version || '').trim()) {
+      res.status(400).json({ code: "template_image_required", detail: "The order template must specify an image and version" });
+      return false;
+    }
+    return entry;
+  }
 
-    return true;
+  function hasMounts(data) {
+    return ['volume_source', 'volume_name', 'bind_host_path', 'bind_container_path', 'bind_read_only', 'mounts', 'volumes', 'binds'].some((key) => {
+      const value = data?.[key];
+      return Array.isArray(value) ? value.some((item) => item !== '' && item != null) : value != null && value !== '' && value !== false;
+    });
+  }
+
+  function orderDataFromTemplate(body, entry, config, email) {
+    const template = plainObject(entry.template);
+    const pairs = (values, keys) => Array.isArray(values) ? values.map((value) => {
+      const item = plainObject(value);
+      return [keys.map((key) => item[key]).find((value) => value != null) || '', item.value ?? ''];
+    }).filter(([key]) => key) : [];
+    const env = pairs(template.env, ['var_name', 'key', 'name']);
+    const labels = pairs(template.labels, ['key', 'name']);
+    const ports = Array.isArray(template.ports) ? template.ports : [];
+    const health = plainObject(template.healthcheck);
+    return {
+      ...config, instance: body.instance, dns_name: body.dns_name, wait: body.wait,
+      order_request: 'true', order_template: entry.name, saashup_owner: email || '',
+      image: template.image, version: template.version, network: template.network,
+      traefik: template.traefik, log_driver: template.log_driver, log_driver_options: template.log_driver_options,
+      template_url: template.template_url || template.saashup_template_url, max_instances: template.max_instances,
+      healthcheck_test: Array.isArray(health.test) ? health.test.at(-1) : health.test,
+      healthcheck_interval: health.interval, healthcheck_timeout: health.timeout,
+      healthcheck_retries: health.retries, healthcheck_start_period: health.start_period,
+      var_env_key: env.map(([key]) => key), var_env_value: env.map(([, value]) => value),
+      label_key: labels.map(([key]) => key), label_value: labels.map(([, value]) => value),
+      port_value: ports.length ? ports.map((port) => port?.value || port?.key || port?.private_port || port).slice(0, 1) : (template.port_value ? [template.port_value] : []),
+      volume_source: [], volume_name: [], bind_host_path: [], bind_container_path: [], bind_read_only: [], mounts: [], binds: [], volumes: [],
+    };
   }
 
   return {
     currentUsage,
+    hasMounts,
+    orderDataFromTemplate,
     validateOrderTemplate,
   };
 }

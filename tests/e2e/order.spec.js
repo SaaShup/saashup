@@ -157,19 +157,11 @@ test("order page creates an instance from the requested template", async ({ page
   await expect(page.locator("#orderActions")).toBeHidden();
   await expect(page.locator("#orderStatus")).toContainText(`Delete requested for ${generatedName}.`);
   await expect(orderCard).toBeHidden({ timeout: 5000 });
-  expect(createBody).toContain("profile=tile");
-  expect(createBody).toContain("tag=TILE");
-  expect(createBody).toContain("network=traefik-public");
-  expect(createBody).toContain("image=saashup%2Fcuriootiles");
-  expect(createBody).toContain("version=v1.5.0");
-  expect(createBody).toContain("var_env_key=APP_ENV");
-  expect(createBody).toContain("var_env_value=production");
-  expect(createBody).toContain("port_value=3000");
-  expect(createBody).toContain("max_instances=1");
-  expect(createBody).toContain("order_request=true");
-  expect(createBody).toContain("order_template=curiootiles");
-  expect(createBody).toContain(`volume_name=${generatedName}-data`);
-  expect(createBody).not.toContain("curiootiles-data");
+  const submittedOrder = new URLSearchParams(createBody);
+  expect(submittedOrder.get('profile')).toBe('tile');
+  expect(submittedOrder.get('order_request')).toBe('true');
+  expect(submittedOrder.get('order_template')).toBe('curiootiles');
+  for (const key of ['netbox', 'token', 'network', 'image', 'version', 'var_env_key', 'volume_name', 'bind_host_path']) expect(submittedOrder.has(key)).toBe(false);
   expect(logsRequests).toBe(0);
 });
 
@@ -279,6 +271,8 @@ test("order page informs the user when the max instance limit is reached", async
 });
 
 test("order page remains usable when public images are disabled for non-admin users", async ({ page }) => {
+  let submitted;
+  await page.route('**/create', (route) => { submitted = new URLSearchParams(route.request().postData() || ''); return route.fulfill({ status: 202, json: {} }); });
   await page.route("**/session/user", async (route) => {
     await route.fulfill({
       status: 200,
@@ -326,15 +320,7 @@ test("order page remains usable when public images are disabled for non-admin us
         tag: "DEMO",
       },
     }),
-  }, {
-    demo: {
-      config_profile: "demo",
-      network: "traefik-public",
-      image: "saashup/demo",
-      version: "v1.0.0",
-      ports: [{ value: "3000" }],
-    },
-  }, [], undefined, "/order?template=demo");
+  }, { demo: {} }, [], undefined, "/order?template=demo");
 
   await expect(page.locator("#orderLoading")).toBeHidden();
   await expect(page.locator("#instanceForm")).toBeVisible();
@@ -343,6 +329,9 @@ test("order page remains usable when public images are disabled for non-admin us
   await expect(page.locator("#orderStatus")).toBeHidden();
   await expect(page.locator('.order-page-menu a[href="/enroll"]')).toBeHidden();
   await expect(page.locator("#adminLink")).toBeHidden();
+  await page.locator('#submitBtn').click();
+  await expect.poll(() => submitted?.get('order_template')).toBe('demo');
+  for (const key of ['image', 'version', 'bind_host_path', 'volume_name', 'token']) expect(submitted.has(key)).toBe(false);
 });
 
 test("order page shows oauth user and logs out through app auth", async ({ page }) => {
@@ -621,6 +610,25 @@ test("order page hides the order form when the requested template is missing", a
   await expect(page.locator("#orderStatus")).toHaveClass(/error/);
   await expect(page.locator("#orderStatus")).toHaveText('Template "missing" not found');
   await expect(page.locator("#orderStatus .order-status-home")).toHaveCount(0);
+});
+
+test("redacted order template selects its owning profile before submitting", async ({ page }) => {
+  let submitted;
+  await page.route('**/order/limit*', async (route) => route.fulfill({ json: { instances: [], max: 1, remaining: 1, reached: false, used: 0 } }));
+  await page.route('**/create', async (route) => {
+    submitted = new URLSearchParams(route.request().postData() || '');
+    await route.fulfill({ status: 202, json: {} });
+  });
+  await openAdmin(page, {
+    profile: 'first',
+    profiles: JSON.stringify({ first: { tag: 'first' }, second: { tag: 'second' } }),
+  }, { templates: { demo: { config_profile: 'second' }, legacy: {} }, workflows: {} }, [], undefined, '/order?template=demo');
+  await expect(page.locator('#orderLoading')).toBeHidden();
+  await expect(page.locator('#config_profile')).toHaveValue('second');
+  await page.locator('#submitBtn').click();
+  await expect.poll(() => submitted?.get('order_template')).toBe('demo');
+  expect(submitted.get('profile') || submitted.get('config_profile')).toBe('second');
+  for (const key of ['image', 'version', 'bind_host_path', 'volume_name', 'token']) expect(submitted.has(key)).toBe(false);
 });
 
 test("order page uses the server default profile for bare template links", async ({ page }) => {

@@ -39,6 +39,7 @@
     const path = location.pathname;
     document.title = path.startsWith("/enroll") ? `Enroll ${customerName}`
       : path.startsWith("/catalog") ? `${customerName} Catalog`
+      : path.startsWith("/assistant") ? `AI assistant · ${customerName}`
       : `Order ${customerName}`;
   }
 

@@ -111,6 +111,10 @@ const metrics = createMetrics();
 const { readState, writeState, logLine } = createStateStore(dataPath);
 const { isAdminAllowed, selectedProfileConfig } = createAuthHelpers({ adminAllowedEmails, readState });
 const canCreatePublicImage = createPublicImageAccess({ adminAllowedEmails, publicImage: env.publicImage });
+const authorization = require("./lib/authorization").createAuthorization({
+  oidcAuth, isAdminAllowed, selectedProfileConfig, labelMapFromContainer,
+  templateLabelValue, containerEnvValue, ownerEnvVarName, readState, adminAllowedEmails,
+});
 const publicApiGuard = createPublicApiGuard({
   allowedOrigins: env.publicApiAllowedOrigins,
   allowedOriginSet: publicApiAllowedOriginSet,
@@ -973,8 +977,7 @@ async function sendTestEmail(data) {
 
 function requireAdmin(req, res, next) {
   if (oidcAuth.rejectInvalidBearer(req, res)) return;
-  const user = authUserFromRequest(req);
-  if (oidcAuth.enabled && !user.email && !user.user && !user.name) return oidcAuth.loginRequired(req, res, next);
+  if (oidcAuth.enabled && !req.authUser) return oidcAuth.loginRequired(req, res, next);
   if (isAdminAllowed(req)) return next();
   metrics.adminForbidden += 1;
   res.status(403).sendFile(path.join(publicPath, "forbidden.html"));
@@ -1069,6 +1072,8 @@ const {
 });
 
 registerConfigRoutes(app, {
+  authorization,
+  oidcAuth,
   appOwnerEmail,
   authUserFromRequest,
   brandingLimit,
@@ -1220,6 +1225,8 @@ const { reportImages } = createReportHandlers({
 });
 
 registerNetBoxRoutes(app, {
+  authorization,
+  oidcAuth,
   checkRegistryImageExists,
   containerNetworkNames,
   hostIdQuery,
@@ -1264,6 +1271,8 @@ registerUsersRoutes(app, {
 
 const {
   currentUsage,
+  hasMounts,
+  orderDataFromTemplate,
   validateOrderTemplate,
 } = createOrderHelpers({
   authUserFromRequest,
@@ -1470,6 +1479,7 @@ const { createInstance } = createCreateHelpers({
 });
 
 registerOperationRoutes(app, {
+  authorization,
   asyncOperation,
   authRedirectPayloadFromContainer,
   authRedirectRequested,
@@ -1491,6 +1501,7 @@ registerOperationRoutes(app, {
   instanceShort,
   isContainerRunning,
   labelMapFromContainer,
+  templateLabelValue,
   logLine,
   NetBoxClient,
   oidcAuth,
@@ -1502,13 +1513,27 @@ registerOperationRoutes(app, {
   updateEnrollmentInstanceStatus,
   validateEnrollmentTemplate,
   validateOrderTemplate,
+  hasMounts,
+  orderDataFromTemplate,
   valueText,
   waitForContainerStopped,
   waitForHostReady,
   waitForRequest,
 });
 
-app.get("/openapi.json", (req, res) => res.json(require("./api/openapi")));
+require("./api/mcp").registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl });
+
+
+app.get("/openapi.json", (req, res) => res.json(require("./api/openapi-config").openapiForOidc({
+  enabled: oidcAuth.enabled,
+  issuerUrl: oidc.issuerUrl,
+  bearerAudience: oidc.bearerAudience,
+})));
+
+const swaggerUi = require("swagger-ui-express");
+app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(null, {
+  swaggerOptions: { url: "../openapi.json" },
+}));
 
 app.use(express.static(publicPath));
 

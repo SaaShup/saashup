@@ -1,0 +1,19 @@
+# Image and container management through MCP
+
+The external `/mcp` endpoint uses the caller's bearer token and the same authorization as the HTTP API. This guide and the OpenAPI resource are available to administrators. Tool results contain an HTTP status and a response body; inspect both before reporting success. Inventory and configuration may contain secrets. Ask for clarification when the target or intended action is ambiguous.
+
+## Discover inventory and templates
+
+- `get_instances` lists containers. Use its `query.profile` or `query.tag` to narrow the inventory when needed. Identify an exact instance before acting.
+- `get_images` lists images. `get_registry_lookup` looks up an image or reference in a registry. `get_report_images` provides an image report, and `get_containers_count` counts containers for an image and version. Pass filters in the tool's `query` object.
+- `get_templates` lists saved templates. `post_templates` saves template and workflow configuration; retrieve and inspect the existing configuration first. Template configuration can contain sensitive values.
+
+## Create and operate containers
+
+- To order a container from an existing enabled template, call `post_create` with `body.order_request: true`, `body.order_template`, `body.instance`, and, if needed, `body.profile` and `body.dns_name`. The saved template supplies the image and version. Orders cannot specify mounts, and order templates containing mounts are rejected. Set `body.wait: true` when a completion result is needed.
+- To start, stop, restart, or kill one instance, call `post_restart` with `body.restart_mode: "instance"`, the exact `body.instance`, and `body.operate_action` set to `start`, `stop`, `restart`, or `kill`. Use the correct profile if needed. `wait: true` is supported for individual restarts; a timeout does not establish readiness.
+- `post_delete` deletes containers; check the target and API response carefully. `post_recreate` recreates containers, including upgrade workflows, and `post_refresh_hosts` refreshes Docker hosts. Bulk operations and upgrades are administrator actions.
+
+Some operations return HTTP 202 when work has been accepted, not completed. Check the returned status and use `get_instances` or `get_logs` to investigate progress as appropriate. For recreation, the application checks for the versioned image on each host and requests it when missing before proceeding.
+
+The full API reference is available at `saashup://docs/openapi`. The tools cover the API operations permitted by the caller; browser pages, login routes, public APIs, and registry webhook receivers are not MCP tools. MCP does not itself build container images or provide a general Docker shell.

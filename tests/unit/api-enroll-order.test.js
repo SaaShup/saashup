@@ -729,20 +729,34 @@ describe("api/order helpers", () => {
     expect(res.body.code).toBe("template_disabled");
   });
 
-  test("validateOrderTemplate allows missing order_template values", async () => {
+  test("validateOrderTemplate rejects missing order_template values", async () => {
     const helpers = createOrder();
     const res = mockResponse();
     const result = await helpers.validateOrderTemplate({ body: {} }, res, "prod");
-    expect(result).toBe(true);
-    expect(res.statusCode).toBe(200);
+    expect(result).toBe(false);
+    expect(res.statusCode).toBe(400);
   });
 
-  test("validateOrderTemplate allows missing template entries when an order template is not found", async () => {
+  test("validateOrderTemplate rejects missing template entries when an order template is not found", async () => {
     const helpers = createOrder({ templateEntryForRequest: async () => null });
     const res = mockResponse();
     const result = await helpers.validateOrderTemplate({ body: { order_template: "missing" } }, res, "prod");
-    expect(result).toBe(true);
-    expect(res.statusCode).toBe(200);
+    expect(result).toBe(false);
+    expect(res.statusCode).toBe(404);
+  });
+
+  test("order templates and requests cannot specify mounts", () => {
+    const helpers = createOrder();
+    for (const data of [{ binds: [{ host_path: '/etc' }] }, { volumes: [{ source: '/data' }] }, { mounts: [{ source: '/' }] }, { bind_host_path: ['/var/run/docker.sock'] }, { volume_name: ['data'] }]) {
+      expect(helpers.hasMounts(data)).toBe(true);
+    }
+    expect(helpers.hasMounts({ binds: [], volume_name: [] })).toBe(false);
+  });
+
+  test("order data uses the approved template and removes inherited mounts", () => {
+    const helpers = createOrder();
+    const result = helpers.orderDataFromTemplate({ instance: 'demo', image: 'attacker/image', bind_host_path: ['/'] }, { name: 'Approved', template: { image: 'approved/image', version: 'v1', ports: [{ value: 8080 }], env: [{ key: 'SAFE', value: 'yes' }] } }, { netbox: 'https://trusted', volume_name: ['old'] }, 'owner@example.com');
+    expect(result).toMatchObject({ image: 'approved/image', version: 'v1', order_template: 'Approved', volume_name: [], bind_host_path: [], var_env_key: ['SAFE'], port_value: [8080] });
   });
 
   test("currentUsage loads matching NetBox container instances and applies template filtering", async () => {

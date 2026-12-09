@@ -1,6 +1,6 @@
 {
     "name": "saashup",
-    "version": "4.7.0",
+    "version": "5.0.0",
     "description": "App to deploy new image to all containers",
     "author": "vincent@saashup.com",
     "homepage": "https://github.com/SaaShup/saashup",
@@ -21,7 +21,7 @@
         "dev-user": "APP_OWNER_EMAIL=contact@saashup.com OPERATION_TIMEOUT_SECONDS=60 REGISTRY_WEBHOOK_SECRET=secret ENABLE_EDITOR=1 ADMIN_ALLOWED_EMAILS=admin@local.test LOCAL_DEV_EMAIL=demo@local.test OIDC_ENABLED=false node server.js",
         "test:e2e": "playwright test --grep-invert @visual",
         "test:visual": "playwright test tests/e2e/visual.spec.js",
-        "integration:up": "sudo chmod 777 /var/run/docker.sock && sudo --preserve-env=DOCKER_SOCK_GID docker compose -f tests/integration/docker-compose.yml up -d --build && AGENT_URL=$(sudo docker compose -f tests/integration/docker-compose.yml port agent 1880 | sed 's/^0\\.0\\.0\\.0:/localhost:/; s/^\\[::\\]:/localhost:/') && PAASHUP_URL=$(sudo docker compose -f tests/integration/docker-compose.yml port paashup 8000 | sed 's/^0\\.0\\.0\\.0:/localhost:/; s/^\\[::\\]:/localhost:/') && TRAEFIK_URL=$(sudo docker compose -f tests/integration/docker-compose.yml port traefik 80 | sed 's/^0\\.0\\.0\\.0:/localhost:/; s/^\\[::\\]:/localhost:/') && TRAEFIK_DASHBOARD_URL=$(sudo docker compose -f tests/integration/docker-compose.yml port traefik 8080 | sed 's/^0\\.0\\.0\\.0:/localhost:/; s/^\\[::\\]:/localhost:/') && APP_URL=$(sudo docker compose -f tests/integration/docker-compose.yml port keycloak 1880 | sed 's/^0\\.0\\.0\\.0:/localhost:/; s/^\\[::\\]:/localhost:/') && KEYCLOAK_URL=$(sudo docker compose -f tests/integration/docker-compose.yml port keycloak ${INTEGRATION_KEYCLOAK_PORT:-8083} | sed 's/^0\\.0\\.0\\.0:/localhost:/; s/^\\[::\\]:/localhost:/') && SMTP_URL=$(sudo docker compose -f tests/integration/docker-compose.yml port smtp 587 | sed 's/^0\\.0\\.0\\.0:/localhost:/; s/^\\[::\\]:/localhost:/') && printf \"\\nIntegration services are up:\\n  SaaShup:            http://%s\\n  SaaShup OpenAPI:    http://%s/openapi.json\\n  Agent:              http://%s\\n  PaaShup:            http://%s\\n  Keycloak:           http://%s\\n  Keycloak realm:     http://%s/realms/integration-realm\\n  Traefik:            http://%s\\n  Traefik dashboard:  http://%s/dashboard/\\n  SMTP:               smtp://%s\\n\\n\" \"$APP_URL\" \"$APP_URL\" \"$AGENT_URL\" \"$PAASHUP_URL\" \"$KEYCLOAK_URL\" \"$KEYCLOAK_URL\" \"$TRAEFIK_URL\" \"$TRAEFIK_DASHBOARD_URL\" \"$SMTP_URL\"",
+        "integration:up": "sudo chmod 777 /var/run/docker.sock && sudo --preserve-env=DOCKER_SOCK_GID docker compose -f tests/integration/docker-compose.yml up -d --build && AGENT_URL=$(sudo docker compose -f tests/integration/docker-compose.yml port agent 1880 | sed 's/^0\\.0\\.0\\.0:/localhost:/; s/^\\[::\\]:/localhost:/') && PAASHUP_URL=$(sudo docker compose -f tests/integration/docker-compose.yml port paashup 8000 | sed 's/^0\\.0\\.0\\.0:/localhost:/; s/^\\[::\\]:/localhost:/') && TRAEFIK_URL=$(sudo docker compose -f tests/integration/docker-compose.yml port traefik 80 | sed 's/^0\\.0\\.0\\.0:/localhost:/; s/^\\[::\\]:/localhost:/') && TRAEFIK_DASHBOARD_URL=$(sudo docker compose -f tests/integration/docker-compose.yml port traefik 8080 | sed 's/^0\\.0\\.0\\.0:/localhost:/; s/^\\[::\\]:/localhost:/') && APP_URL=$(sudo docker compose -f tests/integration/docker-compose.yml port keycloak 1880 | sed 's/^0\\.0\\.0\\.0:/localhost:/; s/^\\[::\\]:/localhost:/') && KEYCLOAK_URL=$(sudo docker compose -f tests/integration/docker-compose.yml port keycloak ${INTEGRATION_KEYCLOAK_PORT:-8083} | sed 's/^0\\.0\\.0\\.0:/localhost:/; s/^\\[::\\]:/localhost:/') && SMTP_URL=$(sudo docker compose -f tests/integration/docker-compose.yml port smtp 587 | sed 's/^0\\.0\\.0\\.0:/localhost:/; s/^\\[::\\]:/localhost:/') && printf \"\\nIntegration services are up:\\n  SaaShup:            http://%s\\n  SaaShup OpenAPI:    http://%s/openapi.json\\n  SaaShup Swagger:    http://%s/api-docs/\\n  SaaShup MCP:        http://%s/mcp\\n  SaaShup assistant:  http://%s/assistant\\n  Agent:              http://%s\\n  PaaShup:            http://%s\\n  Keycloak:           http://%s\\n  Keycloak realm:     http://%s/realms/integration-realm\\n  Traefik:            http://%s\\n  Traefik dashboard:  http://%s/dashboard/\\n  SMTP:               smtp://%s\\n\\n\" \"$APP_URL\" \"$APP_URL\" \"$APP_URL\" \"$APP_URL\" \"$APP_URL\" \"$AGENT_URL\" \"$PAASHUP_URL\" \"$KEYCLOAK_URL\" \"$KEYCLOAK_URL\" \"$TRAEFIK_URL\" \"$TRAEFIK_DASHBOARD_URL\" \"$SMTP_URL\"",
         "integration:down": "sudo docker ps -a --format '{{.Names}}' | grep -E '^it-(enroll|order|template)-' | xargs -r sudo docker rm -f && sudo docker compose -f tests/integration/docker-compose.yml down --volumes --remove-orphans && sudo docker ps -a --format '{{.Names}}' && sudo docker image rm saashup/curioo-tiles:v2.7.1 saashup/curioo-tiles:v2.8.0 || true",
         "integration:logs": "sudo docker compose -f tests/integration/docker-compose.yml logs -f",
         "test:integration": "playwright test -c tests/integration/playwright.config.js",
@@ -29,10 +29,13 @@
     },
     "license": "BSD-3-Clause",
     "dependencies": {
+        "@modelcontextprotocol/sdk": "^1.32.2",
         "express": "^5.2.1",
         "jose": "^6.3.0",
         "nodemailer": "^10.6.3",
-        "undici": "^7.29.0"
+        "swagger-ui-express": "^5.0.1",
+        "undici": "^7.29.0",
+        "zod": "^4.6.7"
     },
     "devDependencies": {
         "@playwright/test": "^1.62.1",

@@ -29,6 +29,8 @@ function createRoutes(overrides = {}) {
     },
   };
   const defaultDependencies = {
+    oidcAuth: { loginRequired: (_req, _res, next) => next() },
+    authorization: { isProtectedAdmin: () => true },
     checkRegistryImageExists: async () => ({ exists: true }),
     containerNetworkNames: () => [],
     hostIdQuery: async () => ({ host_id: 1 }),
@@ -207,4 +209,18 @@ describe("api netbox routes", () => {
       detail: "registry check failed",
     });
   });
+});
+
+test('instance owners see only their own instances using trusted profile settings', async () => {
+  const trustedProfile = vi.fn(() => ({ profile: 'prod', tag: 'trusted' }));
+  const hostIdQuery = vi.fn().mockResolvedValue({ host_id: 1 });
+  const routes = createRoutes({
+    authorization: { isProtectedAdmin: () => false, policy: () => ({ view_instances: true }), trustedProfile, ownsContainer: (_req, item) => item.owner === 'alice' },
+    hostIdQuery,
+    NetBoxClient: class { async list() { return [{ name: 'mine', owner: 'alice' }, { name: 'theirs', owner: 'bob' }]; } },
+  });
+  const res = mockResponse();
+  await routes['GET /instances']({ query: { profile: 'prod', tag: 'other', netbox: 'attacker' } }, res);
+  expect(res.body.map((item) => item.name)).toEqual(['mine']);
+  expect(hostIdQuery.mock.calls[0][1]).toBe('trusted');
 });

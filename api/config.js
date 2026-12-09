@@ -315,6 +315,7 @@ async function templatesResponseForRequest(req, {
   workflowsForRequest,
   workflowsForVisibleProfiles,
   visibleProfileNames,
+  allowWorkflows = true,
 }) {
   const state = readState();
   const requestedProfile = req.query.profile || req.query.config_profile || "";
@@ -327,7 +328,7 @@ async function templatesResponseForRequest(req, {
   const responseBuilder = {
     false: templatesOnlyResponse,
     true: templatesWithWorkflowsResponse,
-  }[String(includeTemplateWorkflows(req.query))];
+  }[String(allowWorkflows && includeTemplateWorkflows(req.query))];
   return responseBuilder({
     req,
     requestedProfile,
@@ -341,6 +342,8 @@ async function templatesResponseForRequest(req, {
 }
 
 function registerConfigRoutes(app, {
+  authorization,
+  oidcAuth,
   appOwnerEmail,
   authUserFromRequest,
   brandingLimit = 1,
@@ -630,15 +633,25 @@ function registerConfigRoutes(app, {
     res.json(templateCatalogSync ? { ...config, template_catalog_sync: templateCatalogSync } : config);
   });
 
-  app.get("/templates", async (req, res) => {
-    res.json(await templatesResponseForRequest(req, {
+  app.get("/templates", authorization.requireProtectedLogin, async (req, res) => {
+    const admin = authorization.isProtectedAdmin(req);
+    const result = await templatesResponseForRequest(req, {
       readState,
       templatesForRequest,
       templatesForVisibleProfiles,
       workflowsForRequest,
       workflowsForVisibleProfiles,
       visibleProfileNames,
+      allowWorkflows: admin,
+    });
+    if (admin) return res.json(result);
+    // Profile identifiers let the order page select the right catalog without
+    // exposing image settings, environment variables, or other template data.
+    const names = Object.fromEntries(Object.entries(result).map(([name, template]) => {
+      const profile = template?.config_profile || template?.profile || req.query.profile || req.query.config_profile;
+      return [name, typeof profile === 'string' && profile.trim() ? { config_profile: profile.trim() } : {}];
     }));
+    return res.json(includeTemplateWorkflows(req.query) ? { templates: names, workflows: {}, profiles: [] } : names);
   });
   app.post("/templates", requireAdmin, async (req, res) => {
     const creatorEmail = authUserFromRequest(req).email || "";
@@ -691,7 +704,45 @@ function registerConfigRoutes(app, {
     }
   });
 
-  app.delete("/enroll/template/:name", async (req, res) => {
+  app.put("/enroll/template/:name", oidcAuth.loginRequired, async (req, res) => {
+    const creator = authorization.email(req);
+    if (!creator) return res.status(403).json({ detail: "A verified email is required" });
+    const profile = String(req.query.profile || req.query.config_profile || readState().config?.profile || readState().config?.config_profile || "");
+    const changes = plainObject(req.body);
+    const allowed = new Set(["image", "version", "instance", "dns_name", "network", "log_driver", "log_driver_options", "traefik", "all_hosts", "saashup_enabled", "max_instances", "images_to_keep", "env", "labels", "ports"]);
+    if (!Object.keys(changes).length || Object.keys(changes).some((key) => !allowed.has(key))) return res.status(400).json({ detail: "Unsupported or empty template changes" });
+    try {
+      const templates = await templatesForRequest(req, profile);
+      const entry = templateEntryByName(templates, req.params.name);
+      const template = plainObject(entry?.template);
+      const templateProfile = String(template.config_profile || template.profile || "");
+      if (!entry || (!authorization.isAdmin(req) && String(template.creator_email || "").trim().toLowerCase() !== creator) || (templateProfile && templateProfile !== profile)) {
+        return res.status(404).json({ detail: "Owned template not found" });
+      }
+      const updated = { ...template, ...changes, creator_email: template.creator_email, config_profile: template.config_profile || profile };
+      const nextTemplates = { ...templates, [entry.name]: updated };
+      const workflows = plainObject(await workflowsForRequest(req, profile));
+      const nextWorkflows = Object.fromEntries(Object.entries(workflows).map(([key, workflow]) => {
+        const value = plainObject(workflow);
+        if (!Array.isArray(value.steps)) return [key, workflow];
+        return [key, { ...value, steps: value.steps.map((step) => {
+          if (typeof step === "string" || String(step?.template || "").toLowerCase() !== entry.name.toLowerCase()) return step;
+          return { ...step, template_data: { ...plainObject(step.template_data), ...updated } };
+        }) }];
+      }));
+      const result = await syncTemplatesToNetBoxConfigContext(req, profile, nextTemplates, nextWorkflows);
+      if (!result) writeState((state) => {
+        state.templates = { ...plainObject(state.templates), [entry.name]: updated };
+        state.workflows = { ...plainObject(state.workflows), ...nextWorkflows };
+        return state;
+      });
+      return res.json({ name: entry.name, template: updated });
+    } catch (error) {
+      return res.status(error.statusCode || 502).json({ detail: error.message || "Template update failed" });
+    }
+  });
+
+  app.delete("/enroll/template/:name", oidcAuth.loginRequired, async (req, res) => {
     const name = String(req.params.name || "").trim();
     const profile = req.query.profile || req.query.config_profile || readState().config?.profile || readState().config?.config_profile || "";
     const authUser = authUserFromRequest(req);
@@ -724,7 +775,7 @@ function registerConfigRoutes(app, {
     const entry = catalogEntry || localEntry;
     const template = plainObject(entry?.template);
     if (!Object.keys(template).length) return res.status(404).json({ code: "template_not_found", detail: `Template "${name}" was not found.`, template: name });
-    if (String(template.creator_email || "").trim().toLowerCase() !== creator) return res.status(403).json({ code: "template_not_owned", detail: `Template "${name}" is not owned by the current user.`, template: name });
+    if (!authorization.isAdmin(req) && String(template.creator_email || "").trim().toLowerCase() !== creator) return res.status(403).json({ code: "template_not_owned", detail: `Template "${name}" is not owned by the current user.`, template: name });
     const templateProfile = String(template.config_profile || template.profile || "");
     if (templateProfile && templateProfile !== String(profile || "")) return res.status(404).json({ code: "template_not_found", detail: `Template "${name}" was not found for this profile.`, template: name });
 
@@ -781,7 +832,7 @@ function registerConfigRoutes(app, {
     res.json({ status: "imported", profiles: names.length });
   });
 
-  app.get("/logs", (req, res) => res.type("text/html").send(readState().logs || "&nbsp;<br>"));
+  app.get("/logs", authorization.requireProtectedAdmin, (req, res) => res.type("text/plain").send(readState().logs || "&nbsp;<br>"));
   app.delete("/logs", requireAdmin, (req, res) => {
     writeState((state) => {
       state.logs = "";

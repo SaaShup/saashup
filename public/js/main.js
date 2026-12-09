@@ -5100,6 +5100,9 @@ function looksLikeWorkflowRecord(value) {
 
 function normalizeCreateTemplates(templates) {
   const entries = Object.entries(plainObject(templates));
+  if (isOrderPage && entries.length && entries.every(([, template]) => isTemplateRecord(template) && Object.keys(template).every((key) => key === 'config_profile'))) {
+    return Object.fromEntries(entries.filter(([name]) => name.trim() && !templateCatalogReservedKeys.has(name.trim().toLowerCase())).map(([name, template]) => [name, normalizeCreateTemplate(template)]));
+  }
   const normalizedStrict = Object.fromEntries(
     entries
       .filter(([name, template]) => (
@@ -6978,7 +6981,8 @@ async function submitAction(config, submitter) {
   if (currentAction === "create") {
     const templateName = selectedTemplateName() || orderTemplateName || "";
     const templateEntry = createTemplateEntry(templateName);
-    if (templateEntry) appendCreateTemplateBody(body, templateEntry.template, templateEntry.name);
+    if (templateEntry && !isOrderPage) appendCreateTemplateBody(body, templateEntry.template, templateEntry.name);
+    if (isOrderPage) clearBodyKeys(body, ['image', 'version', 'volume_source', 'volume_name', 'bind_host_path', 'bind_container_path', 'bind_read_only', 'mounts', 'binds', 'volumes']);
     const hasTraefik = String(body.get("traefik") ?? "true") !== "false";
     const instanceName = String(body.get("instance") || "").trim();
     let rawDnsName = body.get("dns_name") || instanceName;
@@ -6996,6 +7000,10 @@ async function submitAction(config, submitter) {
 
   if (submitter?.name) {
     body.set(submitter.name, submitter.value);
+  }
+  if (isOrderPage && currentAction === "create") {
+    const allowed = new Set(["instance", "dns_name", "profile", "config_profile", "order_request", "order_template", "wait"]);
+    for (const key of [...body.keys()]) if (!allowed.has(key)) body.delete(key);
   }
 
   const request = {
@@ -7594,18 +7602,18 @@ form?.addEventListener("submit", async (event) => {
     return;
   }
 
-  if (currentAction === "create" && !(fieldValue("network") || selectedCreateTemplate?.template?.network)) {
+  if (currentAction === "create" && !isOrderPage && !(fieldValue("network") || selectedCreateTemplate?.template?.network)) {
     setSubmitValidationError("Network is required");
     return;
   }
 
-  if (currentAction === "create" && !(fieldValue("image") || selectedCreateTemplate?.template?.image)) {
+  if (currentAction === "create" && !isOrderPage && !(fieldValue("image") || selectedCreateTemplate?.template?.image)) {
     setSubmitValidationError("Image name is required");
     return;
   }
 
   const selectedTemplatePort = selectedCreateTemplate?.template?.ports?.[0]?.value || selectedCreateTemplate?.template?.ports?.[0]?.key;
-  if (currentAction === "create" && !(fieldValue("port_value") || selectedTemplatePort)) {
+  if (currentAction === "create" && !isOrderPage && !(fieldValue("port_value") || selectedTemplatePort)) {
     setSubmitValidationError("Service port is required");
     return;
   }
@@ -7617,7 +7625,7 @@ form?.addEventListener("submit", async (event) => {
     return;
   }
 
-  if (currentAction === "create" && !(fieldValue("version") || selectedCreateTemplate?.template?.version)) {
+  if (currentAction === "create" && !isOrderPage && !(fieldValue("version") || selectedCreateTemplate?.template?.version)) {
     await ensureCreateVersion();
 
     if (!fieldValue("version") && !selectedCreateTemplate?.template?.version) {
