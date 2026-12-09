@@ -1,5 +1,3 @@
-const { toLogPayload } = require("../lib/operations");
-
 function registerRegistryWebhookRoutes(app, {
   imagesToKeepValue,
   logLine,
@@ -63,7 +61,7 @@ function registerRegistryWebhookRoutes(app, {
   function webhookAudit(req, events, outcome, reason = "") {
     const profile = req.params.profile || "";
     const reasonText = reason ? ` reason=${reason}` : "";
-    logLine(`REGISTRY_WEBHOOK : ${outcome} profile=${profile}${reasonText} url=${req.originalUrl || req.url || ""} events=${events.length} images=${webhookImages(events)} body=${toLogPayload(req.body)}`);
+    logLine(`REGISTRY_WEBHOOK : ${outcome} profile=${profile}${reasonText} events=${events.length} images=${webhookImages(events)}`);
   }
 
   app.post([

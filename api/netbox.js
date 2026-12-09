@@ -14,10 +14,9 @@ function registerNetBoxRoutes(app, {
   app.get("/test", requireAdmin, testConnection);
   app.post("/test", requireAdmin, testConnection);
 
-  app.get("/instances", oidcAuth.loginRequired, async (req, res) => {
+  app.get("/instances", authorization.requireProtectedLogin, async (req, res) => {
     try {
-      const admin = authorization.isAdmin(req);
-      if (!admin && !authorization.policy().view_instances) return res.status(403).json({ detail: "Instance viewing is disabled for owners" });
+      const admin = authorization.isProtectedAdmin(req);
       const config = admin ? selectedProfileConfig(req.query) : authorization.trustedProfile(req.query);
       const client = new NetBoxClient(config);
       const hostFilter = await hostIdQuery(client, admin ? (req.query.tag || config.tag) : config.tag);
@@ -32,7 +31,7 @@ function registerNetBoxRoutes(app, {
 
   app.get("/images", async (req, res) => {
     try {
-      const config = selectedProfileConfig(req.query);
+      const config = authorization.isProtectedAdmin(req) ? selectedProfileConfig(req.query) : authorization.trustedProfile(req.query);
       const client = new NetBoxClient(config);
       const hostFilter = await hostIdQuery(client, req.query.tag || config.tag);
       if (hostFilter.host_id === "__none__") return res.json([]);
@@ -45,7 +44,7 @@ function registerNetBoxRoutes(app, {
 
   app.get("/containers-count", async (req, res) => {
     try {
-      const config = selectedProfileConfig(req.query);
+      const config = authorization.isProtectedAdmin(req) ? selectedProfileConfig(req.query) : authorization.trustedProfile(req.query);
       const client = new NetBoxClient(config);
       const hostFilter = await hostIdQuery(client, req.query.tag || config.tag);
       if (hostFilter.host_id === "__none__") return res.json({ count: 0 });

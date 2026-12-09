@@ -62,7 +62,7 @@ function createRoutes(overrides = {}) {
   };
   const defaultDependencies = {
     oidcAuth: { loginRequired: (_req, _res, next) => next() },
-    authorization: { email: () => 'owner@example.com', isAdmin: () => true, policy: () => ({ view_instances: true, restart_instances: true, manage_templates: true }) },
+    authorization: { email: () => 'owner@example.com', isAdmin: () => true, isProtectedAdmin: () => true, policy: () => ({ view_instances: true, restart_instances: true, manage_templates: true }) },
     appOwnerEmail: "",
     authUserFromRequest: () => ({ email: "owner@example.com" }),
     maxInstancesValue: (value) => Number(value || 0),
@@ -1113,7 +1113,7 @@ describe("api config routes", () => {
     expect(notFoundRes.statusCode).toBe(404);
     expect(notFoundRes.body.code).toBe("template_not_found");
 
-    const notOwned = createRoutes({ enrollmentTemplateDeleteUsage: async () => ({ total: 0, blocked: 0, owned: 0 }) });
+    const notOwned = createRoutes({ authorization: { email: () => 'owner@example.com', isAdmin: () => false }, enrollmentTemplateDeleteUsage: async () => ({ total: 0, blocked: 0, owned: 0 }) });
     notOwned.setState({
       config: {},
       templates: { Tile: { creator_email: "other@example.com", image: "saashup/tile" } },
@@ -1225,14 +1225,16 @@ test('template edits preserve ownership and reject another owner and privileged 
   expect(getState().templates.theirs.image).toBe('other');
 });
 
-test('owner policy rejects malformed updates and persists all settings', async () => {
-  const { routes, getState } = createRoutes();
-  const bad = mockResponse();
-  await routes['PUT /admin/owner-policy']({ body: { restart_instances: 'true' } }, bad);
-  expect(bad.statusCode).toBe(400);
-  const policy = { view_instances: true, restart_instances: false, delete_instances: true, manage_templates: true };
-  const good = mockResponse();
-  await routes['PUT /admin/owner-policy']({ body: policy }, good);
-  expect(good.body).toEqual(policy);
-  expect(getState().owner_policy).toEqual(policy);
+
+test('administrators may update and delete another owner’s template', async () => {
+  const { routes, setState, getState } = createRoutes();
+  setState({ config: {}, templates: { theirs: { creator_email: 'other@example.com', image: 'old', config_profile: 'prod' } }, workflows: {} });
+  const updated = mockResponse();
+  await routes['PUT /enroll/template/:name']({ params: { name: 'theirs' }, query: { profile: 'prod' }, body: { image: 'new' } }, updated);
+  expect(updated.statusCode).toBe(200);
+  expect(getState().templates.theirs).toMatchObject({ image: 'new', creator_email: 'other@example.com' });
+  const deleted = mockResponse();
+  await routes['DELETE /enroll/template/:name']({ params: { name: 'theirs' }, query: { profile: 'prod' }, headers: {} }, deleted);
+  expect(deleted.statusCode).toBe(200);
+  expect(getState().templates.theirs).toBeUndefined();
 });

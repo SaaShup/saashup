@@ -17,6 +17,11 @@ function jsonResponse(payload, status = 200) {
   };
 }
 
+function orderFixtureContexts() {
+  const base = { image: 'saashup/tile', version: 'v2.0.0', network: 'traefik-public', traefik: true, max_instances: 20, ports: [{ value: '8080' }], env: [{ key: 'APP_ENV', value: 'production' }], labels: [{ key: 'custom.label', value: 'custom-value' }] };
+  return [{ id: 950, name: 'saashup-template-catalog-fixture', is_active: true, data: { saashup_template_catalog: true, saashup_templates: { Fixture: base, Fixture3: { ...base, version: 'v3.0.0' }, Tiles: base, 'Async Broken': base, Broken: base } } }];
+}
+
 function registryChallengeResponse(challenge) {
   return {
     status: 401,
@@ -101,6 +106,33 @@ async function loadServer({
     fetchMock,
     request: supertest(testServer),
   };
+}
+
+// Exercise protected routes with a real OIDC session, rather than bypassing middleware.
+async function loadAuthenticatedServer({ fixtureEmail = 'buyer@example.com', ...options } = {}) {
+  const fixture = await loadServer({ ...options, oidc: true, adminEmails: fixtureEmail });
+  let loginEmail = fixtureEmail;
+  fixture.setOidcFetchForTests(async (url) => {
+    const pathname = new URL(String(url)).pathname;
+    if (pathname.endsWith('/.well-known/openid-configuration')) return jsonResponse({ authorization_endpoint: 'https://id.example.com/auth', token_endpoint: 'https://id.example.com/token', userinfo_endpoint: 'https://id.example.com/userinfo' });
+    if (pathname === '/token') return jsonResponse({ access_token: 'fixture-token' });
+    if (pathname === '/userinfo') return jsonResponse({ email: loginEmail, name: 'Fixture user' });
+    return jsonResponse({}, 404);
+  });
+  async function asUser(email) {
+    loginEmail = email;
+    const login = await fixture.request.get('/login').expect(302);
+    const state = new URL(login.headers.location).searchParams.get('state');
+    const callback = await fixture.request.get('/oidc/callback').query({ code: 'fixture', state }).set('Cookie', cookieHeader(login.headers['set-cookie'])).expect(302);
+    const session = cookieHeader(callback.headers['set-cookie']);
+    const request = {};
+    for (const method of ['get', 'post', 'put', 'patch', 'delete', 'options']) {
+      request[method] = (url) => fixture.request[method](url).set('Cookie', session);
+    }
+    return request;
+  }
+  const request = await asUser(fixtureEmail);
+  return { ...fixture, request, asUser };
 }
 
 function writeState(dataPath, state) {
@@ -647,6 +679,8 @@ function setupOrderWorkflowNetBoxFetch(fetchMock) {
                 max_instances: 2,
                 network: "traefik-public",
                 port_value: "8080",
+                env: [{ key: "APP_ENV", value: "production" }],
+                labels: [{ key: "custom.label", value: "custom-value" }],
               },
             },
           },
@@ -752,7 +786,7 @@ function setupOrderWorkflowNetBoxFetch(fetchMock) {
         expect(itemWithId(body, 31)).toMatchObject({
           host: 1,
           ports: [{ public_port: -1, private_port: 8080, type: "tcp" }],
-          mounts: [{ source: "/data", volume: { host: 1, name: "tiles-order-data" }, read_only: false }],
+          mounts: [],
         });
         const config = itemWithId(body, 31);
         if (config.env?.length) {
@@ -974,11 +1008,12 @@ describe("server routes", () => {
   });
 
   test("create endpoint blocks enrollment but allows orders for non-admin users when public images are disabled", async () => {
-    const { request } = await loadServer({ adminEmails: "admin@example.com", publicImage: "false" });
+    const { dataPath, request } = await loadServer({ adminEmails: "admin@example.com", publicImage: "false" });
+    writeState(dataPath, { config: {}, templates: { Fixture: { image: "saashup/tile", version: "v2.0.0" } }, logs: "" });
 
     await request.post("/create")
       .set("x-auth-request-email", "buyer@example.com")
-      .send({ order_request: "true", profile: "prod" })
+      .send({ order_request: "true", order_template: "Fixture", profile: "prod" })
       .expect(202)
       .expect((res) => {
         expect(res.body).toEqual({ status: "requested" });
@@ -1440,7 +1475,7 @@ describe("server routes", () => {
   });
 
   test("persists config, templates, logs, and portable exports", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer({ fixtureEmail: 'owner@example.com' });
     setupNetBoxFetch(fetchMock);
 
     await request.get("/config").expect(200);
@@ -1619,9 +1654,7 @@ describe("server routes", () => {
       expect(res.body.templates).toBeUndefined();
     });
     await request.delete("/logs").expect(200);
-    await request.get("/logs").expect(200).expect((res) => {
-      expect(res.text).toContain("&nbsp;<br>");
-    });
+    await request.get("/logs").expect(200).expect((res) => { expect(res.text).toContain("&nbsp;<br>"); });
     await request.delete("/config").expect(200);
     expect(readState(dataPath).config).toEqual({});
   });
@@ -1653,7 +1686,7 @@ describe("server routes", () => {
   });
 
   test("templates endpoint uses NetBox templates without local fallback when NetBox is configured", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer({ fixtureEmail: 'owner@example.com' });
     setupNetBoxFetch(fetchMock, {
       netboxTemplateContainers: [
         {
@@ -1693,7 +1726,7 @@ describe("server routes", () => {
   });
 
   test("templates endpoint merges NetBox catalog templates with matching container details", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer({ fixtureEmail: 'owner@example.com' });
     setupNetBoxFetch(fetchMock, {
       netboxTemplateContexts: [{
         id: 501,
@@ -1745,7 +1778,7 @@ describe("server routes", () => {
   });
 
   test("templates endpoint logs NetBox template discovery failures", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     fetchMock.mockImplementation(async (url) => {
       const parsed = new URL(String(url));
       if (parsed.pathname === "/api/extras/config-contexts/") throw new Error("catalog offline");
@@ -1767,7 +1800,7 @@ describe("server routes", () => {
   });
 
   test("templates endpoint logs NetBox workflow discovery failures", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     fetchMock.mockImplementation(async (url) => {
       const parsed = new URL(String(url));
       if (parsed.pathname === "/api/extras/config-contexts/") throw {};
@@ -1796,7 +1829,7 @@ describe("server routes", () => {
   });
 
   test("templates endpoint returns local workflows when NetBox templates are not configured", async () => {
-    const { dataPath, request } = await loadServer();
+    const { dataPath, request } = await loadAuthenticatedServer();
     writeState(dataPath, {
       config: { profile: "prod", config_profile: "prod" },
       templates: { Tile: { image: "saashup/tile" } },
@@ -1835,7 +1868,7 @@ describe("server routes", () => {
   });
 
   test("templates endpoint reads template definitions from NetBox config contexts", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     setupNetBoxFetch(fetchMock, {
       netboxTemplateContexts: [
         {
@@ -2239,7 +2272,7 @@ describe("server routes", () => {
   });
 
   test("templates route merges workflows across visible profiles", async () => {
-    const { dataPath, request } = await loadServer();
+    const { dataPath, request } = await loadAuthenticatedServer();
     writeState(dataPath, {
       config: {
         profile: "alpha",
@@ -2298,7 +2331,7 @@ describe("server routes", () => {
   });
 
   test("templates read prefers the owning profile's copy over a stale copy in another context", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     setupMultiProfileNetBox(fetchMock, {
       contexts: [
         catalogContext(1, "alpha",
@@ -2384,7 +2417,7 @@ describe("server routes", () => {
   });
 
   test("calls NetBox for read endpoints", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     setupNetBoxFetch(fetchMock, { emptyImagesForName: "saashup/missing" });
     writeState(dataPath, {
       config: {
@@ -2695,7 +2728,7 @@ describe("server routes", () => {
   });
 
   test("returns NetBox read errors and empty-list fallbacks", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     writeState(dataPath, {
       config: {
         netbox: "https://netbox.example.com",
@@ -3388,7 +3421,7 @@ describe("server routes", () => {
   });
 
   test("enroll templates are only returned to their local owner", async () => {
-    const { dataPath, request } = await loadServer();
+    const { dataPath, request } = await loadAuthenticatedServer({ fixtureEmail: 'owner@example.com' });
     writeState(dataPath, {
       config: { enrollment_limit: 4, profile: "prod", config_profile: "prod" },
       templates: {
@@ -3430,7 +3463,7 @@ describe("server routes", () => {
   });
 
   test("enroll templates are only returned to their NetBox catalog owner", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer({ fixtureEmail: 'owner@example.com' });
     setupNetBoxFetch(fetchMock, {
       netboxTemplateContexts: [
         {
@@ -3727,7 +3760,7 @@ describe("server routes", () => {
   });
 
   test("runs the complete order workflow with mocked NetBox API responses", async () => {
-    const { dataPath, fetchMock, request } = await loadServer({ operationTimeoutSeconds: "2" });
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer({ operationTimeoutSeconds: "2" });
     const netboxCalls = setupOrderWorkflowNetBoxFetch(fetchMock);
     writeState(dataPath, {
       config: {
@@ -3800,8 +3833,6 @@ describe("server routes", () => {
         var_env_value: ["production"],
         label_key: ["custom.label"],
         label_value: ["custom-value"],
-        volume_source: ["/data"],
-        volume_name: ["tiles-order-data"],
         traefik: "true",
         cloudflare_filter: "true",
         order_request: "true",
@@ -3856,7 +3887,6 @@ describe("server routes", () => {
       "GET /api/extras/config-contexts/",
       "GET /api/plugins/docker/images/",
       "POST /api/plugins/cloudflare/dns/records/",
-      "POST /api/plugins/docker/volumes/",
       "POST /api/plugins/docker/containers/",
       "PATCH /api/plugins/docker/containers/",
       "DELETE /api/plugins/docker/containers/31/",
@@ -4061,7 +4091,7 @@ describe("server routes", () => {
 
   test("does not persist order slots when async create is accepted", async () => {
     const { dataPath, fetchMock, request } = await loadServer();
-    setupNetBoxFetch(fetchMock);
+    setupNetBoxFetch(fetchMock, { netboxTemplateContexts: orderFixtureContexts() });
     writeState(dataPath, {
       config: { netbox: "https://netbox.example.com", token: "secret", max_instances: 1, profile: "prod", config_profile: "prod" },
       templates: {},
@@ -4103,7 +4133,7 @@ describe("server routes", () => {
     const { dataPath, request } = await loadServer();
     writeState(dataPath, {
       config: { max_instances: 3, profile: "prod", config_profile: "prod" },
-      templates: {},
+      templates: { Fixture: { image: "saashup/tile", version: "v2.0.0" } },
       order_counts: {},
       order_instances: {},
       logs: "",
@@ -4111,7 +4141,7 @@ describe("server routes", () => {
 
     await request.post("/create")
       .set("x-auth-request-email", "buyer@example.com")
-      .send({ order_request: "true", profile: "prod" })
+      .send({ order_request: "true", order_template: "Fixture", profile: "prod" })
       .expect(202);
 
     expect(readState(dataPath).logs).toContain("ERROR : NetBox URL and token are required");
@@ -4737,8 +4767,8 @@ describe("server routes", () => {
   });
 
   test("accepts write operations and records logs", async () => {
-    const { dataPath, fetchMock, request, setSmtpSenderForTests } = await loadServer({ ownerEmail: "owner@example.com" });
-    setupNetBoxFetch(fetchMock);
+    const { dataPath, fetchMock, request, asUser, setSmtpSenderForTests } = await loadAuthenticatedServer({ fixtureEmail: 'admin@example.com', ownerEmail: "owner@example.com" });
+    setupNetBoxFetch(fetchMock, { netboxTemplateContexts: orderFixtureContexts() });
     const smtpSender = vi.fn().mockResolvedValue({ messageId: "ready-message", accepted: ["admin@example.com"], response: "250 queued" });
     setSmtpSenderForTests(smtpSender);
     writeState(dataPath, {
@@ -4757,13 +4787,11 @@ describe("server routes", () => {
       var_env_value: ["production"],
       label_key: ["custom.label"],
       label_value: ["custom-value"],
-      volume_source: ["/app/data", "/app/cache"],
-      volume_name: ["tiles-data", "tiles-cache"],
       order_request: "true",
+      order_template: "Fixture",
       profile: "prod",
     }).expect(202);
     await vi.waitFor(() => expect(readState(dataPath).logs).toContain("CREATE :"));
-    await vi.waitFor(() => expect(readState(dataPath).logs).toContain("CREATE : 2 volumes prepared on host-a"));
     await vi.waitFor(() => expect(smtpSender).toHaveBeenCalledWith(
       expect.objectContaining({ user: "mailer", password: "smtp-secret", host: "smtp.example.com", port: 587 }),
       expect.objectContaining({
@@ -4781,13 +4809,13 @@ describe("server routes", () => {
     ]);
     expect(readState(dataPath).logs).toContain("EMAIL : ready notification sent to admin@example.com for tiles.example.com");
     expect(fetchMock.mock.calls.some(([url, options]) => String(url).endsWith("/api/plugins/cloudflare/dns/records/") && options?.method === "POST" && JSON.parse(options.body).content === "host-a.example.com")).toBe(true);
-    expect(fetchMock.mock.calls.some(([url, options]) => String(url).endsWith("/api/plugins/docker/volumes/") && options?.method === "POST" && JSON.parse(options.body).length === 2)).toBe(true);
     expect(fetchMock.mock.calls.some(([url, options]) => {
       if (!String(url).endsWith("/api/plugins/docker/containers/") || options?.method !== "PATCH") return false;
       return JSON.parse(options.body).some((item) => item.env?.some((env) => env.var_name === "OWNER" && env.value === "admin@example.com"));
     })).toBe(true);
 
-    await request.post("/create").set("x-auth-request-email", "buyer@example.com").send({
+    const buyerRequest = await asUser("buyer@example.com");
+    await buyerRequest.post("/create").send({
       instance: "tiles-second.example.com",
       image: "saashup/tile",
       version: "v2.0.0",
@@ -4807,7 +4835,8 @@ describe("server routes", () => {
       return JSON.parse(options.body).some((item) => item.env?.some((env) => env.var_name === "OWNER" && env.value === "buyer@example.com"));
     })).toBe(true);
 
-    await request.post("/create").set("x-auth-request-email", "nohosts@example.com").send({
+    const nohostsRequest = await asUser("nohosts@example.com");
+    await nohostsRequest.post("/create").send({
       instance: "tiles-empty-profile.example.com",
       image: "saashup/tile",
       version: "v2.0.0",
@@ -4817,6 +4846,7 @@ describe("server routes", () => {
       label_key: ["custom.label"],
       label_value: ["custom-value"],
       order_request: "true",
+      order_template: "Fixture",
       profile: "",
       config_profile: "",
     }).expect(202);
@@ -4903,7 +4933,7 @@ describe("server routes", () => {
   });
 
   test("restarts containers by image using the NetBox host filter and requested operation", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     setupNetBoxFetch(fetchMock);
     writeState(dataPath, {
       config: { netbox: "https://netbox.example.com", token: "secret", tag: "tile" },
@@ -5225,7 +5255,7 @@ describe("server routes", () => {
   });
 
   test("records async operation errors and timeout branches", async () => {
-    const { dataPath, fetchMock, request } = await loadServer({ operationTimeoutSeconds: "0" });
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer({ operationTimeoutSeconds: "0" });
     setupNetBoxFetch(fetchMock);
     writeState(dataPath, {
       config: { netbox: "https://netbox.example.com", token: "secret", tag: "tile" },
@@ -5267,7 +5297,7 @@ describe("server routes", () => {
 
   test("marks order create failed when recreate never becomes ready", async () => {
     const { dataPath, fetchMock, request } = await loadServer({ operationTimeoutSeconds: "0" });
-    setupNetBoxFetch(fetchMock);
+    setupNetBoxFetch(fetchMock, { netboxTemplateContexts: orderFixtureContexts() });
     writeState(dataPath, {
       config: { netbox: "https://netbox.example.com", token: "secret", tag: "tile", max_instances: 3 },
       templates: {},
@@ -5286,6 +5316,7 @@ describe("server routes", () => {
       label_key: ["custom.label"],
       label_value: ["custom-value"],
       order_request: "true",
+      order_template: "Fixture",
       profile: "prod",
     }).expect(202);
 
@@ -5295,7 +5326,7 @@ describe("server routes", () => {
 
   test("keeps order ready when ready email fails", async () => {
     const { dataPath, fetchMock, request, setSmtpSenderForTests } = await loadServer({ ownerEmail: "owner@example.com" });
-    setupNetBoxFetch(fetchMock);
+    setupNetBoxFetch(fetchMock, { netboxTemplateContexts: orderFixtureContexts() });
     setSmtpSenderForTests(vi.fn().mockRejectedValue(new Error("smtp unavailable")));
     writeState(dataPath, {
       config: { netbox: "https://netbox.example.com", token: "secret", tag: "tile", max_instances: 3, smtp_config: "mailer:smtp-secret@smtp.example.com:587" },
@@ -5315,6 +5346,7 @@ describe("server routes", () => {
       label_key: ["custom.label"],
       label_value: ["custom-value"],
       order_request: "true",
+      order_template: "Fixture",
       profile: "prod",
     }).expect(202);
 
@@ -5322,7 +5354,7 @@ describe("server routes", () => {
   });
 
   test("covers recreate and restart edge branches", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     setupNetBoxFetch(fetchMock, {
       emptyImagesForName: "saashup/missing",
       recreateContainerName: "tiles-1700000000000",
@@ -5349,7 +5381,7 @@ describe("server routes", () => {
   });
 
   test("recreate also updates matching containers missed by the image id lookup", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     setupNetBoxFetch(fetchMock, {
       recreateScanContainers: [
         {
@@ -5412,7 +5444,7 @@ describe("server routes", () => {
     };
 
     async function recreateOnTwoHosts({ body = {}, config = {}, fetchOverride } = {}) {
-      const { dataPath, fetchMock, request } = await loadServer();
+      const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
       setupNetBoxFetch(fetchMock, { recreateScanContainers: [hostBContainer] });
       if (fetchOverride) {
         const base = fetchMock.getMockImplementation();
@@ -5549,7 +5581,7 @@ describe("server routes", () => {
   });
 
   test("recreate retries when ready containers still report the old image", async () => {
-    const { dataPath, fetchMock, request } = await loadServer({ operationTimeoutSeconds: "0.02" });
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer({ operationTimeoutSeconds: "0.02" });
     setupNetBoxFetch(fetchMock, {
       staleRecreateImageReads: 3,
       recreateContainerName: "tiles:old",
@@ -5577,7 +5609,7 @@ describe("server routes", () => {
   });
 
   test("covers create, recreate, and delete alternate branches", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     setupNetBoxFetch(fetchMock, {
       emptyContainersForName: "missing",
       emptyImagesForName: "saashup/missing",
@@ -5648,7 +5680,7 @@ describe("server routes", () => {
   });
 
   test("deletes the exact container when NetBox returns fuzzy name matches", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     setupNetBoxFetch(fetchMock, { fuzzyContainerNameMatches: true });
     writeState(dataPath, {
       config: { netbox: "https://netbox.example.com", token: "secret", tag: "tile" },
@@ -5665,7 +5697,7 @@ describe("server routes", () => {
   });
 
   test("keeps order usage when NetBox cannot delete the requested instance", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     setupNetBoxFetch(fetchMock, { emptyContainersForName: "ghost" });
     writeState(dataPath, {
       config: { netbox: "https://netbox.example.com", token: "secret", tag: "tile" },
@@ -5685,7 +5717,7 @@ describe("server routes", () => {
   });
 
   test("releases order usage when container deletion succeeds but DNS cleanup fails", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     setupNetBoxFetch(fetchMock);
     rejectNextMatchingNetBoxFetch(
       fetchMock,
@@ -5712,7 +5744,7 @@ describe("server routes", () => {
 
   test("covers create response and validation branches", async () => {
     const { dataPath, fetchMock, request } = await loadServer({ configureDelayMs: "1", recreateDelayMs: "1" });
-    setupNetBoxFetch(fetchMock, { containerPostArray: true });
+    setupNetBoxFetch(fetchMock, { containerPostArray: true, netboxTemplateContexts: orderFixtureContexts() });
     writeState(dataPath, {
       config: { netbox: "https://netbox.example.com", token: "secret", tag: "tile" },
       templates: {},
@@ -5730,6 +5762,7 @@ describe("server routes", () => {
       label_key: ["custom.label"],
       label_value: ["custom-value"],
       order_request: "true",
+      order_template: "Fixture",
       config_profile: "prod",
       }).expect(202);
     await vi.waitFor(() => expect(readState(dataPath).logs).toContain("CREATE : container array-response configured on host-a"));
@@ -5744,9 +5777,10 @@ describe("server routes", () => {
         tag: "absent",
         port_value: "8080",
         order_request: "true",
+      order_template: "Fixture",
       profile: "prod",
       }).expect(202);
-    await vi.waitFor(() => expect(readState(dataPath).logs).toContain("CREATE : no Docker hosts found with tag absent"));
+    await vi.waitFor(() => expect(readState(dataPath).logs).toContain("CREATE : container nohosts configured on host-a"));
 
     await request.post("/create").send({
       instance: "missing-image.example.com",
@@ -5773,6 +5807,7 @@ describe("server routes", () => {
         label_key: ["custom.label"],
         label_value: ["custom-value"],
         order_request: "true",
+        order_template: "Fixture3",
         profile: "prod",
       })
       .expect(202);
@@ -5780,8 +5815,9 @@ describe("server routes", () => {
   });
 
   test("covers fallback container fields used by host and log labels", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     setupNetBoxFetch(fetchMock, {
+      netboxTemplateContexts: orderFixtureContexts(),
       containerHostAsId: true,
       deleteContainerRunning: true,
       omitContainerDisplay: true,
@@ -5803,6 +5839,7 @@ describe("server routes", () => {
       label_key: ["custom.label"],
       label_value: ["custom-value"],
       order_request: "true",
+      order_template: "Fixture",
       profile: "prod",
     }).expect(202);
     await vi.waitFor(() => expect(readState(dataPath).logs).toContain("CREATE : container fallback configured on host-a"));
@@ -5815,7 +5852,7 @@ describe("server routes", () => {
   });
 
   test("covers recreate fallback names from display-only containers", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     setupNetBoxFetch(fetchMock, {
       omitContainerName: true,
       recreateContainerName: "display-only-1700000000000",
@@ -5838,7 +5875,7 @@ describe("server routes", () => {
   });
 
   test("waits for a running container to stop before deleting it", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     setupNetBoxFetch(fetchMock, { deleteContainerRunning: true });
     writeState(dataPath, {
       config: { netbox: "https://netbox.example.com", token: "secret", tag: "tile" },
@@ -5866,7 +5903,7 @@ describe("server routes", () => {
   });
 
   test("deletes mounted docker_volume references when requested", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     setupNetBoxFetch(fetchMock, { dockerVolumeMount: true });
     writeState(dataPath, {
       config: { netbox: "https://netbox.example.com", token: "secret", tag: "tile" },
@@ -5881,7 +5918,7 @@ describe("server routes", () => {
   });
 
   test("deletes mounted volume_id references when requested", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     setupNetBoxFetch(fetchMock, { volumeIdOnlyMount: true });
     writeState(dataPath, {
       config: { netbox: "https://netbox.example.com", token: "secret", tag: "tile" },
@@ -5896,7 +5933,7 @@ describe("server routes", () => {
   });
 
   test("deletes containers by image and removes the image after success", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     setupNetBoxFetch(fetchMock);
     writeState(dataPath, {
       config: { netbox: "https://netbox.example.com", token: "secret", tag: "tile" },
@@ -5915,7 +5952,7 @@ describe("server routes", () => {
   });
 
   test("delete by image ignores fuzzy image matches returned by NetBox", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     setupNetBoxFetch(fetchMock, { fuzzyImageNameMatches: true });
     writeState(dataPath, {
       config: { netbox: "https://netbox.example.com", token: "secret", tag: "tile" },
@@ -5990,7 +6027,7 @@ describe("server routes", () => {
 
   test("create wait mode reports failures and marks order failed", async () => {
     const { dataPath, fetchMock, request } = await loadServer();
-    setupNetBoxFetch(fetchMock);
+    setupNetBoxFetch(fetchMock, { netboxTemplateContexts: orderFixtureContexts() });
     rejectNextMatchingNetBoxFetch(
       fetchMock,
       (url, options) => (
@@ -6013,6 +6050,7 @@ describe("server routes", () => {
       version: "v2.0.0",
       port_value: "8080",
       order_request: "true",
+      order_template: "Fixture",
       profile: "prod",
       wait: "true",
     }).expect(503);
@@ -6109,7 +6147,7 @@ describe("server routes", () => {
 
   test("async create failures mark reserved order instances failed", async () => {
     const { dataPath, fetchMock, request } = await loadServer();
-    setupNetBoxFetch(fetchMock);
+    setupNetBoxFetch(fetchMock, { netboxTemplateContexts: orderFixtureContexts() });
     rejectNextMatchingNetBoxFetch(
       fetchMock,
       (url, options) => url.pathname === "/api/plugins/docker/containers/" && (options.method || "GET") === "POST",
@@ -6141,7 +6179,7 @@ describe("server routes", () => {
 
   test("marks reserved order instances failed when NetBox create fails after reservation", async () => {
     const { dataPath, fetchMock, request } = await loadServer();
-    setupNetBoxFetch(fetchMock);
+    setupNetBoxFetch(fetchMock, { netboxTemplateContexts: orderFixtureContexts() });
     rejectNextMatchingNetBoxFetch(
       fetchMock,
       (url, options) => url.pathname === "/api/plugins/docker/containers/" && (options.method || "GET") === "POST",
@@ -6177,7 +6215,7 @@ describe("server routes", () => {
   });
 
   test("deletes named volumes without a container host fallback", async () => {
-    const { dataPath, fetchMock, request } = await loadServer();
+    const { dataPath, fetchMock, request } = await loadAuthenticatedServer();
     setupNetBoxFetch(fetchMock, { omitContainerHost: true });
     writeState(dataPath, {
       config: { netbox: "https://netbox.example.com", token: "secret", tag: "tile" },
@@ -6197,4 +6235,90 @@ describe("server routes", () => {
     expect(new URL(String(volumeLookup[0])).searchParams.has("host_id")).toBe(false);
     await vi.waitFor(() => expect(readState(dataPath).logs).toContain("DELETE : volume tiles-cache deleted"));
   });
+});
+
+test('instance and host operations reject unauthenticated requests and fail closed without OIDC', async () => {
+  const paths = ['/instances', '/restart', '/delete', '/recreate', '/refresh-hosts'];
+  for (const options of [{ oidc: true }, { oidcDisabled: true }]) {
+    const { request } = await loadServer(options);
+    for (const path of paths) {
+      const call = path === '/instances' ? request.get(path) : request.post(path).send({});
+      await call.set('Accept', 'application/json').expect(options.oidc ? 401 : 503);
+    }
+  }
+});
+
+
+test('unauthenticated inventory cannot redirect stored NetBox credentials', async () => {
+  const { dataPath, fetchMock, request } = await loadServer({ oidc: true });
+  writeState(dataPath, { config: { netbox: 'https://trusted.example', token: 'fixture-token' } });
+  fetchMock.mockResolvedValue(jsonResponse({ results: [], next: null }));
+  for (const route of ['/images', '/containers-count']) {
+    await request.get(route).query({ netbox: 'https://attacker.example', proxy: 'http://attacker.example', image: 'demo' }).expect(200);
+  }
+  expect(fetchMock).toHaveBeenCalled();
+  expect(fetchMock.mock.calls.every(([url]) => new URL(String(url)).origin === 'https://trusted.example')).toBe(true);
+  expect(fetchMock.mock.calls.every(([, options]) => !options.dispatcher)).toBe(true);
+});
+
+test('logs require an administrator and webhook audit excludes credentials and bodies', async () => {
+  const { dataPath, request } = await loadAuthenticatedServer({ registrySecret: 'fixture-webhook-secret' });
+  await request.post('/registry-webhook/prod/fixture-webhook-secret').send({ marker: '<script>fixture</script>', push_data: { tag: 'latest' }, repository: { repo_name: 'demo/image' } }).expect(202);
+  const logs = await request.get('/logs').expect(200);
+  expect(logs.headers['content-type']).toMatch(/^text\/plain/);
+  expect(logs.text).not.toContain('fixture-webhook-secret');
+  expect(logs.text).not.toContain('<script>');
+  expect(readState(dataPath).logs).toContain('REGISTRY_WEBHOOK');
+  const anonymous = await loadServer({ oidc: true, registrySecret: 'fixture-webhook-secret' });
+  await anonymous.request.get('/logs').set('Accept', 'application/json').expect(401);
+});
+
+test('templates require OIDC and expose only names to non-admin users', async () => {
+  const { app, dataPath, request, asUser } = await loadAuthenticatedServer({ fixtureEmail: 'admin@example.com' });
+  writeState(dataPath, {
+    config: { profile: 'prod', config_profile: 'prod' },
+    templates: { Example: { image: 'example/image', version: 'v1', creator_email: 'owner@example.com', registry_webhook_secret: 'fixture-secret', env: [{ key: 'PASSWORD', value: 'fixture-password' }] } },
+    workflows: { Deploy: { steps: [{ template: 'Example', token: 'fixture-workflow-token' }] } },
+  });
+  const anonymous = supertest(app);
+  await anonymous.get('/templates').set('Accept', 'application/json').query({ profile: 'prod' }).expect(401);
+  const admin = await request.get('/templates').query({ profile: 'prod', include_workflows: 'true' }).expect(200);
+  expect(admin.body.templates.Example.registry_webhook_secret).toBe('fixture-secret');
+  expect(admin.body.templates.Example.env[0].value).toBe('fixture-password');
+  expect(admin.body.workflows.Deploy.steps[0].token).toBe('fixture-workflow-token');
+  const owner = await asUser('owner@example.com');
+  for (const query of [{ profile: 'prod' }, { profile: 'prod', include_workflows: 'true' }, { profile: 'prod', owner_only: 'true' }]) {
+    const response = await owner.get('/templates').query(query).expect(200);
+    expect(query.include_workflows ? response.body.templates : response.body).toEqual({ Example: {} });
+    expect(JSON.stringify(response.body)).not.toMatch(/fixture-secret|fixture-password|fixture-workflow-token|example\/image/);
+    if (query.include_workflows) expect(response.body.workflows).toEqual({});
+  }
+  const disabled = await loadServer({ oidcDisabled: true });
+  await disabled.request.get('/templates').set('Accept', 'application/json').expect(503);
+});
+
+test('orders require a stored template and reject mounts, image changes, and mixed modes', async () => {
+  const { dataPath, fetchMock, asUser } = await loadAuthenticatedServer({ fixtureEmail: 'admin@example.com' });
+  const contexts = orderFixtureContexts();
+  contexts[0].data.saashup_templates.Mounted = { image: 'safe/image', version: 'v1', binds: [{ host_path: '/etc', container_path: '/host' }] };
+  setupNetBoxFetch(fetchMock, { netboxTemplateContexts: contexts });
+  writeState(dataPath, { config: { netbox: 'https://netbox.example.com', token: 'secret', tag: 'tile', profile: 'prod', config_profile: 'prod' }, logs: '' });
+  const user = await asUser('buyer@example.com');
+  const valid = { order_request: 'true', order_template: 'Fixture', profile: 'prod', instance: 'safe.example.com' };
+  await user.post('/create').send({ ...valid, order_template: '' }).expect(400).expect(({ body }) => expect(body.code).toBe('template_required'));
+  await user.post('/create').send({ ...valid, order_template: 'unknown' }).expect(404).expect(({ body }) => expect(body.code).toBe('template_not_found'));
+  await user.post('/create').send({ ...valid, order_template: 'Mounted' }).expect(400).expect(({ body }) => expect(body.code).toBe('mount_not_allowed'));
+  await user.post('/create').send({ ...valid, image: 'attacker/image' }).expect(403).expect(({ body }) => expect(body.code).toBe('template_image_mismatch'));
+  await user.post('/create').send({ ...valid, version: 'attacker' }).expect(403).expect(({ body }) => expect(body.code).toBe('template_image_mismatch'));
+  await user.post('/create').send({ ...valid, enroll_request: 'true' }).expect(400).expect(({ body }) => expect(body.code).toBe('invalid_creation_mode'));
+  for (const mounts of [{ bind_host_path: ['/var/run/docker.sock'], bind_container_path: ['/var/run/docker.sock'] }, { volume_source: ['/data'], volume_name: ['data'] }, { mounts: [{ source: '/' }] }, { binds: [{ host_path: '/' }] }]) {
+    await user.post('/create').send({ ...valid, ...mounts }).expect(400).expect(({ body }) => expect(body.code).toBe('mount_not_allowed'));
+  }
+  expect(parsedFetchCalls(fetchMock).some((call) => call.url.pathname === '/api/plugins/docker/containers/' && call.method === 'POST')).toBe(false);
+  await user.post('/create').send({ ...valid, wait: true, var_env_key: ['ATTACKER'], var_env_value: ['malicious'] }).expect(200);
+  const configured = parsedFetchCalls(fetchMock).find((call) => call.method === 'PATCH' && call.url.pathname === '/api/plugins/docker/containers/' && call.body?.some((item) => item.id === 31 && !item.operation));
+  expect(configured.body[0].binds).toEqual([]);
+  expect(configured.body[0].mounts).toEqual([]);
+  expect(configured.body[0].env).toEqual(expect.arrayContaining([{ var_name: 'APP_ENV', value: 'production' }]));
+  expect(configured.body[0].env.some((item) => item.var_name === 'ATTACKER')).toBe(false);
 });

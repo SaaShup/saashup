@@ -30,7 +30,7 @@ function createRoutes(overrides = {}) {
   };
   const defaultDependencies = {
     oidcAuth: { loginRequired: (_req, _res, next) => next() },
-    authorization: { isAdmin: () => true },
+    authorization: { isProtectedAdmin: () => true },
     checkRegistryImageExists: async () => ({ exists: true }),
     containerNetworkNames: () => [],
     hostIdQuery: async () => ({ host_id: 1 }),
@@ -215,7 +215,7 @@ test('instance owners see only their own instances using trusted profile setting
   const trustedProfile = vi.fn(() => ({ profile: 'prod', tag: 'trusted' }));
   const hostIdQuery = vi.fn().mockResolvedValue({ host_id: 1 });
   const routes = createRoutes({
-    authorization: { isAdmin: () => false, policy: () => ({ view_instances: true }), trustedProfile, ownsContainer: (_req, item) => item.owner === 'alice' },
+    authorization: { isProtectedAdmin: () => false, policy: () => ({ view_instances: true }), trustedProfile, ownsContainer: (_req, item) => item.owner === 'alice' },
     hostIdQuery,
     NetBoxClient: class { async list() { return [{ name: 'mine', owner: 'alice' }, { name: 'theirs', owner: 'bob' }]; } },
   });

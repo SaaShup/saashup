@@ -20,6 +20,25 @@ test('owner checks use the authenticated email, recorded owner, and stored profi
   expect(authorization.ownsContainer(user, { env: { SAASHUP_OWNER: 'owner@example.com' } }, config)).toBe(true);
   expect(authorization.ownsContainer(user, { labels: { owner: 'other@example.com' }, env: { SAASHUP_OWNER: 'owner@example.com' } }, config)).toBe(false);
   expect(authorization.ownsContainer({ headers: { 'x-forwarded-email': 'owner@example.com' } }, { labels: { owner: 'owner@example.com' } }, config)).toBe(false);
-  expect(authorization.policy()).toEqual({ view_instances: true, restart_instances: true, delete_instances: true, manage_templates: true });
-  expect(setup({ restart_instances: false }).authorization.policy().restart_instances).toBe(false);
+});
+
+test('protected endpoints require OIDC and an explicit administrator allowlist', () => {
+  const make = (enabled, adminAllowedEmails) => createAuthorization({
+    oidcAuth: { enabled, loginRequired: (req, res, next) => req.authUser ? next() : res.status(401).json({}) },
+    adminAllowedEmails, isAdminAllowed: (req) => adminAllowedEmails.includes(req.authUser?.email),
+    selectedProfileConfig: () => ({}), readState: () => ({}),
+  });
+  const response = () => ({ statusCode: 200, status(code) { this.statusCode = code; return this; }, json() { return this; } });
+  let res = response();
+  make(false, ['admin@example.com']).requireProtectedLogin({}, res, () => { throw Error('unexpected access'); });
+  expect(res.statusCode).toBe(503);
+  res = response();
+  make(true, ['admin@example.com']).requireProtectedAdmin({}, res, () => { throw Error('unexpected access'); });
+  expect(res.statusCode).toBe(401);
+  res = response();
+  make(true, []).requireProtectedAdmin({ authUser: { email: 'admin@example.com' } }, res, () => { throw Error('unexpected access'); });
+  expect(res.statusCode).toBe(403);
+  const next = vi.fn();
+  make(true, ['admin@example.com']).requireProtectedAdmin({ authUser: { email: 'admin@example.com' } }, response(), next);
+  expect(next).toHaveBeenCalledOnce();
 });

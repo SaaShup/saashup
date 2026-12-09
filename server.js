@@ -113,7 +113,7 @@ const { isAdminAllowed, selectedProfileConfig } = createAuthHelpers({ adminAllow
 const canCreatePublicImage = createPublicImageAccess({ adminAllowedEmails, publicImage: env.publicImage });
 const authorization = require("./lib/authorization").createAuthorization({
   oidcAuth, isAdminAllowed, selectedProfileConfig, labelMapFromContainer,
-  templateLabelValue, containerEnvValue, ownerEnvVarName, readState,
+  templateLabelValue, containerEnvValue, ownerEnvVarName, readState, adminAllowedEmails,
 });
 const publicApiGuard = createPublicApiGuard({
   allowedOrigins: env.publicApiAllowedOrigins,
@@ -1271,6 +1271,8 @@ registerUsersRoutes(app, {
 
 const {
   currentUsage,
+  hasMounts,
+  orderDataFromTemplate,
   validateOrderTemplate,
 } = createOrderHelpers({
   authUserFromRequest,
@@ -1511,13 +1513,16 @@ registerOperationRoutes(app, {
   updateEnrollmentInstanceStatus,
   validateEnrollmentTemplate,
   validateOrderTemplate,
+  hasMounts,
+  orderDataFromTemplate,
   valueText,
   waitForContainerStopped,
   waitForHostReady,
   waitForRequest,
 });
 
-require("./api/mcp").registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails });
+require("./api/mcp").registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl });
+
 
 app.get("/openapi.json", (req, res) => res.json(require("./api/openapi-config").openapiForOidc({
   enabled: oidcAuth.enabled,

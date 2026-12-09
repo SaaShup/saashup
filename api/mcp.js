@@ -1,6 +1,8 @@
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { z } = require('zod');
+const fs = require('node:fs');
+const pathModule = require('node:path');
 const spec = require('./openapi');
 const { version } = require('../package.json');
 
@@ -16,16 +18,40 @@ function operations() {
 
 const ownerTools = new Set(['get_version', 'get_session_user', 'get_instances', 'get_templates', 'post_restart', 'post_delete', 'put_enroll_template_name', 'delete_enroll_template_name']);
 
-function createMcpServer(callApi, { admin = true } = {}) {
+// Preserve the API's extensible JSON bodies while making documented fields visible
+// to MCP clients. Unknown fields continue to be validated by the API itself.
+function bodySchema(schema) {
+  if (schema?.$ref) return bodySchema(spec.components.schemas[schema.$ref.split('/').pop()]);
+  if (schema?.oneOf) return z.union(schema.oneOf.map(bodySchema));
+  let result;
+  if (schema?.enum) result = z.enum(schema.enum);
+  else if (schema?.type === 'string') result = z.string();
+  else if (schema?.type === 'boolean') result = z.boolean();
+  else if (schema?.type === 'integer') result = z.number().int();
+  else if (schema?.type === 'number') result = z.number();
+  else if (schema?.type === 'array') result = z.array(bodySchema(schema.items));
+  else if (schema?.type === 'object') {
+    const required = new Set(schema.required || []);
+    result = z.object(Object.fromEntries(Object.entries(schema.properties || {}).map(([name, value]) => {
+      const field = bodySchema(value);
+      return [name, required.has(name) ? field : field.optional()];
+    }))).passthrough();
+  } else result = z.unknown();
+  if (schema?.nullable) result = result.nullable();
+  return schema?.description ? result.describe(schema.description) : result;
+}
+
+function createMcpServer(callApi, { admin = true, allowedTools, sanitizeResult } = {}) {
   const server = new McpServer({ name: 'saashup', version });
   for (const { path, method, op, name } of operations()) {
     if (!admin && !ownerTools.has(name)) continue;
+    if (allowedTools && !allowedTools.has(name)) continue;
     const pathParams = op.parameters.filter((p) => p.in === 'path');
     const queryParams = op.parameters.filter((p) => p.in === 'query');
     const shape = {};
     if (pathParams.length) shape.path = z.object(Object.fromEntries(pathParams.map((p) => [p.name, z.string().min(1)]))).describe('Path parameters');
     if (queryParams.length) shape.query = z.object(Object.fromEntries(queryParams.map((p) => [p.name, z.string().optional()]))).optional().describe('Query parameters');
-    if (op.requestBody) shape.body = z.record(z.string(), z.unknown()).optional().describe('JSON request body');
+    if (op.requestBody) shape.body = bodySchema(op.requestBody.content['application/json'].schema).optional().describe('JSON request body');
     server.registerTool(name, {
       description: `${op.summary}. ${op.description || ''} (${method.toUpperCase()} ${path})`,
       inputSchema: shape,
@@ -45,22 +71,69 @@ function createMcpServer(callApi, { admin = true } = {}) {
         }
         const query = new URLSearchParams(params).toString();
         const result = await callApi(method, target + (query ? `?${query}` : ''), args.body);
-        return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: result.status >= 400 };
+        return { content: [{ type: 'text', text: JSON.stringify(sanitizeResult ? sanitizeResult(name, result) : result) }], isError: result.status >= 400 };
       } catch (error) {
-        return { content: [{ type: 'text', text: `Request failed: ${error.message}` }], isError: true };
+        return { content: [{ type: 'text', text: sanitizeResult ? 'Request failed.' : `Request failed: ${error.message}` }], isError: true };
       }
     });
+  }
+  if (admin && !allowedTools) {
+    server.registerResource('management-guide', 'saashup://docs/management', {
+      title: 'SaaShup image and container management',
+      description: 'Administrator guide to inventory, templates, container operations, and API limitations.',
+      mimeType: 'text/markdown',
+    }, async (uri) => ({ contents: [{ uri: uri.href, mimeType: 'text/markdown', text: fs.readFileSync(pathModule.join(__dirname, '../docs/mcp-management.md'), 'utf8') }] }));
+    server.registerResource('openapi', 'saashup://docs/openapi', {
+      title: 'SaaShup OpenAPI specification',
+      description: 'Full API reference, including schemas and authentication requirements.',
+      mimeType: 'application/json',
+    }, async (uri) => ({ contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(spec) }] }));
   }
   return server;
 }
 
-function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails }) {
-  app.use('/mcp', async (req, res) => {
+const assistantTools = new Set(['get_version', 'get_session_user', 'get_templates', 'get_instances', 'post_create', 'post_restart', 'post_delete', 'put_enroll_template_name', 'delete_enroll_template_name']);
+
+// Only send fields needed for display to the browser. API responses can contain
+// container environment variables, registry credentials and other secrets.
+function sanitizeAssistantResult(name, result) {
+  const response = { status: result.status, contentType: 'application/json' };
+  let data;
+  try { data = JSON.parse(result.body); } catch { data = null; }
+  const text = (value) => typeof value === 'string' ? value.slice(0, 256) : '';
+  const field = (value) => text(value) || text(value?.name) || text(value?.display);
+  let body = {};
+  if (name === 'post_restart' && (data?.status === 'finished' || data?.status === 'timeout')) {
+    body = { status: data.status, events: Array.isArray(data.events) ? data.events.filter((event) => ['requested', 'ready', 'timeout'].includes(event)).slice(0, 3) : [] };
+  } else if (result.status >= 400) body = { error: 'Request failed.' };
+  else if (name === 'get_instances') {
+    body = (Array.isArray(data) ? data : []).map((item) => ({
+      instance: text(item?.instance) || text(item?.display) || text(item?.name),
+      status: field(item?.status), image: field(item?.image),
+    }));
+  } else if (name === 'get_templates') {
+    const entries = Array.isArray(data) ? data.map((item) => [item?.name, item]) : Object.entries(data && typeof data === 'object' ? data : {});
+    body = entries.map(([key, item]) => ({ name: text(key), image: field(item?.image), version: text(item?.version) }));
+  } else if (name === 'get_version') {
+    body = { version: text(data?.version) };
+  } else if (name === 'get_session_user') {
+    body = { email: text(data?.email), admin: data?.admin === true };
+  }
+  response.body = JSON.stringify(body);
+  return response;
+}
+
+function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl = '' }) {
+  async function handleMcp(req, res, browser) {
     if (req.path !== '/') return res.status(404).json({ detail: 'not found' });
-    if (req.headers.origin) return res.status(403).json({ detail: 'Browser origins are not supported by this endpoint' });
     if (!oidcAuth.enabled) return res.status(503).json({ detail: 'MCP requires OIDC bearer authentication' });
     if (!adminAllowedEmails?.length) return res.status(503).json({ detail: 'MCP requires a configured administrator allowlist' });
-    if (!req.bearerAuthenticated) {
+    if (browser) {
+      if (!publicBaseUrl || req.get('origin') !== publicBaseUrl || req.get('sec-fetch-site') !== 'same-origin') return res.status(403).json({ detail: 'Same-origin browser request required' });
+      if (!req.authUser || req.bearerAuthenticated) return res.status(401).json({ detail: 'A browser session is required' });
+    } else if (req.headers.origin) {
+      return res.status(403).json({ detail: 'Browser origins are not supported by this endpoint' });
+    } else if (!req.bearerAuthenticated) {
       res.set('WWW-Authenticate', 'Bearer');
       return res.status(401).json({ detail: 'A valid bearer token is required' });
     }
@@ -71,18 +144,20 @@ function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails }
     const server = createMcpServer(async (method, target, body) => {
       const response = await fetch(`http://${address}:${port}${target}`, {
         method: method.toUpperCase(),
-        headers: { authorization: req.headers.authorization, accept: 'application/json', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+        headers: { ...(browser ? { cookie: req.headers.cookie || '' } : { authorization: req.headers.authorization }), accept: 'application/json', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         redirect: 'manual',
-        signal: AbortSignal.timeout(120000),
+        signal: AbortSignal.timeout(browser && target.startsWith('/restart') ? 900000 : 120000),
       });
       return { status: response.status, contentType: response.headers.get('content-type'), body: await response.text() };
-    }, { admin });
+    }, { admin, ...(browser && { allowedTools: assistantTools, sanitizeResult: sanitizeAssistantResult }) });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => { void transport.close(); void server.close(); });
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
-  });
+  }
+  app.use('/mcp', (req, res) => handleMcp(req, res, false));
+  app.use('/assistant/mcp', (req, res) => handleMcp(req, res, true));
 }
 
 module.exports = { createMcpServer, operations, registerMcpRoutes };

@@ -38,6 +38,9 @@ published ports. With the default configuration they are:
 | --- | --- |
 | SaaShup | http://localhost:3000/ |
 | SaaShup OpenAPI | http://localhost:3000/openapi.json |
+| SaaShup Swagger UI | http://localhost:3000/api-docs/ |
+| SaaShup MCP | http://localhost:3000/mcp |
+| SaaShup assistant | http://localhost:3000/assistant |
 | Agent | http://localhost:1881/ |
 | PaaShup | http://localhost:8001/ |
 | Keycloak | http://localhost:8083/ |

@@ -97,3 +97,18 @@ shell when finished:
 ```sh
 unset TOKEN
 ```
+
+## Instance and host operations
+
+`/instances`, `/restart`, `/delete`, `/recreate`, and `/refresh-hosts` require OIDC. They return 503 when OIDC is disabled. Configure `ADMIN_ALLOWED_EMAILS` to grant administrator access to these endpoints; an empty list grants no administrator access to them. Owners can list and act on their own instances without additional owner permission settings. Recreate, host refresh, and bulk operations require an administrator.
+
+`GET /templates` also requires OIDC and is unavailable when OIDC is disabled.
+Administrators receive full template and workflow definitions. Other signed-in
+users receive only template names; when `include_workflows=true`, the response
+keeps the catalog envelope but contains no workflow details or profiles.
+
+Orders submitted to `/create` require the name of an existing enabled template
+with an image and version. The server takes image and container configuration
+from that saved template and rejects order requests or templates containing
+host binds or volume mounts. Administrator-initiated non-order creation and
+image enrollment use their separate existing workflows.

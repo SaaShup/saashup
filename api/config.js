@@ -315,6 +315,7 @@ async function templatesResponseForRequest(req, {
   workflowsForRequest,
   workflowsForVisibleProfiles,
   visibleProfileNames,
+  allowWorkflows = true,
 }) {
   const state = readState();
   const requestedProfile = req.query.profile || req.query.config_profile || "";
@@ -327,7 +328,7 @@ async function templatesResponseForRequest(req, {
   const responseBuilder = {
     false: templatesOnlyResponse,
     true: templatesWithWorkflowsResponse,
-  }[String(includeTemplateWorkflows(req.query))];
+  }[String(allowWorkflows && includeTemplateWorkflows(req.query))];
   return responseBuilder({
     req,
     requestedProfile,
@@ -373,14 +374,6 @@ function registerConfigRoutes(app, {
   workflowsForRequest,
   workflowsForVisibleProfiles = workflowsForRequest,
 }) {
-  app.get("/admin/owner-policy", requireAdmin, (req, res) => res.json(authorization.policy()));
-  app.put("/admin/owner-policy", requireAdmin, (req, res) => {
-    const keys = ["view_instances", "restart_instances", "delete_instances", "manage_templates"];
-    if (!req.body || keys.some((key) => typeof req.body[key] !== "boolean") || Object.keys(req.body).some((key) => !keys.includes(key))) return res.status(400).json({ detail: "Expected all owner policy settings as booleans" });
-    const policy = Object.fromEntries(keys.map((key) => [key, req.body[key]]));
-    writeState((state) => { state.owner_policy = policy; return state; });
-    return res.json(policy);
-  });
   app.get("/admin/config", requireAdmin, (req, res) => {
     const config = readState().config || {};
     if (!Object.keys(plainObject(config)).length) {
@@ -640,15 +633,21 @@ function registerConfigRoutes(app, {
     res.json(templateCatalogSync ? { ...config, template_catalog_sync: templateCatalogSync } : config);
   });
 
-  app.get("/templates", async (req, res) => {
-    res.json(await templatesResponseForRequest(req, {
+  app.get("/templates", authorization.requireProtectedLogin, async (req, res) => {
+    const admin = authorization.isProtectedAdmin(req);
+    const result = await templatesResponseForRequest(req, {
       readState,
       templatesForRequest,
       templatesForVisibleProfiles,
       workflowsForRequest,
       workflowsForVisibleProfiles,
       visibleProfileNames,
-    }));
+      allowWorkflows: admin,
+    });
+    if (admin) return res.json(result);
+    // Preserve the name-keyed response shape without returning template settings.
+    const names = Object.fromEntries(Object.keys(result).map((name) => [name, {}]));
+    return res.json(includeTemplateWorkflows(req.query) ? { templates: names, workflows: {}, profiles: [] } : names);
   });
   app.post("/templates", requireAdmin, async (req, res) => {
     const creatorEmail = authUserFromRequest(req).email || "";
@@ -702,7 +701,6 @@ function registerConfigRoutes(app, {
   });
 
   app.put("/enroll/template/:name", oidcAuth.loginRequired, async (req, res) => {
-    if (!authorization.isAdmin(req) && !authorization.policy().manage_templates) return res.status(403).json({ detail: "Template management is disabled for owners" });
     const creator = authorization.email(req);
     if (!creator) return res.status(403).json({ detail: "A verified email is required" });
     const profile = String(req.query.profile || req.query.config_profile || readState().config?.profile || readState().config?.config_profile || "");
@@ -714,7 +712,7 @@ function registerConfigRoutes(app, {
       const entry = templateEntryByName(templates, req.params.name);
       const template = plainObject(entry?.template);
       const templateProfile = String(template.config_profile || template.profile || "");
-      if (!entry || String(template.creator_email || "").trim().toLowerCase() !== creator || (templateProfile && templateProfile !== profile)) {
+      if (!entry || (!authorization.isAdmin(req) && String(template.creator_email || "").trim().toLowerCase() !== creator) || (templateProfile && templateProfile !== profile)) {
         return res.status(404).json({ detail: "Owned template not found" });
       }
       const updated = { ...template, ...changes, creator_email: template.creator_email, config_profile: template.config_profile || profile };
@@ -741,7 +739,6 @@ function registerConfigRoutes(app, {
   });
 
   app.delete("/enroll/template/:name", oidcAuth.loginRequired, async (req, res) => {
-    if (!authorization.isAdmin(req) && !authorization.policy().manage_templates) return res.status(403).json({ detail: "Template management is disabled for owners" });
     const name = String(req.params.name || "").trim();
     const profile = req.query.profile || req.query.config_profile || readState().config?.profile || readState().config?.config_profile || "";
     const authUser = authUserFromRequest(req);
@@ -774,7 +771,7 @@ function registerConfigRoutes(app, {
     const entry = catalogEntry || localEntry;
     const template = plainObject(entry?.template);
     if (!Object.keys(template).length) return res.status(404).json({ code: "template_not_found", detail: `Template "${name}" was not found.`, template: name });
-    if (String(template.creator_email || "").trim().toLowerCase() !== creator) return res.status(403).json({ code: "template_not_owned", detail: `Template "${name}" is not owned by the current user.`, template: name });
+    if (!authorization.isAdmin(req) && String(template.creator_email || "").trim().toLowerCase() !== creator) return res.status(403).json({ code: "template_not_owned", detail: `Template "${name}" is not owned by the current user.`, template: name });
     const templateProfile = String(template.config_profile || template.profile || "");
     if (templateProfile && templateProfile !== String(profile || "")) return res.status(404).json({ code: "template_not_found", detail: `Template "${name}" was not found for this profile.`, template: name });
 
@@ -831,7 +828,7 @@ function registerConfigRoutes(app, {
     res.json({ status: "imported", profiles: names.length });
   });
 
-  app.get("/logs", (req, res) => res.type("text/html").send(readState().logs || "&nbsp;<br>"));
+  app.get("/logs", authorization.requireProtectedAdmin, (req, res) => res.type("text/plain").send(readState().logs || "&nbsp;<br>"));
   app.delete("/logs", requireAdmin, (req, res) => {
     writeState((state) => {
       state.logs = "";
