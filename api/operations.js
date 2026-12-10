@@ -145,7 +145,6 @@ function registerOperationRoutes(app, {
       if (hasMounts(req.body)) return res.status(400).json({ code: 'mount_not_allowed', detail: 'Mounts are not allowed for orders' });
       const entry = await validateOrderTemplate(req, res, orderProfile);
       if (!entry) return;
-      if (hasMounts(entry.template)) return res.status(400).json({ code: 'mount_not_allowed', detail: 'Order templates cannot specify mounts' });
       if ((req.body.image && req.body.image !== entry.template.image) || (req.body.version && req.body.version !== entry.template.version)) {
         return res.status(403).json({ code: 'template_image_mismatch', detail: 'The image and version must match the order template' });
       }

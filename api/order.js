@@ -178,6 +178,9 @@ function createOrderHelpers({
     const env = pairs(template.env, ['var_name', 'key', 'name']);
     const labels = pairs(template.labels, ['key', 'name']);
     const ports = Array.isArray(template.ports) ? template.ports : [];
+    const volumes = Array.isArray(template.volumes) ? template.volumes.filter((v) => v && (v.source || v.key)) : [];
+    const binds = Array.isArray(template.binds) ? template.binds.filter((b) => b && (b.host_path || b.host || b.key) && (b.container_path || b.container || b.value)) : [];
+    const volumeName = (instance, index) => `${String(instance || 'instance').split('.')[0]}-${index === 0 ? 'data' : `data-${index + 1}`}`;
     const health = plainObject(template.healthcheck);
     return {
       ...config, instance: body.instance, dns_name: body.dns_name, wait: body.wait,
@@ -191,7 +194,16 @@ function createOrderHelpers({
       var_env_key: env.map(([key]) => key), var_env_value: env.map(([, value]) => value),
       label_key: labels.map(([key]) => key), label_value: labels.map(([, value]) => value),
       port_value: ports.length ? ports.map((port) => port?.value || port?.key || port?.private_port || port).slice(0, 1) : (template.port_value ? [template.port_value] : []),
-      volume_source: [], volume_name: [], bind_host_path: [], bind_container_path: [], bind_read_only: [], mounts: [], binds: [], volumes: [],
+      volume_source: volumes.map((v) => v.source ?? v.key),
+      volume_name: volumes.map((v, index) => {
+        const name = v.name ?? v.value;
+        const generated = [volumeName('instance', index), volumeName(entry.name, index), ...(template.instance ? [volumeName(template.instance, index)] : [])];
+        return !name || generated.includes(String(name)) ? volumeName(body.instance, index) : name;
+      }),
+      bind_host_path: binds.map((b) => b.host_path ?? b.host ?? b.key),
+      bind_container_path: binds.map((b) => b.container_path ?? b.container ?? b.value),
+      bind_read_only: binds.map((b) => b.read_only || b.readonly ? 'true' : 'false'),
+      mounts: [], binds: [], volumes: [],
     };
   }
 

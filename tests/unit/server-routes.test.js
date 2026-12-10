@@ -6297,17 +6297,16 @@ test('templates require OIDC and expose only names and profiles to non-admin use
   await disabled.request.get('/templates').set('Accept', 'application/json').expect(503);
 });
 
-test('orders require a stored template and reject mounts, image changes, and mixed modes', async () => {
+test('orders use saved template mounts and reject request mounts, image changes, and mixed modes', async () => {
   const { dataPath, fetchMock, asUser } = await loadAuthenticatedServer({ fixtureEmail: 'admin@example.com' });
   const contexts = orderFixtureContexts();
-  contexts[0].data.saashup_templates.Mounted = { image: 'safe/image', version: 'v1', binds: [{ host_path: '/etc', container_path: '/host' }] };
+  contexts[0].data.saashup_templates.Mounted = { image: 'safe/image', version: 'v1', binds: [{ host_path: '/etc', container_path: '/host', read_only: true }], volumes: [{ source: '/data', name: 'instance-data' }] };
   setupNetBoxFetch(fetchMock, { netboxTemplateContexts: contexts });
   writeState(dataPath, { config: { netbox: 'https://netbox.example.com', token: 'secret', tag: 'tile', profile: 'prod', config_profile: 'prod' }, logs: '' });
   const user = await asUser('buyer@example.com');
   const valid = { order_request: 'true', order_template: 'Fixture', profile: 'prod', instance: 'safe.example.com' };
   await user.post('/create').send({ ...valid, order_template: '' }).expect(400).expect(({ body }) => expect(body.code).toBe('template_required'));
   await user.post('/create').send({ ...valid, order_template: 'unknown' }).expect(404).expect(({ body }) => expect(body.code).toBe('template_not_found'));
-  await user.post('/create').send({ ...valid, order_template: 'Mounted' }).expect(400).expect(({ body }) => expect(body.code).toBe('mount_not_allowed'));
   await user.post('/create').send({ ...valid, image: 'attacker/image' }).expect(403).expect(({ body }) => expect(body.code).toBe('template_image_mismatch'));
   await user.post('/create').send({ ...valid, version: 'attacker' }).expect(403).expect(({ body }) => expect(body.code).toBe('template_image_mismatch'));
   await user.post('/create').send({ ...valid, enroll_request: 'true' }).expect(400).expect(({ body }) => expect(body.code).toBe('invalid_creation_mode'));
@@ -6321,4 +6320,9 @@ test('orders require a stored template and reject mounts, image changes, and mix
   expect(configured.body[0].mounts).toEqual([]);
   expect(configured.body[0].env).toEqual(expect.arrayContaining([{ var_name: 'APP_ENV', value: 'production' }]));
   expect(configured.body[0].env.some((item) => item.var_name === 'ATTACKER')).toBe(false);
+  fetchMock.mockClear();
+  await user.post('/create').type('form').send({ ...valid, order_template: 'Mounted', wait: 'true' }).expect(200);
+  const mounted = parsedFetchCalls(fetchMock).find((call) => call.method === 'PATCH' && call.url.pathname === '/api/plugins/docker/containers/' && call.body?.some((item) => item.id === 31 && !item.operation));
+  expect(mounted.body[0].binds).toEqual([{ host_path: '/etc', container_path: '/host', read_only: true }]);
+  expect(mounted.body[0].mounts).toEqual([{ source: '/data', volume: { host: 1, name: 'safe-data' }, read_only: false }]);
 });

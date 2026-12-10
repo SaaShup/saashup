@@ -626,6 +626,8 @@ describe("api/enroll helpers", () => {
       label_key: ["env"],
       label_value: ["prod"],
       port_value: ["8080"],
+      volume_source: ["/data"],
+      volume_name: ["instance-data"],
       saashup_enabled: "false",
     };
     const template = helpers.enrollmentTemplateFromData(data, {}, "prod", "owner@example.com");
@@ -636,6 +638,7 @@ describe("api/enroll helpers", () => {
       saashup_enabled: false,
       env: [{ key: "env", value: "prod" }],
       ports: [{ value: "8080" }],
+      volumes: [{ source: "/data", name: "instance-data" }],
     });
 
     const workflows = { "prod::templates": { steps: ["tile", { template: "other", enabled: false }] } };
@@ -745,7 +748,7 @@ describe("api/order helpers", () => {
     expect(res.statusCode).toBe(404);
   });
 
-  test("order templates and requests cannot specify mounts", () => {
+  test("detects mounts supplied in order requests", () => {
     const helpers = createOrder();
     for (const data of [{ binds: [{ host_path: '/etc' }] }, { volumes: [{ source: '/data' }] }, { mounts: [{ source: '/' }] }, { bind_host_path: ['/var/run/docker.sock'] }, { volume_name: ['data'] }]) {
       expect(helpers.hasMounts(data)).toBe(true);
