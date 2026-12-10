@@ -2454,7 +2454,7 @@ describe("server routes", () => {
       expect(res.body[0].instance).toBe("tiles");
     });
     await request.get("/images").expect(200).expect((res) => {
-      expect(res.body[0].name).toBe("saashup/tile");
+      expect(res.body).toEqual([{ name: "saashup/tile", version: "v1.0.0" }]);
     });
     await request.get("/containers-count").query({ image: "saashup/tile", version: "v2.0.0" }).expect(200).expect((res) => {
       expect(res.body.count).toBe(1);

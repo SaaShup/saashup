@@ -36,7 +36,14 @@ function registerNetBoxRoutes(app, {
       const hostFilter = await hostIdQuery(client, req.query.tag || config.tag);
       if (hostFilter.host_id === "__none__") return res.json([]);
       const images = await client.list("/api/plugins/docker/images/", { limit: 1000, ...hostFilter });
-      res.json(images);
+      res.json(images.map((image) => {
+        if (typeof image === "string") return image;
+        const result = {};
+        for (const key of ["name", "version", "tag", "display"]) {
+          if (typeof image?.[key] === "string") result[key] = image[key];
+        }
+        return result;
+      }));
     } catch (error) {
       res.status(error.statusCode || 502).json({ detail: error.message });
     }
