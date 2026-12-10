@@ -537,6 +537,7 @@ function createFields(name, extra = {}) {
     traefik: "true",
     cloudflare_filter: "false",
     saashup_enabled: "true",
+    ...(extra.enroll_request === "true" ? { volume_source: "/integration-data", volume_name: `${instanceShort(name)}-data` } : {}),
     ...extra,
   };
 }
@@ -1190,6 +1191,11 @@ test("enrolls an image, creates an instance from it", async ({ request }) => {
     }));
     await expectOk(orderResponse, "order instance create");
     await expect(await orderResponse.json()).toMatchObject({ status: "finished" });
+    await expect.poll(async () => {
+      const containers = await netBoxContainersByInstance(request, flow.orderInstanceName);
+      return containers.some((container) => (container.mounts || []).some((mount) =>
+        mount.source === "/integration-data" && mount.volume?.name === `${flow.orderInstance}-data`));
+    }, { timeout: 45_000, intervals: [2_000], message: "ordered container should have the template volume" }).toBe(true);
 
     const orderResponseOtherUser = await postForm(otherUserRequest, "/create", createFields(flow.orderInstanceOtherUser, {
       order_request: "true",

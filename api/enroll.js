@@ -290,6 +290,9 @@ function createEnrollHelpers({
       env: asArray(data.var_env_key).map((key, index) => ({ key, value: asArray(data.var_env_value)[index] || "" })).filter((item) => item.key),
       labels: asArray(data.label_key).map((key, index) => ({ key, value: asArray(data.label_value)[index] || "" })).filter((item) => item.key),
       ports: asArray(data.port_value).filter(Boolean).map((value) => ({ value })),
+      volumes: Object.hasOwn(data, 'volume_source')
+        ? asArray(data.volume_source).map((source, index) => ({ source, name: asArray(data.volume_name)[index] || '' })).filter((volume) => volume.source)
+        : (existing.volumes || []),
     };
   }
 
