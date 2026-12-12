@@ -14,26 +14,29 @@ const test = base.extend({
     await use(page);
   },
 });
+// Request traces can include the sandbox key and Checkout session URLs.
+test.use({ trace: process.env.STRIPE_INTEGRATION_TEST_KEY ? 'off' : 'on-first-retry' });
+
 const crypto = require("crypto");
 const dns = require("dns").promises;
 const fs = require("fs");
 const path = require("path");
 
 const profile = process.env.INTEGRATION_PROFILE || "integration";
-const netboxUrl = process.env.INTEGRATION_NETBOX_URL || "http://integration-paashup:8000";
-const netboxToken = process.env.INTEGRATION_NETBOX_TOKEN || "integration";
+const appPaashupUrl = process.env.INTEGRATION_APP_PAASHUP_URL || process.env.INTEGRATION_NETBOX_URL || "http://integration-paashup:8000";
+const paashupToken = process.env.INTEGRATION_PAASHUP_TOKEN || process.env.INTEGRATION_NETBOX_TOKEN || "integration";
 const paashupUrl = process.env.INTEGRATION_PAASHUP_URL || "http://localhost:8001";
 const integrationAppUrl = process.env.INTEGRATION_APP_URL || "http://127.0.0.1:3000";
-const imageName = process.env.INTEGRATION_IMAGE || "saashup/curioo-tiles";
-const imageVersion = process.env.INTEGRATION_IMAGE_VERSION || "v2.7.1";
-const defaultWebhookImageVersion = imageName === "saashup/curioo-tiles" && imageVersion === "v2.7.1" ? "v2.8.0" : "";
+const imageName = process.env.INTEGRATION_IMAGE || "nginx";
+const imageVersion = process.env.INTEGRATION_IMAGE_VERSION || "1.30.8";
+const defaultWebhookImageVersion = imageName === "nginx" && imageVersion === "1.30.8" ? "1.30.9" : "";
 const webhookImageVersion = String(process.env.INTEGRATION_WEBHOOK_IMAGE_VERSION || defaultWebhookImageVersion).trim();
 const defaultImagePort = imageName === "saashup/curioo-tiles" ? "3000" : "80";
 const imagePort = process.env.INTEGRATION_IMAGE_PORT || defaultImagePort;
 const deleteDelayMs = Number.parseInt(process.env.INTEGRATION_DELETE_DELAY_MS || "10000", 10);
 const containerVersionCheckDelayMs = 5_000;
 const dnsDeleteCheckDelayMs = 5_000;
-const containerVersionPath = "/api/version";
+const containerVersionPath = imageName === 'nginx' ? '/' : '/api/version';
 const integrationTraefikUrl = String(process.env.INTEGRATION_TRAEFIK_URL || `http://127.0.0.1:${process.env.INTEGRATION_TRAEFIK_PORT || "80"}`).replace(/\/+$/, "");
 const integrationLogDriver = process.env.INTEGRATION_LOG_DRIVER || "syslog";
 const integrationLogDriverOptions = {
@@ -76,7 +79,7 @@ const defaultUserHeaders = {};
 const otherUserEmail = String(process.env.INTEGRATION_OTHER_USER || "demo@local.test").trim().toLowerCase();
 const otherUserHeaders = {};
 
-test.skip(!netboxToken, "Set INTEGRATION_NETBOX_TOKEN to a Paashup/NetBox API token before running integration tests.");
+test.skip(!paashupToken, "Set INTEGRATION_PAASHUP_TOKEN to a PaaShup API token before running integration tests.");
 test.describe.configure({ mode: "serial" });
 
 async function responseText(response) {
@@ -288,9 +291,9 @@ function containerImageMatch(item, expectedImage, expectedVersion) {
 }
 
 function templateCatalogContextName() {
-  const normalizedNetBoxUrl = String(netboxUrl || "").trim().replace(/\/+$/, "").toLowerCase();
+  const normalizedPaaShupUrl = String(appPaashupUrl || "").trim().replace(/\/+$/, "").toLowerCase();
   const tag = "integration";
-  const scopeKey = crypto.createHash("sha1").update(`${profile}\n${normalizedNetBoxUrl}\n${tag}`).digest("hex").slice(0, 12);
+  const scopeKey = crypto.createHash("sha1").update(`${profile}\n${normalizedPaaShupUrl}\n${tag}`).digest("hex").slice(0, 12);
   const profilePart = String(profile || "default").trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "default";
   return `saashup-template-catalog-${profilePart}-${scopeKey}`;
 }
@@ -386,6 +389,19 @@ test('create docker host', async ({ request }) => {
     "integration-paashup",
     "integration-saashup",
   ]);
+
+  await expect.poll(async () => {
+    const response = await request.get(`${paashupUrl}/api/plugins/docker/containers/`, { params: { limit: 1000 } });
+    await expectOk(response, 'lookup infrastructure images');
+    const payload = await response.json();
+    const containers = Array.isArray(payload) ? payload : payload.results || [];
+    const services = ['integration-agent', 'integration-paashup', 'integration-saashup', 'integration-keycloak', 'integration-traefik', 'integration-smtp'];
+    return services.filter(name => {
+      const container = containers.find(item => item.name === name);
+      const image = typeof container?.image === 'string' ? container.image : container?.image?.name || container?.image?.display || '';
+      return !/(?:^|\/)saashup\//i.test(image);
+    });
+  }, { timeout: 45_000, intervals: [3000], message: 'all integration infrastructure images should use the saashup namespace' }).toEqual([]);
 });
 
 test("create cloudflare in paashup", async ({ request }) => {
@@ -469,10 +485,10 @@ test("create keycloak server in paashup", async ({ request }) => {
   expect(keycloakClientId).toBeTruthy();
 });
 
-async function saveIntegrationConfig(request, extraProfileFields = {}) {
+async function saveIntegrationConfig(request, extraProfileFields = {}, options = {}) {
   const profileConfig = {
-    netbox: netboxUrl,
-    token: netboxToken,
+    netbox: appPaashupUrl,
+    token: paashupToken,
     tag: "integration",
     domain: integrationDomain,
     max_instances: 5,
@@ -484,12 +500,13 @@ async function saveIntegrationConfig(request, extraProfileFields = {}) {
     ...extraProfileFields,
   };
   const response = await request.get("/webhook", {
+    ...options,
     params: {
       profile,
       config_profile: profile,
       customer_name: "Integration",
-      netbox: netboxUrl,
-      token: netboxToken,
+      netbox: appPaashupUrl,
+      token: paashupToken,
       tag: "integration",
       domain: integrationDomain,
       max_instances: "5",
@@ -503,7 +520,7 @@ async function saveIntegrationConfig(request, extraProfileFields = {}) {
   await expectOk(response, "save integration config");
 }
 
-async function expectAppAndNetBoxReady(request) {
+async function expectAppAndPaaShupReady(request) {
   await expect.poll(async () => (await request.get("/version")).status(), {
     timeout: 60_000,
     message: "app should answer /version",
@@ -517,7 +534,7 @@ async function expectAppAndNetBoxReady(request) {
   }, {
     timeout: 10_000,
     intervals: [2_000],
-    message: "configured Paashup/NetBox profile should be reachable",
+    message: "configured Paashup/PaaShup profile should be reachable",
   }).toBe(200);
 }
 
@@ -763,7 +780,7 @@ function containerLogDriverOptions(item) {
   return logDriverOptionsMap(item?.log_driver_options || item?.log_options || item?.logging_options);
 }
 
-async function expectNetBoxContainerLogging(request, instance) {
+async function expectPaaShupContainerLogging(request, instance) {
   await expect.poll(async () => {
     const containers = await netBoxContainersByInstance(request, instance);
     return containers.map((item) => ({
@@ -781,11 +798,11 @@ async function expectNetBoxContainerLogging(request, instance) {
 }
 
 async function expectOrderedContainersLogging(request) {
-  await expectNetBoxContainerLogging(request, flow.orderInstanceName);
-  await expectNetBoxContainerLogging(request, flow.orderInstanceOtherUserName);
+  await expectPaaShupContainerLogging(request, flow.orderInstanceName);
+  await expectPaaShupContainerLogging(request, flow.orderInstanceOtherUserName);
 }
 
-async function expectNetBoxContainerImageVersion(request, instance, version) {
+async function expectPaaShupContainerImageVersion(request, instance, version) {
   await expect.poll(async () => {
     const containers = await netBoxContainersByInstance(request, instance);
     return containers.map(containerImageVersion).filter(Boolean);
@@ -797,8 +814,8 @@ async function expectNetBoxContainerImageVersion(request, instance, version) {
 }
 
 async function expectOrderedContainersImageVersion(request, version) {
-  await expectNetBoxContainerImageVersion(request, flow.orderInstanceName, version);
-  await expectNetBoxContainerImageVersion(request, flow.orderInstanceOtherUserName, version);
+  await expectPaaShupContainerImageVersion(request, flow.orderInstanceName, version);
+  await expectPaaShupContainerImageVersion(request, flow.orderInstanceOtherUserName, version);
 }
 
 async function dnsCnameRecords(instance) {
@@ -973,7 +990,7 @@ async function resolveTemplateInstanceContainer(request, templateName, ownerEmai
   return fallbackShort;
 }
 
-async function expectNetBoxContainerListed(request, instance, listed) {
+async function expectPaaShupContainerListed(request, instance, listed) {
   const containerCount = expect.poll(async () => (await netBoxContainersByInstance(request, instance)).length, {
     timeout: 45_000,
     intervals: [2_000],
@@ -999,7 +1016,7 @@ async function netBoxTemplateNames(request) {
   return Object.keys(templates);
 }
 
-async function expectNetBoxTemplateListed(request, templateName, listed) {
+async function expectPaaShupTemplateListed(request, templateName, listed) {
   await expect.poll(async () => {
     const names = await netBoxTemplateNames(request);
     return names.some((name) => name.toLowerCase() === templateName.toLowerCase());
@@ -1022,6 +1039,10 @@ async function expectContainerVersion(instance, version) {
       const body = await responseText(response);
       if (!response.ok()) {
         return { ok: false, status: response.status(), version: "", body };
+      }
+      if (imageName === 'nginx') {
+        const server = response.headers().server || '';
+        return { ok: true, status: response.status(), version: server.match(/^nginx\/([^\s]+)/i)?.[1] || '', body };
       }
       try {
         const payload = JSON.parse(body);
@@ -1095,7 +1116,7 @@ function smtpUpgradeMessageMatches(message, recipient) {
 test("enrolls an image, creates an instance from it", async ({ request }) => {
   test.slow();
   clearSmtpMessages();
-  await expectAppAndNetBoxReady(request);
+  await expectAppAndPaaShupReady(request);
 
   const defaultUserRequest = await createUserRequestContext(defaultUserHeaders);
   const otherUserRequest = await createUserRequestContext(otherUserHeaders);
@@ -1164,7 +1185,7 @@ test("enrolls an image, creates an instance from it", async ({ request }) => {
     if (preOrderPayloadDefaultUser.instances?.length) {
       for (const item of preOrderPayloadDefaultUser.instances) {
         await deleteInstance(defaultUserRequest, item.instance, { headers: defaultUserHeaders });
-        await expectNetBoxContainerListed(request, item.instance, false);
+        await expectPaaShupContainerListed(request, item.instance, false);
         if (item.instance === flow.templateInstanceName) enrolledInstanceRemoved = true;
       }
     }
@@ -1178,7 +1199,7 @@ test("enrolls an image, creates an instance from it", async ({ request }) => {
     if (preOrderPayloadOtherUser.instances?.length) {
       for (const item of preOrderPayloadOtherUser.instances) {
         await deleteInstance(otherUserRequest, item.instance, { headers: otherUserHeaders });
-        await expectNetBoxContainerListed(request, item.instance, false);
+        await expectPaaShupContainerListed(request, item.instance, false);
       }
     }
 
@@ -1268,6 +1289,7 @@ test("ordered containers report the initial image version", async ({ request }) 
   await delay(containerVersionCheckDelayMs);
   await expectOrderedDnsRecordsPresent();
   await expectOrderedContainersLogging(request);
+  await expectOrderedContainersImageVersion(request, imageVersion);
   await expectOrderedContainersVersion(imageVersion);
 });
 
@@ -1316,20 +1338,20 @@ test("deletes them", async ({ request }) => {
 
   if (deleteDelayMs > 0) await delay(deleteDelayMs);
 
-  await expectNetBoxContainerListed(request, flow.orderInstanceName, true);
+  await expectPaaShupContainerListed(request, flow.orderInstanceName, true);
   await deleteInstance(request, flow.orderInstanceName);
-  await expectNetBoxContainerListed(request, flow.orderInstanceName, false);
+  await expectPaaShupContainerListed(request, flow.orderInstanceName, false);
   await expectOrderInstanceListed(request, flow.orderInstanceName, false);
-  await expectNetBoxContainerListed(request, flow.orderInstanceOtherUserName, true);
+  await expectPaaShupContainerListed(request, flow.orderInstanceOtherUserName, true);
   await deleteInstance(request, flow.orderInstanceOtherUserName, { headers: otherUserHeaders });
-  await expectNetBoxContainerListed(request, flow.orderInstanceOtherUserName, false);
+  await expectPaaShupContainerListed(request, flow.orderInstanceOtherUserName, false);
   await expectOrderInstanceListed(request, flow.orderInstanceOtherUserName, false, {}, { headers: otherUserHeaders });
 
   await delay(dnsDeleteCheckDelayMs);
   await expectOrderedDnsRecordsRemoved(request);
 
   await deleteTemplate(request, resolvedTemplateName);
-  await expectNetBoxTemplateListed(request, resolvedTemplateName, false);
+  await expectPaaShupTemplateListed(request, resolvedTemplateName, false);
   await expectEnrollmentListed(request, resolvedTemplateName, false);
 });
 
@@ -1416,5 +1438,167 @@ test.describe("branding", () => {
     expect(await page.evaluate(() => document.body.classList.contains("brand-watermark"))).toBe(false);
 
     await saveIntegrationConfig(request);
+  });
+});
+
+test.describe('Stripe sandbox payment integration', () => {
+  test.skip(!process.env.STRIPE_INTEGRATION_TEST_KEY, 'Set STRIPE_INTEGRATION_TEST_KEY to run the real Stripe sandbox payment test.');
+  test('buyer sets up a card and orders a paid instance', async ({ browser, page }) => {
+    const key = String(process.env.STRIPE_INTEGRATION_TEST_KEY || '').trim();
+    test.setTimeout(300_000);
+    if (!/^(sk|rk)_test_[A-Za-z0-9]+$/.test(key)) throw new Error('STRIPE_INTEGRATION_TEST_KEY must be a Stripe test-mode secret or restricted key.');
+    const admin = page.request;
+    const stripeStatus = await admin.get('/admin/payment-settings');
+    await expectOk(stripeStatus, 'read Stripe settings');
+    const currentAccount = await stripeStatus.json();
+    const configResult = await admin.post(currentAccount.configured ? '/admin/payment-settings/test' : '/admin/payment-settings', { data: { secret_key: key } });
+    expect(configResult.status(), 'verify Stripe test account').toBe(200);
+    const verifiedAccount = await configResult.json();
+    expect(verifiedAccount.mode).toBe('test');
+    if (currentAccount.configured && (currentAccount.mode !== 'test' || currentAccount.account_id !== verifiedAccount.account_id)) {
+      throw new Error('The configured Stripe account differs from the integration sandbox; refusing to replace it.');
+    }
+
+    const templateName = `it-payment-${suffix}`;
+    const instanceShortName = `it-payment-${suffix}`;
+    const instanceName = integrationInstanceName(instanceShortName);
+    const paymentImage = 'nginx';
+    const paymentImageVersion = '1.30.8';
+    const buyerName = `payment-${suffix}`;
+    const buyerEmail = `${buyerName}@example.test`;
+    const keycloakHost = String(process.env.INTEGRATION_KEYCLOAK_HOST_URL || `http://127.0.0.1:${process.env.INTEGRATION_KEYCLOAK_PORT || '8083'}`).replace(/\/$/, '');
+    const tokenResponse = await admin.post(`${keycloakHost}/realms/master/protocol/openid-connect/token`, {
+      form: { grant_type: 'password', client_id: 'admin-cli', username: integrationKeycloakAdmin, password: integrationKeycloakPassword },
+    });
+    expect(tokenResponse.status(), 'authenticate to local test Keycloak').toBe(200);
+    const keycloakHeaders = { Authorization: `Bearer ${(await tokenResponse.json()).access_token}` };
+    const createBuyer = await admin.post(`${keycloakHost}/admin/realms/${encodeURIComponent(integrationKeycloakRealm)}/users`, {
+      headers: keycloakHeaders,
+      data: { username: buyerName, email: buyerEmail, firstName: 'Integration', lastName: 'Buyer', emailVerified: true, enabled: true, credentials: [{ type: 'password', value: 'integration-only', temporary: false }] },
+    });
+    expect(createBuyer.status(), 'create isolated integration buyer').toBe(201);
+    const buyerLocation = createBuyer.headers().location;
+    const buyerId = new URL(buyerLocation).pathname.split('/').at(-1);
+    const buyerContext = await browser.newContext();
+    const buyer = await buyerContext.newPage();
+    buyer.setDefaultTimeout(30_000);
+    let catalog; let customerCreated = false; let instanceRequested = false; let mainError;
+    try {
+      await saveIntegrationConfig(admin, { payment_required: true });
+      const catalogResponse = await admin.get('/templates', { params: { profile, include_workflows: 'true' } });
+      await expectOk(catalogResponse, 'read integration template catalog');
+      catalog = await catalogResponse.json();
+      const template = {
+        config_profile: profile, image: paymentImage, version: paymentImageVersion, network: 'integration_default',
+        ports: [{ value: '80' }], traefik: true, saashup_enabled: true, max_instances: 1,
+        monthly_price_cents: 1000, log_driver: integrationLogDriver, log_driver_options: integrationLogDriverOptions,
+      };
+      const saved = await admin.post('/templates', { params: { profile }, timeout: 30_000, data: { templates: { ...catalog.templates, [templateName]: template }, workflows: catalog.workflows || {} } });
+      await expectOk(saved, 'save paid integration template');
+
+      await buyer.goto('/login');
+      await buyer.locator('#username').fill(buyerName);
+      await buyer.locator('#password').fill('integration-only');
+      await buyer.locator('#kc-login').click();
+      await expect(buyer).toHaveURL(`${integrationAppUrl}/`);
+      const buyerApi = buyer.request;
+      const existing = await buyerApi.get('/payment/customer');
+      await expectOk(existing, 'check buyer payment association');
+      if ((await existing.json()).linked) throw new Error('Payment integration requires a fresh buyer without an existing Stripe association.');
+      const fields = { ...createFields(instanceShortName), image: paymentImage, version: paymentImageVersion, port_value: '80', order_request: 'true', order_template: templateName, template_name: templateName };
+      const blocked = await postForm(buyerApi, '/create', fields);
+      expect(blocked.status()).toBe(402);
+      expect((await blocked.json()).code).toBe('payment_setup_required');
+
+      await buyer.goto('/payment-methods');
+      const addCard = buyer.getByRole('button', { name: 'Add a card' });
+      await expect(addCard).toBeEnabled({ timeout: 25_000 });
+      customerCreated = true;
+      await addCard.click();
+      await expect(buyer).toHaveURL(/^https:\/\/checkout\.stripe\.com\//, { timeout: 60_000 });
+      await expect.poll(async () => (await Promise.all(buyer.frames().map(frame => frame.locator('input[autocomplete="cc-number"]').count()))).some(Boolean), {
+        timeout: 30_000, message: 'Stripe Checkout should display the card form',
+      }).toBe(true);
+      const cardFrame = (await Promise.all(buyer.frames().map(async frame => ({ frame, count: await frame.locator('input[autocomplete="cc-number"]').count() })))).find(item => item.count)?.frame;
+      const checkoutEmail = cardFrame.locator('input[autocomplete="email"]');
+      if (await checkoutEmail.isVisible()) await checkoutEmail.fill(buyerEmail);
+      await cardFrame.locator('input[autocomplete="cc-number"]').fill('4242424242424242');
+      await cardFrame.locator('input[autocomplete="cc-exp"]').fill('1234');
+      await cardFrame.locator('input[autocomplete="cc-csc"]').fill('123');
+      const name = cardFrame.locator('input[autocomplete="cc-name"]');
+      if (await name.isVisible()) await name.fill('Integration Buyer');
+      await cardFrame.getByTestId('payment-form-submit-button').click();
+      await expect(buyer).toHaveURL(new RegExp(`^${integrationAppUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/payment-methods`), { timeout: 90_000 });
+      await expect(buyer.locator('#payment-message')).toHaveText('Card verified and saved.');
+      await expect(buyer.locator('#payment-cards')).toContainText('4242');
+
+      for (const [field, value] of Object.entries({ name: 'Integration Buyer', email: buyerEmail, line1: 'Test Street 1', city: 'Brussels', postal_code: '1000', country: 'BE' })) {
+        await buyer.locator(`#payment-billing [name="${field}"]`).fill(value);
+      }
+      await buyer.getByRole('button', { name: 'Save billing details' }).click();
+      await expect(buyer.locator('#payment-message')).toHaveText('Billing details saved.');
+      const cards = await (await buyerApi.get('/payment/cards')).json();
+      expect(cards.cards).toHaveLength(1);
+      expect(cards.cards[0]).toMatchObject({ last4: '4242', default: true });
+      const users = await (await admin.get('/admin/users')).json();
+      expect(users.payment_statuses[buyerEmail]).toBe('ready');
+
+      instanceRequested = true;
+      const ordered = await postForm(buyerApi, '/create', fields);
+      await expectOk(ordered, 'create paid instance');
+      expect(await ordered.json()).toMatchObject({ status: 'finished' });
+      await expectPaaShupContainerListed(admin, instanceName, true);
+      const denied = await buyerApi.post('/payment/cards/remove', { data: { id: cards.cards[0].id } });
+      expect(denied.status()).toBe(409);
+      await deleteInstance(buyerApi, instanceName);
+      await expectPaaShupContainerListed(admin, instanceName, false);
+      instanceRequested = false;
+      const removed = await buyerApi.post('/payment/cards/remove', { data: { id: cards.cards[0].id } });
+      await expectOk(removed, 'remove final card after instance deletion');
+      expect((await (await buyerApi.get('/payment/cards')).json()).cards).toEqual([]);
+      const upcoming = await buyerApi.get('/payment/upcoming');
+      await expectOk(upcoming, 'read upcoming usage');
+      expect((await upcoming.json()).scheduled).toBe(false);
+    } catch (error) {
+      mainError = error;
+      if (buyer.url().startsWith('https://checkout.stripe.com/')) {
+        const title = await buyer.title().catch(() => 'unavailable');
+        console.error(`Stripe Checkout page title: ${title}; browser frames: ${buyer.frames().length}.`);
+        for (const frame of buyer.frames()) {
+          const inputs = await frame.locator('input').evaluateAll(nodes => nodes.map(node => ({ id: node.id, type: node.type, autocomplete: node.autocomplete, placeholder: node.placeholder }))).catch(() => []);
+          if (inputs.length) console.error(`Stripe Checkout input fields: ${JSON.stringify(inputs)}.`);
+          const buttons = await frame.locator('button').evaluateAll(nodes => nodes.map(node => ({ type: node.type, text: /^[a-z ]{1,40}$/i.test(node.textContent.trim()) ? node.textContent.trim() : '' }))).catch(() => []);
+          if (buttons.length) console.error(`Stripe Checkout buttons: ${JSON.stringify(buttons)}.`);
+        }
+      }
+      throw error;
+    } finally {
+      // Allow bounded cleanup even if the main test has reached its timeout.
+      test.info().setTimeout(test.info().timeout + 90_000);
+      const cleanupErrors = [];
+      try { if (instanceRequested) await deleteInstance(buyer.request, instanceName); } catch { cleanupErrors.push('instance'); }
+      try {
+        if (catalog) {
+          const restored = await admin.post('/templates', { params: { profile }, timeout: 30_000, data: { templates: catalog.templates || {}, workflows: catalog.workflows || {} } });
+          await expectOk(restored, 'restore integration template catalog');
+        }
+      } catch { cleanupErrors.push('template catalog'); }
+      try { await saveIntegrationConfig(admin, {}, { timeout: 30_000 }); } catch { cleanupErrors.push('profile'); }
+      await buyerContext.close();
+      try {
+        const freshToken = await admin.post(`${keycloakHost}/realms/master/protocol/openid-connect/token`, {
+          form: { grant_type: 'password', client_id: 'admin-cli', username: integrationKeycloakAdmin, password: integrationKeycloakPassword }, timeout: 15_000,
+        });
+        if (!freshToken.ok()) throw new Error('Keycloak authentication failed');
+        const deletion = await admin.delete(`${keycloakHost}/admin/realms/${encodeURIComponent(integrationKeycloakRealm)}/users/${encodeURIComponent(buyerId)}`, { headers: { Authorization: `Bearer ${(await freshToken.json()).access_token}` }, timeout: 15_000 });
+        if (![204, 404].includes(deletion.status())) cleanupErrors.push('Keycloak test buyer');
+      } catch { cleanupErrors.push('Keycloak test buyer'); }
+      if (customerCreated) console.log('Stripe sandbox customer created; it remains in the sandbox for inspection.');
+      if (cleanupErrors.length) {
+        const message = `Payment test cleanup failed for: ${cleanupErrors.join(', ')}. Inspect the integration stack before rerunning.`;
+        if (mainError) console.error(message);
+        else throw new Error(message);
+      }
+    }
   });
 });

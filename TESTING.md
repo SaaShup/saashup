@@ -9,7 +9,7 @@ browser e2e tests for user workflows, and a Docker smoke test in CI for packagin
 - `npm run coverage:text` runs unit tests with a terminal coverage summary.
 - `npm run test:e2e` runs Playwright against the local app.
 - `npm test` runs unit tests first, then e2e tests.
-- `npm run integration:up`, `INTEGRATION_NETBOX_TOKEN=<token> npm run test:integration`, and `npm run integration:down` run the optional local Docker integration suite.
+- `npm run integration:up`, `INTEGRATION_PAASHUP_TOKEN=<token> npm run test:integration`, and `npm run integration:down` run the optional local Docker integration suite.
 
 ## Unit Test Strategy
 

@@ -13,15 +13,15 @@ function createEnrollHelpers({
   labelMapFromContainer,
   logLine,
   maxInstancesValue,
-  NetBoxClient,
+  PaaShupClient,
   orderInstanceCountForTemplate,
   ownerEnvVarName,
   plainJsonObject,
   plainObject,
-  profileUsesNetBoxTemplates,
+  profileUsesPaaShupTemplates,
   readState,
   selectedProfileConfig,
-  syncTemplatesToNetBoxConfigContext,
+  syncTemplatesToPaaShupConfigContext,
   templateEntryForRequest,
   templateLabelValue,
   templatesForRequest,
@@ -156,13 +156,13 @@ function createEnrollHelpers({
     if (!creator && ownerOnly) return [];
 
     const state = readState();
-    const useNetBox = profileUsesNetBoxTemplates(profile);
-    const localTemplates = useNetBox ? [] : localEnrollmentTemplatesForUser(state, creator, { ownerOnly });
-    const netboxTemplates = (await netboxTemplateEntriesForUser(req, profile, state, creator, { ownerOnly }))
+    const usePaaShup = profileUsesPaaShupTemplates(profile);
+    const localTemplates = usePaaShup ? [] : localEnrollmentTemplatesForUser(state, creator, { ownerOnly });
+    const paashupTemplates = (await paashupTemplateEntriesForUser(req, profile, state, creator, { ownerOnly }))
       .map((entry) => enrollmentTemplateItem(entry, state, "netbox-template", profile));
     const merged = new Map();
 
-    netboxTemplates.forEach((template) => merged.set(template.instance.toLowerCase(), template));
+    paashupTemplates.forEach((template) => merged.set(template.instance.toLowerCase(), template));
     localTemplates.forEach((template) => {
       if (!merged.has(template.instance.toLowerCase())) merged.set(template.instance.toLowerCase(), template);
     });
@@ -170,7 +170,7 @@ function createEnrollHelpers({
     return [...merged.values()];
   }
 
-  async function netboxTemplateEntriesForUser(req, profile, state, creator, options = {}) {
+  async function paashupTemplateEntriesForUser(req, profile, state, creator, options = {}) {
     const config = selectedProfileConfig({ profile, config_profile: profile });
     if (!config.netbox || !config.token) return [];
     try {
@@ -182,7 +182,7 @@ function createEnrollHelpers({
         .filter(({ name }) => name)
         .map(({ name, template }) => ({ name, template, state }));
     } catch (error) {
-      logLine(`ENROLL : NetBox template discovery failed ${error.message || "unknown error"}`);
+      logLine(`ENROLL : PaaShup template discovery failed ${error.message || "unknown error"}`);
       return [];
     }
   }
@@ -206,6 +206,8 @@ function createEnrollHelpers({
       version: template.version || "",
       profile: itemProfile,
       config_profile: itemProfile,
+      payment_required: selectedProfileConfig({ profile: itemProfile, config_profile: itemProfile }).payment_required === true,
+      ...(Number.isSafeInteger(template.monthly_price_cents) && template.monthly_price_cents >= 0 ? { monthly_price_cents: template.monthly_price_cents } : {}),
       registry_webhook_secret: template.registry_webhook_secret || template.dockerhub_webhook_secret || "",
       status: template.status || "ready",
       source,
@@ -231,7 +233,7 @@ function createEnrollHelpers({
     if (!config.netbox || !config.token) return usage;
 
     try {
-      const client = new NetBoxClient(config);
+      const client = new PaaShupClient(config);
       const hostFilter = await hostIdQuery(client, config.tag);
       if (hostFilter.host_id === "__none__") return usage;
 
@@ -325,9 +327,9 @@ function createEnrollHelpers({
     const user = authUserFromRequest(req);
     const creatorEmail = String(user.email || user.user || "").trim();
     const templateName = templateNameFromEnrollmentData(data);
-    const useNetBox = profileUsesNetBoxTemplates(profile);
+    const usePaaShup = profileUsesPaaShupTemplates(profile);
 
-    if (templateName && useNetBox) {
+    if (templateName && usePaaShup) {
       const templates = await templatesForRequest(req, profile);
       const existing = plainObject(templates[templateName]);
       const nextTemplate = { ...enrollmentTemplateFromData(data, existing, profile, creatorEmail), status: "creating" };
@@ -336,11 +338,11 @@ function createEnrollHelpers({
         [templateName]: nextTemplate,
       };
       const nextWorkflows = workflowsWithEnrollmentTemplate(await workflowsForRequest(req, profile), profile, templateName, nextTemplate);
-      const syncResult = await syncTemplatesToNetBoxConfigContext(req, profile, nextTemplates, nextWorkflows);
+      const syncResult = await syncTemplatesToPaaShupConfigContext(req, profile, nextTemplates, nextWorkflows);
       logLine(`ENROLL : template ${templateName} synced to config context ${syncResult?.name || ""} action=${syncResult?.action || "none"}`);
     }
 
-    if (templateName && !useNetBox) {
+    if (templateName && !usePaaShup) {
       writeState((state) => {
         state.templates = plainObject(state.templates);
         const existing = plainObject(state.templates[templateName]);
@@ -354,8 +356,8 @@ function createEnrollHelpers({
     const name = String(templateName || "").trim();
     if (!name) return;
 
-    const useNetBox = profileUsesNetBoxTemplates(profile);
-    if (useNetBox) {
+    const usePaaShup = profileUsesPaaShupTemplates(profile);
+    if (usePaaShup) {
       const templates = await templatesForRequest(req, profile);
       const existingName = Object.keys(templates).find((item) => item.toLowerCase() === name.toLowerCase()) || name;
       const existing = plainObject(templates[existingName]);
@@ -365,7 +367,7 @@ function createEnrollHelpers({
         [existingName]: { ...existing, status },
       };
       const nextWorkflows = workflowsWithEnrollmentTemplate(await workflowsForRequest(req, profile), profile, existingName, nextTemplates[existingName]);
-      const syncResult = await syncTemplatesToNetBoxConfigContext(req, profile, nextTemplates, nextWorkflows);
+      const syncResult = await syncTemplatesToPaaShupConfigContext(req, profile, nextTemplates, nextWorkflows);
       logLine(`ENROLL : template ${existingName} status ${status} synced to config context ${syncResult?.name || ""} action=${syncResult?.action || "none"}`);
       return;
     }

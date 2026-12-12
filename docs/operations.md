@@ -2,7 +2,7 @@
 
 ## Refresh Hosts
 
-The Refresh hosts menu entry uses the selected config, lists Docker hosts from NetBox, and requests a refresh operation for each host one by one. Each host is polled until its operation is back to `none`; `OPERATION_TIMEOUT_SECONDS` controls the timeout and defaults to 30 seconds.
+The Refresh hosts menu entry uses the selected config, lists Docker hosts from PaaShup, and requests a refresh operation for each host one by one. Each host is polled until its operation is back to `none`; `OPERATION_TIMEOUT_SECONDS` controls the timeout and defaults to 30 seconds.
 
 ## Recreate
 

@@ -230,7 +230,7 @@ test("restart instance refresh clears the instance input before showing choices"
   ]);
 });
 
-test("refresh hosts requires saved NetBox credentials", async ({ page }) => {
+test("refresh hosts requires saved PaaShup credentials", async ({ page }) => {
   let requested = false;
 
   await page.route("**/refresh-hosts", async (route) => {
@@ -247,7 +247,7 @@ test("refresh hosts requires saved NetBox credentials", async ({ page }) => {
   await page.getByRole("link", { name: "Refresh" }).click();
   await page.locator("#submitBtn").click();
 
-  await expect(page.locator("#notif")).toHaveText("Save NetBox URL and token for this profile first");
+  await expect(page.locator("#notif")).toHaveText("Save PaaShup URL and token for this profile first");
   expect(requested).toBe(false);
 });
 

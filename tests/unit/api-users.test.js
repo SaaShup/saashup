@@ -32,7 +32,7 @@ function imagePartsFromContainer(container, labels) {
   return { image: container.image || "", version: container.image_version || "" };
 }
 
-function createHarness({ state = {}, containers = [], templates = {} } = {}) {
+function createHarness({ state = {}, containers = [], templates = {}, overrides = {} } = {}) {
   let storedState = { users: {}, config: {}, templates, ...state };
   const readState = () => storedState;
   const writeState = (mutator) => {
@@ -49,7 +49,7 @@ function createHarness({ state = {}, containers = [], templates = {} } = {}) {
     imagePartsFromContainer,
     labelMapFromContainer: (container) => plainObject(container.labels),
     logLine: () => {},
-    NetBoxClient: class {
+    PaaShupClient: class {
       async list() {
         return containers;
       }
@@ -63,7 +63,7 @@ function createHarness({ state = {}, containers = [], templates = {} } = {}) {
     writeState,
   };
 
-  const helpers = createUsersHelpers(defaultDependencies);
+  const helpers = createUsersHelpers({ ...defaultDependencies, ...overrides });
   const routes = {};
   const app = {
     get(path, ...handlers) {
@@ -82,6 +82,34 @@ function createHarness({ state = {}, containers = [], templates = {} } = {}) {
 }
 
 describe("api users", () => {
+  test('templates without an explicit instance limit show the default limit', async () => {
+    const { routes } = createHarness({
+      templates: { Tile: { image: 'tile', version: 'v1' } },
+      containers: [{ labels: { owner: 'buyer@example.com', name: 'Tile' } }],
+    });
+    const res = mockResponse();
+    await routes['GET /admin/users']({}, res);
+    expect(res.body.users).toContainEqual(expect.objectContaining({ user: 'buyer@example.com', template: 'Tile', template_default_max_instances: 1 }));
+  });
+
+  test('customer list logs a fallback when inventory fails without an error message', async () => {
+    const logLine = vi.fn();
+    const { routes } = createHarness({ overrides: { logLine, dockerHosts: async () => { throw {}; } } });
+    const res = mockResponse();
+    await routes['GET /admin/users']({}, res);
+    expect(res.statusCode).toBe(502);
+    expect(logLine).toHaveBeenCalledWith('USERS : list failed unknown error');
+  });
+  test('lists customers across configured profiles when no visibility provider is supplied', async () => {
+    const { routes } = createHarness({
+      state: { config: { profiles: { prod: {}, staging: {} } } },
+      containers: [{ labels: { owner: 'buyer@example.com', name: 'Tile' } }],
+      overrides: { visibleProfileNames: undefined },
+    });
+    const res = mockResponse();
+    await routes['GET /admin/users']({}, res);
+    expect(res.body.users).toContainEqual(expect.objectContaining({ user: 'buyer@example.com', template: 'Tile', instances: 2, profiles: ['prod', 'staging'] }));
+  });
   test("lists one row per user/template combination, not a single summed total", async () => {
     const { routes } = createHarness({
       containers: [
@@ -193,12 +221,58 @@ describe("api users", () => {
     expect(getState().users["gina@example.com"]).toEqual({ templates: { blog: 1 } });
   });
 
-  test("userMaxInstancesOverride is scoped to a specific user/template pair", () => {
+  test("userMaxInstancesOverride is scoped to a specific user/template pair", async () => {
     const { helpers } = createHarness({ state: { users: { "henry@example.com": { templates: { tile: 1 } } } } });
 
-    expect(helpers.userMaxInstancesOverride("henry@example.com", "blog")).toBeNull();
-    expect(helpers.userMaxInstancesOverride("someone-else@example.com", "tile")).toBeNull();
-    expect(helpers.userMaxInstancesOverride("henry@example.com", "tile")).toBe(1);
-    expect(helpers.userMaxInstancesOverride("Henry@Example.com", "Tile")).toBe(1);
+    expect(await helpers.userMaxInstancesOverride("henry@example.com", "blog")).toBeNull();
+    expect(await helpers.userMaxInstancesOverride("someone-else@example.com", "tile")).toBeNull();
+    expect(await helpers.userMaxInstancesOverride("henry@example.com", "tile")).toBe(1);
+    expect(await helpers.userMaxInstancesOverride("Henry@Example.com", "Tile")).toBe(1);
+  });
+
+  test('merges profiles and reports unknown payment status if Stripe is unavailable', async () => {
+    const { routes } = createHarness({
+      state: { config: { profiles: { prod: {}, staging: {} } }, stripe_customers: { buyer: { email: 'CARD@EXAMPLE.COM' } } },
+      containers: [{ labels: { creator: 'buyer@example.com', template: 'Tile' } }, { labels: {} }],
+      overrides: { visibleProfileNames: () => [], customerPaymentStatuses: async () => { throw new Error('Stripe unavailable'); } },
+    });
+    const res = mockResponse(); await routes['GET /admin/users']({}, res);
+    expect(res.body.users).toContainEqual(expect.objectContaining({ user: 'buyer@example.com', template: 'Tile', instances: 2, profiles: ['prod', 'staging'] }));
+    expect(res.body.users).toContainEqual(expect.objectContaining({ user: 'card@example.com', template: 'No instances' }));
+    expect(res.body.payment_statuses).toEqual({ 'buyer@example.com': 'unknown', 'card@example.com': 'unknown' });
+  });
+
+  test('validates limit requests and reports inventory failures', async () => {
+    const h = createHarness({ overrides: { dockerHosts: async () => { throw Object.assign(new Error('inventory offline'), { statusCode: 503 }); } } });
+    const list = mockResponse(); await h.routes['GET /admin/users']({}, list); expect(list.statusCode).toBe(503); expect(list.body.detail).toBe('inventory offline');
+    for (const method of ['PUT', 'DELETE']) {
+      const res = mockResponse(); await h.routes[`${method} /admin/users/:email/templates/:template/limit`]({ params: { email: '', template: '' }, body: {} }, res); expect(res.statusCode).toBe(400);
+    }
+    expect(await h.helpers.userMaxInstancesOverride('', 'tile')).toBeNull();
+    const updated = mockResponse(); await h.routes['PUT /admin/users/:email/templates/:template/limit']({ params: { email: 'buyer@example.com', template: 'Tile' }, body: { max_instances: 'not-a-number' } }, updated);
+    expect(updated.body.max_instances).toBe(0);
+    const cleared = mockResponse(); await h.routes['DELETE /admin/users/:email/templates/:template/limit']({ params: { email: 'buyer@example.com', template: 'Tile' } }, cleared);
+    expect(h.getState().users['buyer@example.com']).toBeUndefined();
+  });
+
+  test('skips unavailable profile inventory without fabricating instances', async () => {
+    for (const overrides of [
+      { selectedProfileConfig: () => ({}) },
+      { dockerHosts: async () => [] },
+      { hostIdQuery: async () => ({ host_id: '__none__' }) },
+    ]) {
+      const harness = createHarness({ state: { users: { 'buyer@example.com': { templates: { App: 2 } } } }, overrides });
+      const res = mockResponse(); await harness.routes['GET /admin/users']({}, res);
+      expect(res.body.users).toHaveLength(1);
+      expect(res.body.users[0]).toMatchObject({ user: 'buyer@example.com', instances: 0 });
+    }
+  });
+
+  test('groups unknown images separately and keeps limits when a different limit is cleared', async () => {
+    const h = createHarness({ state: { users: { 'buyer@example.com': { templates: { tile: 2, blog: 3 } } } }, containers: [{ labels: { creator: 'BUYER@example.com' } }] });
+    const res = mockResponse(); await h.routes['GET /admin/users']({}, res);
+    expect(res.body.users).toContainEqual(expect.objectContaining({ user: 'buyer@example.com', template: 'Unassigned', instances: 1, limitable: false }));
+    const cleared = mockResponse(); await h.routes['DELETE /admin/users/:email/templates/:template/limit']({ params: { email: 'buyer@example.com', template: 'tile' } }, cleared);
+    expect(h.getState().users['buyer@example.com'].templates).toEqual({ blog: 3 });
   });
 });

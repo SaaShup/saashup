@@ -8,7 +8,7 @@ const { registerConfigRoutes } = require("./api/config");
 const { createCreateHelpers } = require("./api/create");
 const { createEnrollHelpers, registerEnrollRoutes } = require("./api/enroll");
 const { registerMetricsMiddleware, registerMetricsRoutes } = require("./api/metrics");
-const { registerNetBoxRoutes } = require("./api/netbox");
+const { registerPaaShupRoutes } = require("./api/paashup");
 const { registerOperationRoutes } = require("./api/operations");
 const { createOrderHelpers, registerOrderRoutes } = require("./api/order");
 const { registerRegistryWebhookRoutes } = require("./api/registry-webhooks");
@@ -45,7 +45,7 @@ const {
   volumePayloadsFromForm,
 } = require("./lib/docker");
 const { createMetrics, metricLabel, metricLine, operationLabel: operationLabelForMetrics, routeLabel: routeLabelForMetrics, statusClass } = require("./lib/metrics");
-const { NetBoxClient, dockerHosts, hostIdQuery, setNetBoxFetchForTests } = require("./lib/netbox");
+const { PaaShupClient, dockerHosts, hostIdQuery, setPaaShupFetchForTests } = require("./lib/paashup");
 const { createOidcAuth, setOidcFetchForTests } = require("./lib/oidc");
 const { createOperationHelpers, delay } = require("./lib/operations");
 const { createPublicApiGuard, requestOrigin, timingSafeStringEqual } = require("./lib/public-api");
@@ -108,7 +108,7 @@ const publicBaseUrl = (() => {
 })();
 
 const metrics = createMetrics();
-const { readState, writeState, logLine } = createStateStore(dataPath);
+const { readState, writeState, logLine, stateFile } = createStateStore(dataPath);
 const { isAdminAllowed, selectedProfileConfig } = createAuthHelpers({ adminAllowedEmails, readState });
 const canCreatePublicImage = createPublicImageAccess({ adminAllowedEmails, publicImage: env.publicImage });
 const authorization = require("./lib/authorization").createAuthorization({
@@ -161,7 +161,7 @@ function waitForRequest(data) {
   return data.wait === true || data.wait === "true" || data.wait === "on";
 }
 
-function profileUsesNetBoxTemplates(profile) {
+function profileUsesPaaShupTemplates(profile) {
   const config = selectedProfileConfig({ profile, config_profile: profile });
   return Boolean(config.netbox && config.token);
 }
@@ -254,21 +254,21 @@ function containerPortValues(container, labels) {
     .slice(0, 1);
 }
 
-async function netboxTemplateCatalogEntries(client, profile, state, scope) {
+async function paashupTemplateCatalogEntries(client, profile, state, scope) {
   const contexts = await client.list("/api/extras/config-contexts/", { limit: 1000 });
   return contexts
     .filter((context) => context?.is_active !== false)
     .flatMap((context) => templateEntriesFromConfigContext(context, profile, scope, state));
 }
 
-async function netboxWorkflowCatalogEntries(client, profile, scope) {
+async function paashupWorkflowCatalogEntries(client, profile, scope) {
   const contexts = await client.list("/api/extras/config-contexts/", { limit: 1000 });
   return contexts
     .filter((context) => context?.is_active !== false)
     .flatMap((context) => workflowEntriesFromConfigContext(context, profile, scope));
 }
 
-function netboxTemplateEntryFromContainer(container, labels, ownerEnvNameValue, creator, profile) {
+function paashupTemplateEntryFromContainer(container, labels, ownerEnvNameValue, creator, profile) {
   const name = templateLabelValue(labels, "name") || templateLabelValue(labels, "template") || "";
   if (!name) return null;
 
@@ -366,16 +366,16 @@ async function imageContainerCountsByImage(client, hostFilter, containers = []) 
   return { exact: counts, image: imageCounts };
 }
 
-async function netboxTemplateEntriesForUser(req, profile, state, creator, options = {}) {
+async function paashupTemplateEntriesForUser(req, profile, state, creator, options = {}) {
   const config = selectedProfileConfig({ profile, config_profile: profile });
   if (!config.netbox || !config.token) return [];
 
   try {
-    const client = new NetBoxClient(config);
+    const client = new PaaShupClient(config);
     const templates = new Map();
     const ownerOnly = options.ownerOnly === true;
     const creatorKey = String(creator || "").trim().toLowerCase();
-    const catalogEntries = await netboxTemplateCatalogEntries(client, profile, state, templateCatalogScope(profile, config));
+    const catalogEntries = await paashupTemplateCatalogEntries(client, profile, state, templateCatalogScope(profile, config));
     catalogEntries
       .filter((entry) => !ownerOnly || String(entry?.template?.creator_email || "").trim().toLowerCase() === creatorKey)
       .forEach((entry) => templates.set(entry.name.toLowerCase(), entry));
@@ -392,7 +392,7 @@ async function netboxTemplateEntriesForUser(req, profile, state, creator, option
 
     containers.forEach((container) => {
       const labels = labelMapFromContainer(container);
-      const entry = netboxTemplateEntryFromContainer(container, labels, ownerEnvNameValue, creator, profile);
+      const entry = paashupTemplateEntryFromContainer(container, labels, ownerEnvNameValue, creator, profile);
       if (!entry) return;
       // On a host shared with another visible profile, container labels can't tell which profile owns the template.
       if (sharedHostIds.has(valueText(container?.host?.id ?? container?.host)) && !declaredNames.has(entry.name.toLowerCase())) return;
@@ -421,7 +421,7 @@ async function netboxTemplateEntriesForUser(req, profile, state, creator, option
         };
       }));
   } catch (error) {
-    logLine(`ENROLL : NetBox template discovery failed ${error.message || "unknown error"}`);
+    logLine(`ENROLL : PaaShup template discovery failed ${error.message || "unknown error"}`);
     return [];
   }
 }
@@ -441,11 +441,11 @@ async function sharedProfileHostIds(client, profile, config) {
     .map((host) => valueText(host.id)));
 }
 
-async function syncTemplatesToNetBoxConfigContext(req, profile, templates, workflows = {}, options = {}) {
+async function syncTemplatesToPaaShupConfigContext(req, profile, templates, workflows = {}, options = {}) {
   const config = selectedProfileConfig({ profile, config_profile: profile });
   if (!config.netbox || !config.token) return null;
 
-  const client = new NetBoxClient(config);
+  const client = new PaaShupClient(config);
   const scope = templateCatalogScope(profile, config);
   const contextName = templateCatalogContextName(profile, config);
   const contexts = await client.list("/api/extras/config-contexts/", { q: contextName, limit: 20 });
@@ -481,14 +481,14 @@ async function templateEntriesForRequest(req, profile = "", options = {}) {
   const state = readState();
   const creator = String(authUserFromRequest(req).email || authUserFromRequest(req).user || "").trim().toLowerCase();
   const merged = new Map();
-  const useNetBox = profileUsesNetBoxTemplates(profile);
+  const usePaaShup = profileUsesPaaShupTemplates(profile);
 
   const ownerOnly = options.ownerOnly === true;
 
-  (await netboxTemplateEntriesForUser(req, profile, state, creator, { ownerOnly }))
+  (await paashupTemplateEntriesForUser(req, profile, state, creator, { ownerOnly }))
     .forEach((entry) => merged.set(entry.name.toLowerCase(), { name: entry.name, template: plainObject(entry.template) }));
 
-  if (!useNetBox) {
+  if (!usePaaShup) {
     Object.entries(plainObject(state.templates))
       .filter(([, template]) => !ownerOnly || String(plainObject(template).creator_email || "").trim().toLowerCase() === creator)
       .forEach(([name, template]) => {
@@ -525,20 +525,20 @@ async function templatesForVisibleProfiles(req, options = {}) {
 async function workflowsForRequest(req, profile = "") {
   const state = readState();
   const merged = new Map();
-  const useNetBox = profileUsesNetBoxTemplates(profile);
+  const usePaaShup = profileUsesPaaShupTemplates(profile);
   const config = selectedProfileConfig({ profile, config_profile: profile });
 
   if (config.netbox && config.token) {
-    const client = new NetBoxClient(config);
+    const client = new PaaShupClient(config);
     try {
-      (await netboxWorkflowCatalogEntries(client, profile, templateCatalogScope(profile, config)))
+      (await paashupWorkflowCatalogEntries(client, profile, templateCatalogScope(profile, config)))
         .forEach((entry) => merged.set(entry.name.toLowerCase(), { name: entry.name, workflow: plainObject(entry.workflow) }));
     } catch (error) {
-      logLine(`ENROLL : NetBox workflow discovery failed ${error.message || "unknown error"}`);
+      logLine(`ENROLL : PaaShup workflow discovery failed ${error.message || "unknown error"}`);
     }
   }
 
-  if (!useNetBox) {
+  if (!usePaaShup) {
     Object.entries(plainObject(state.workflows)).forEach(([name, workflow]) => {
       const key = name.toLowerCase();
       if (!merged.has(key)) merged.set(key, { name, workflow: plainObject(workflow) });
@@ -595,7 +595,6 @@ const {
 
 function orderTemplateEntry(name) {
   const requestedName = String(name || "").trim();
-  if (!requestedName) return null;
 
   const templates = plainObject(readState().templates);
   if (Object.hasOwn(templates, requestedName)) return { name: requestedName, template: plainObject(templates[requestedName]) };
@@ -608,7 +607,7 @@ async function templateEntryForRequest(req, profile, name) {
   const requestedName = String(name || "").trim();
   if (!requestedName) return null;
 
-  if (!profileUsesNetBoxTemplates(profile)) {
+  if (!profileUsesPaaShupTemplates(profile)) {
     const localEntry = orderTemplateEntry(requestedName);
     if (localEntry) return localEntry;
   }
@@ -616,7 +615,7 @@ async function templateEntryForRequest(req, profile, name) {
   const state = readState();
   const creator = String(authUserFromRequest(req).email || authUserFromRequest(req).user || "").trim().toLowerCase();
 
-  return (await netboxTemplateEntriesForUser(req, profile, state, creator))
+  return (await paashupTemplateEntriesForUser(req, profile, state, creator))
     .find((entry) => entry.name.toLowerCase() === requestedName.toLowerCase()) || null;
 }
 
@@ -1018,7 +1017,10 @@ registerRegistryWebhookRoutes(app, {
   templatesForRequest,
 });
 
+const brandingStore = require("./lib/branding-store").createBrandingStore({ selectedProfileConfig, PaaShupClient, dataPath });
+
 registerSystemRoutes(app, {
+  brandingStore,
   authUserFromRequest,
   canCreatePublicImage,
   dataPath,
@@ -1054,15 +1056,15 @@ const {
   labelMapFromContainer,
   logLine,
   maxInstancesValue,
-  NetBoxClient,
+  PaaShupClient,
   orderInstanceCountForTemplate,
   ownerEnvVarName,
   plainJsonObject,
   plainObject,
-  profileUsesNetBoxTemplates,
+  profileUsesPaaShupTemplates,
   readState,
   selectedProfileConfig,
-  syncTemplatesToNetBoxConfigContext,
+  syncTemplatesToPaaShupConfigContext,
   templateEntryForRequest,
   templateLabelValue,
   templatesForRequest,
@@ -1071,7 +1073,28 @@ const {
   writeState,
 });
 
+const stripeSettings = require("./api/payments").registerPaymentSettingsRoutes(app, { authorization, dataPath, publicPath });
+
+const customerStore = require("./lib/customer-store").createCustomerStore({ selectedProfileConfig, PaaShupClient, dataPath });
+const billingSnapshotStore = require("./lib/billing-snapshot-store").createBillingSnapshotStore({ selectedProfileConfig, PaaShupClient, dataPath });
+const billingSnapshotJob = require("./lib/billing-snapshot-job").createBillingSnapshotJob({ readState, parseProfiles, selectedProfileConfig, PaaShupClient, hostMatchesTag, labelMapFromContainer, templateLabelValue, containerEnvValue, ownerEnvVarName, templateEntriesFromConfigContext, templateCatalogScope, store: billingSnapshotStore });
+const paymentGuard = require("./lib/payment-guard").createPaymentGuard(dataPath);
+const paymentCustomers = require("./api/payment-customers").registerPaymentCustomerRoutes(app, { authorization, stripeSettings, readState: customerStore.read, writeState: customerStore.update });
+const readPaymentInventoryState = () => {
+  const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  if (!state || typeof state !== "object" || !state.config || typeof state.config !== "object" || !state.config.profiles) throw new Error("Instance profiles are unavailable.");
+  const profiles = parseProfiles(state.config.profiles);
+  if (!Object.keys(profiles).length) throw new Error("Instance profiles are unavailable.");
+  return state;
+};
+const paymentInventory = require("./lib/payment-inventory").createPaymentInventory({ readState: readPaymentInventoryState, parseProfiles, selectedProfileConfig, PaaShupClient, labelMapFromContainer, templateLabelValue, containerEnvValue, ownerEnvVarName });
+const buyerPayments = require("./api/buyer-payments").registerBuyerPaymentRoutes(app, { authorization, customers: paymentCustomers, stripeSettings, readState: customerStore.read, writeState: customerStore.update, inventory: paymentInventory, paymentGuard, publicBaseUrl });
+require("./api/billing").registerBillingRoutes(app, { authorization, store: billingSnapshotStore, customerStore, stripeSettings });
+app.get("/payment-methods", authorization.requireProtectedLogin, (_req, res) => res.sendFile(path.join(publicPath, "payment-methods.html")));
+
 registerConfigRoutes(app, {
+  brandingStore,
+  stripeConfigured: () => stripeSettings.status().configured,
   authorization,
   oidcAuth,
   appOwnerEmail,
@@ -1091,7 +1114,7 @@ registerConfigRoutes(app, {
   selectedProfileConfig,
   sendContactEmail,
   sendTestEmail,
-  syncTemplatesToNetBoxConfigContext,
+  syncTemplatesToPaaShupConfigContext,
   enrollmentTemplateDeleteUsage,
   templatesForRequest,
   templatesForVisibleProfiles,
@@ -1105,7 +1128,7 @@ registerConfigRoutes(app, {
 
 async function testConnection(req, res) {
   try {
-    const client = new NetBoxClient(selectedProfileConfig(formData(req)));
+    const client = new PaaShupClient(selectedProfileConfig(formData(req)));
     const { payload } = await client.request("GET", "/api/status/", { expected: [200] });
     res.json(payload);
   } catch (error) {
@@ -1215,7 +1238,7 @@ const { reportImages } = createReportHandlers({
   dockerHosts,
   imageNameFromRef,
   logLine,
-  NetBoxClient,
+  PaaShupClient,
   ownerEnvVarName,
   parseProfiles,
   plainObject,
@@ -1224,13 +1247,13 @@ const { reportImages } = createReportHandlers({
   valueText,
 });
 
-registerNetBoxRoutes(app, {
+registerPaaShupRoutes(app, {
   authorization,
   oidcAuth,
   checkRegistryImageExists,
   containerNetworkNames,
   hostIdQuery,
-  NetBoxClient,
+  PaaShupClient,
   publicApiGuard,
   reportImages,
   requireAdmin,
@@ -1245,13 +1268,16 @@ const {
   userMaxInstancesOverride,
 } = createUsersHelpers({
   containerEnvValue,
+  customerPaymentStatuses: buyerPayments.customerPaymentStatuses,
+  readCustomerState: customerStore.read,
+  writeCustomerState: customerStore.update,
   dockerHosts,
   hostIdQuery,
   imageNameFromRef,
   imagePartsFromContainer,
   labelMapFromContainer,
   logLine,
-  NetBoxClient,
+  PaaShupClient,
   ownerEnvVarName,
   parseProfiles,
   plainObject,
@@ -1284,7 +1310,7 @@ const {
   labelMapFromContainer,
   logLine,
   maxInstancesValue,
-  NetBoxClient,
+  PaaShupClient,
   orderTemplateEnabled,
   ownerEnvVarName,
   plainObject,
@@ -1321,7 +1347,7 @@ function imagesSelectedForCleanup(images, keepCountPerHost) {
 }
 
 async function recreateContainers(data) {
-  const client = new NetBoxClient(data);
+  const client = new PaaShupClient(data);
   const hostFilter = await hostIdQuery(client, data.tag);
   if (hostFilter.host_id === "__none__") {
     logLine(`RECREATE : no Docker hosts found with tag ${data.tag}`);
@@ -1465,7 +1491,7 @@ const { createInstance } = createCreateHelpers({
   ensureImageOnHost,
   hostName,
   logLine,
-  NetBoxClient,
+  PaaShupClient,
   normalizedSaashupLabelConfig,
   registerAuthRedirects,
   requestContainerOperation,
@@ -1479,6 +1505,10 @@ const { createInstance } = createCreateHelpers({
 });
 
 registerOperationRoutes(app, {
+  paymentGuard,
+  paymentInventory,
+  stripeConfigured: () => stripeSettings.status().configured,
+  buyerPayments,
   authorization,
   asyncOperation,
   authRedirectPayloadFromContainer,
@@ -1503,7 +1533,7 @@ registerOperationRoutes(app, {
   labelMapFromContainer,
   templateLabelValue,
   logLine,
-  NetBoxClient,
+  PaaShupClient,
   oidcAuth,
   recordEnrollment,
   recreateContainers,
@@ -1521,7 +1551,7 @@ registerOperationRoutes(app, {
   waitForRequest,
 });
 
-require("./api/mcp").registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl });
+require("./api/mcp").registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl, issuerUrl: oidc.issuerUrl, bearerAudience: oidc.bearerAudience });
 
 
 app.get("/openapi.json", (req, res) => res.json(require("./api/openapi-config").openapiForOidc({
@@ -1537,19 +1567,37 @@ app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(null, {
 
 app.use(express.static(publicPath));
 
-app.use((req, res) => {
+app.use(async (req, res) => {
   if (!req.accepts("html")) return res.status(404).json({ detail: "not found" });
   const state = readState();
-  const brandingName = String(state.error_page_branding || "").trim();
-  const branding = brandingName ? (state.brandings || {})[brandingName] : null;
+  const stored = await brandingStore.read().catch(() => ({ brandings: {}, assets: {} }));
+  const brandingName = String(stored.error_page_branding || "").trim();
+  const branding = brandingName ? { ...stored.brandings[brandingName], _assets: stored.assets } : null;
   res.status(404).type("html").send(renderError404Html(publicPath, dataPath, publicBaseUrl, branding));
 });
 
+function startBillingSnapshots(job) {
+  let running = false;
+  const sampleBilling = async () => {
+    if (running) return;
+    running = true;
+    try { if (await job.run()) console.log("Daily billing snapshot recorded."); }
+    catch (error) { console.error(`Daily billing snapshot failed: ${error.message}`); }
+    finally { running = false; }
+  };
+  void sampleBilling();
+  return setInterval(sampleBilling, 60 * 60 * 1000).unref();
+}
+
 /* v8 ignore next 6 */
 if (require.main === module) {
-  app.listen(env.port, () => {
-    console.log(`${packageJson.name} listening on ${env.port}`);
-  });
+  const { runStartupMigrations } = require("./lib/startup-migrations");
+  runStartupMigrations({ appPath: __dirname, dataPath, readState, writeState, customerStore, brandingStore, selectedProfileConfig, PaaShupClient })
+    .then(() => app.listen(env.port, () => {
+      console.log(`${packageJson.name} listening on ${env.port}`);
+      startBillingSnapshots(billingSnapshotJob);
+    }))
+    .catch((error) => { console.error(`Customer migration failed: ${error.message}`); process.exitCode = 1; });
 }
 
 module.exports = {
@@ -1590,7 +1638,7 @@ module.exports = {
   routeLabel,
   registryWebhookEvents,
   sendSmtpMail,
-  setNetBoxFetchForTests,
+  setPaaShupFetchForTests,
   setOidcFetchForTests,
   setRegistryFetchForTests,
   setSmtpSenderForTests: (sender) => {
@@ -1604,6 +1652,7 @@ module.exports = {
   smtpSenderAddress,
   smtpTransportOptions,
   statusClass,
+  startBillingSnapshots,
   templateLabelValue,
   timingSafeStringEqual,
   valueText,

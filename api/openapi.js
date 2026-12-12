@@ -1,6 +1,6 @@
 const packageJson = require('../package.json');
 
-// NetBox records and stored configuration are intentionally extensible: their fields
+// PaaShup records and stored configuration are intentionally extensible: their fields
 // depend on the upstream plugin and on the selected profile.
 const object = { type: 'object', additionalProperties: true };
 const string = { type: 'string' };
@@ -27,6 +27,17 @@ const profileTag = [...profile, ...query('tag')];
 const operation = ref('OperationRequest');
 const operationResponse = ref('OperationStatus');
 const commonErrors = ['400', '502'];
+route('get', '/admin/payments', 'Open payment administration', { tag: 'Payments', admin: true, status: '302', content: null, description: 'Redirect' });
+route('get', '/admin/payment-settings', 'Get Stripe configuration status', { tag: 'Payments', admin: true });
+route('post', '/admin/payment-settings', 'Save Stripe configuration', { tag: 'Payments', admin: true, body: object });
+route('post', '/admin/payment-settings/test', 'Test Stripe connection', { tag: 'Payments', admin: true, body: object });
+route('get', '/payment-methods', 'Open payment methods', { tag: 'Pages', session: true, content: text() });
+route('get', '/payment/cards', 'List buyer cards and billing details', { tag: 'Payments', session: true });
+for (const [path, summary] of [['/payment/setup', 'Start card setup'], ['/payment/setup/confirm', 'Confirm card setup'], ['/payment/cards/default', 'Choose default card'], ['/payment/cards/remove', 'Remove card'], ['/payment/billing', 'Update billing details']]) route('post', path, summary, { tag: 'Payments', session: true, body: object });
+route('get', '/payment/customer', 'Get the signed-in buyer’s Stripe association', { tag: 'Payments', session: true, note: 'Requires a browser session with a verified email and stable OIDC identity.' });
+route('get', '/payment/upcoming', 'Get the current month’s recorded peak usage', { tag: 'Payments', session: true, note: 'An incomplete estimate based on UTC daily snapshots; this is not a Stripe invoice.' });
+route('get', '/payment/history', 'Get past monthly recorded peak usage', { tag: 'Payments', session: true, note: 'Estimates based on UTC daily snapshots, not Stripe invoices or payments.' });
+route('post', '/payment/customer', 'Create the signed-in buyer’s Stripe association', { tag: 'Payments', session: true, body: object, note: 'Creates a Stripe customer only if no association exists for this identity and Stripe account.' });
 route('get', '/version', 'Get application version', { tag: 'System', response: { type: 'object', properties: { name: string, version: string } } });
 route('get', '/session/user', 'Get the current user and permissions', { tag: 'System', response: { type: 'object', properties: { email: string, user: string, name: string, admin: { type: 'boolean' }, public_image: { type: 'boolean' } }, additionalProperties: true } });
 for (const [path, summary] of [['/login', 'Start sign-in'], ['/oidc/callback', 'Complete OIDC sign-in'], ['/logout', 'Sign out']]) route('get', path, summary, { tag: 'System', status: '302', content: null, description: 'Redirect' });
@@ -35,9 +46,16 @@ for (const path of ['/assistant', '/assistant.html']) route('get', path, 'Open t
 route('get', '/api/error-pages/404', 'Render the branded 404 page', { tag: 'Pages', status: '404', content: text() });
 route('get', '/metrics', 'Get Prometheus metrics', { tag: 'System', content: text('text/plain') });
 route('get', '/openapi.json', 'Get this OpenAPI document', { tag: 'System' });
+route('get', '/.well-known/oauth-protected-resource/mcp', 'Discover MCP authorization configuration', {
+  tag: 'System',
+  response: { type: 'object', required: ['resource', 'authorization_servers', 'bearer_methods_supported'], properties: { resource: { type: 'string', format: 'uri' }, authorization_servers: { type: 'array', items: { type: 'string', format: 'uri' } }, bearer_methods_supported: { type: 'array', items: string } } },
+  errors: ['503'],
+  note: 'Public OAuth protected resource metadata. Available when OIDC, the public URL and bearer audience are configured.',
+});
 for (const [path, summary] of [['/config', 'Get public configuration'], ['/admin/config', 'Get administrator configuration'], ['/admin/environment', 'Get environment variable settings'], ['/admin/brandings', 'List brandings'], ['/mail-settings', 'Get mail configuration status'], ['/portable-config', 'Export configuration']]) route('get', path, summary, { tag: 'Configuration', admin: path !== '/config' });
 route('delete', '/config', 'Clear configuration', { tag: 'Configuration', admin: true });
 route('get', '/webhook', 'Save configuration from query parameters', { tag: 'Configuration', admin: true, params: query('profile', 'config_profile', 'profiles', 'customer_name', 'netbox', 'token', 'proxy', 'domain', 'tag', 'enrollment_limit', 'max_templates', 'max_instances', 'owner_env_var', 'cloudflare_filter', 'smtp_config'), note: 'This GET request changes the stored configuration. Avoid sharing URLs containing credentials.' });
+route('post', '/webhook', 'Save profile configuration', { tag: 'Configuration', admin: true, body: object, note: 'Omit token to keep the existing token; responses contain only a token hint.' });
 route('post', '/portable-config', 'Import configuration', { tag: 'Configuration', admin: true, body: { type: 'object', properties: { config: object, profiles: object }, additionalProperties: true } });
 route('post', '/admin/error-page-branding', 'Select error page branding', { tag: 'Configuration', admin: true, body: { type: 'object', properties: { name: string } }, errors: ['400'] });
 route('post', '/admin/brandings', 'Create or update branding', { tag: 'Configuration', admin: true, body: { type: 'object', required: ['name'], properties: { name: string, logo_upload: string, background_upload: string, logo_remove: { type: 'boolean' }, background_remove: { type: 'boolean' } }, additionalProperties: true }, errors: ['400', '409'] });
@@ -55,7 +73,7 @@ route('get', '/admin/users', 'List users and usage', { tag: 'Users', admin: true
 route('put', '/admin/users/{email}/templates/{template}/limit', 'Set a user template limit', { tag: 'Users', admin: true, body: { type: 'object', properties: { max_instances: { type: 'integer', nullable: true } } }, errors: ['400'] });
 route('delete', '/admin/users/{email}/templates/{template}/limit', 'Clear a user template limit', { tag: 'Users', admin: true, errors: ['400'] });
 for (const [path, summary, params] of [['/instances', 'List containers', profileTag], ['/images', 'List images', profileTag], ['/containers-count', 'Count containers for an image', [...profileTag, ...query('image', 'version')]], ['/registry/lookup', 'Look up an image in a registry', query('image', 'ref')], ['/report/images', 'Get image report', profile], ['/order/limit', 'Get order usage and limit', [...profile, ...query('template', 'pending')]], ['/enroll/limit', 'Get enrollment usage and limit', [...profile, ...query('owner_only', 'all')]]]) route('get', path, summary, { tag: 'Inventory', params, admin: path === '/report/images', session: path === '/instances', response: path === '/instances' || path === '/images' ? { type: 'array', items: object } : path === '/containers-count' ? { type: 'object', properties: { count: { type: 'integer' } } } : object, errors: ['502'] });
-for (const method of ['get', 'post']) route(method, '/test', 'Test NetBox connection', { tag: 'Inventory', admin: true, params: profile, ...(method === 'post' && { body: object }) });
+for (const method of ['get', 'post']) route(method, '/test', 'Test PaaShup connection', { tag: 'Inventory', admin: true, params: profile, ...(method === 'post' && { body: object }) });
 const publicNote = 'Requires an allowed Origin/Referer or the configured public API secret (X-Public-Api-Secret header or public_api_secret query parameter). Registry checks without an Origin are allowed when the public API is configured. An invalid supplied secret is rejected.';
 route('get', '/registry/check', 'Check whether a registry image exists', { tag: 'Public API', params: query('image', 'ref', 'public_api_secret'), note: publicNote, errors: ['401', '403', '502'] });
 route('post', '/contact', 'Send a contact message', { tag: 'Public API', params: query('public_api_secret'), body: object, note: publicNote + ' Turnstile verification may be required by configuration.', errors: ['401', '403', '502'] });

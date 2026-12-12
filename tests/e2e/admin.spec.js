@@ -1,5 +1,33 @@
 const { test, expect, fs, openAdmin, appVersion, packageJson } = require("./fixtures");
 
+test("payment documentation is accessible and searchable", async ({ page }) => {
+  await openAdmin(page, {});
+  await page.locator('#menu_documentation').click();
+  await page.getByRole('tab', { name: 'Payments' }).click();
+  const panel = page.locator('[data-doc-panel="payments"]');
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText('does not yet create invoices or charge cards automatically');
+  await page.locator('#docSearchInput').fill('daily check');
+  await expect(panel.locator('mark').first()).toBeVisible();
+});
+
+test('MCP documentation shows and copies the server address after searching', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openAdmin(page, {});
+  await page.locator('#menu_documentation').click();
+  await page.getByRole('tab', { name: 'MCP and AI assistants' }).click();
+  const panel = page.locator('[data-doc-panel="mcp"]');
+  const address = new URL('/mcp', page.url()).href;
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText('Connect an AI assistant');
+  await expect(panel.locator('#mcpServerUrl')).toHaveValue(address);
+  await page.locator('#docSearchInput').fill('Keycloak');
+  await expect(panel.locator('mark').first()).toBeVisible();
+  await expect(panel.locator('#mcpServerUrl')).toHaveValue(address);
+  await panel.getByRole('button', { name: 'Copy MCP address' }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(address);
+});
+
 test("root page shows the catalog account bar and extensionless admin", async ({ page }) => {
   await page.goto("/");
 
@@ -33,7 +61,7 @@ test("config tab starts without a forced default profile", async ({ page }) => {
   await expect(page.locator("#tag")).toHaveAttribute("required");
   await page.locator("#tokenToggle").click();
   await expect(page.locator("#token")).toHaveAttribute("type", "text");
-  await expect(page.locator("#tokenToggle")).toHaveAttribute("aria-label", "Hide NetBox token");
+  await expect(page.locator("#tokenToggle")).toHaveAttribute("aria-label", "Hide PaaShup token");
   await page.locator("#tokenToggle").click();
   await expect(page.locator("#token")).toHaveAttribute("type", "password");
   await expect(page.locator('[data-field="registry_webhook_secret"]')).toBeHidden();
@@ -73,8 +101,8 @@ test("config tab starts without a forced default profile", async ({ page }) => {
   await page.locator('[data-field="netbox"] .field-label').click({ position: { x: 4, y: 8 } });
   await expect(page.locator("#profileHelpModal")).toBeHidden();
   await page.locator('[data-profile-help="netbox"]').click();
-  await expect(page.locator("#profileHelpTitle")).toHaveText("NetBox URL");
-  await expect(page.locator("#profileHelpBody")).toContainText("base URL of the NetBox instance");
+  await expect(page.locator("#profileHelpTitle")).toHaveText("PaaShup URL");
+  await expect(page.locator("#profileHelpBody")).toContainText("base URL of the PaaShup instance");
   await page.locator("#profileHelpOkBtn").click();
   await expect(page.locator("#profileHelpModal")).toBeHidden();
   await page.getByRole("link", { name: "Upgrade" }).click();
@@ -146,7 +174,8 @@ test("admin config load prefers server credentials over stale local profile cach
     profiles: JSON.stringify({
       production: {
         netbox: "https://netbox.example.com",
-        token: "server-secret",
+        token_configured: true,
+        token_hint: "cret",
         proxy: "http://proxy.example.com",
         domain: "apps.example.com",
         tag: "production",
@@ -158,7 +187,7 @@ test("admin config load prefers server credentials over stale local profile cach
 
   await expect(page.locator("#config_profile")).toHaveValue("production");
   await expect(page.locator("#netbox")).toHaveValue("https://netbox.example.com");
-  await expect(page.locator("#token")).toHaveValue("server-secret");
+  await expect(page.locator("#token")).toHaveValue("********cret");
   await expect(page.locator("#proxy")).toHaveValue("http://proxy.example.com");
   await expect(page.locator("#domain")).toHaveValue("apps.example.com");
   await expect(page.locator("#tag")).toHaveValue("production");
@@ -193,7 +222,7 @@ test("config profile requires a tag before saving", async ({ page }) => {
 
 test("config profile prevents duplicate netbox url and tag", async ({ page }) => {
   let webhookRequests = 0;
-  await page.route("**/webhook?**", async (route) => {
+  await page.route("**/webhook*", async (route) => {
     webhookRequests += 1;
     await route.fulfill({
       status: 200,
@@ -221,7 +250,7 @@ test("config profile prevents duplicate netbox url and tag", async ({ page }) =>
   await page.locator("#tag").fill("prod");
   await page.locator("#submitBtn").click();
 
-  await expect(page.locator("#notif")).toContainText('Profile "production" already uses this NetBox URL and tag');
+  await expect(page.locator("#notif")).toContainText('Profile "production" already uses this PaaShup URL and tag');
   expect(webhookRequests).toBe(0);
   const localProfiles = await page.evaluate(() => JSON.parse(localStorage.getItem("config_profiles") || "{}"));
   expect(localProfiles.staging).toBeUndefined();
@@ -264,7 +293,8 @@ test("config profile shows green status when synced to server", async ({ page })
     profiles: JSON.stringify({
       production: {
         netbox: "https://netbox.example.com",
-        token: "secret",
+        token_configured: true,
+        token_hint: "cret",
         proxy: "",
         domain: "apps.example.com",
         tag: "production",
@@ -608,8 +638,8 @@ test("report menu shows image usage for one config", async ({ page }) => {
     profile: "production",
     config_profile: "production",
     profiles: JSON.stringify({
-      production: { netbox: "https://netbox.example.com", token: "secret", tag: "prod" },
-      staging: { netbox: "https://netbox.example.com", token: "secret", tag: "stage" },
+      production: { netbox: "https://netbox.example.com", token_configured: true, token_hint: "cret", tag: "prod" },
+      staging: { netbox: "https://netbox.example.com", token_configured: true, token_hint: "cret", tag: "stage" },
     }),
   };
   const reportRequests = [];
@@ -629,6 +659,7 @@ test("report menu shows image usage for one config", async ({ page }) => {
     "Workflows",
     "Reports",
     "Customers",
+    "Payments",
     "Documentation",
   ]);
   await expect(page.locator(".sidebar .nav-section-label")).toHaveText([
@@ -702,7 +733,7 @@ test("report menu shows image usage for one config", async ({ page }) => {
   await page.getByRole("tab", { name: "Images" }).click();
   await expect(page.locator("#reportTableHead")).toContainText("Image");
   expect(reportRequests.some((request) => request.profile === "all")).toBe(false);
-  expect(reportRequests.at(-1).profiles.production.token).toBe("secret");
+  expect(reportRequests.at(-1).profiles.production.token).toBeUndefined();
   expect(reportRequests.at(-1).profile).toBe("staging");
 });
 

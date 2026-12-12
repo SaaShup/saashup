@@ -19,6 +19,9 @@ describe('MCP endpoint', () => {
     app.use(auth.attachUser);
     app.get('/version', (req, res) => res.json({ authorization: req.headers.authorization }));
     app.get('/admin/config', (req, res) => req.authUser?.email === 'admin@example.com' ? res.json({ ok: true }) : res.status(403).json({ detail: 'forbidden' }));
+    app.get('/templates', (req, res) => res.json({ query: req.query }));
+    app.post('/schema-fixture', (req, res) => res.json(req.body));
+    app.put('/enroll/template/:name', (req, res) => res.json({ name: req.params.name, body: req.body }));
     registerMcpRoutes(app, { oidcAuth: auth, adminAllowedEmails: ['admin@example.com'], isAdminAllowed: (req) => req.authUser?.email === 'admin@example.com' });
   });
   afterAll(() => setOidcFetchForTests());
@@ -70,10 +73,53 @@ describe('MCP endpoint', () => {
     const denied = await send(rpc('resources/read', { uri: 'saashup://docs/management' })).set('Authorization', owner).expect(200);
     expect(denied.body.error).toBeTruthy();
   });
+  it('describes extensible OpenAPI body types when new API operations are added', async () => {
+    const spec = require('../../api/openapi');
+    spec.paths['/schema-fixture'] = { post: {
+      tags: ['Configuration'], summary: 'Schema fixture', parameters: [],
+      requestBody: { content: { 'application/json': { schema: { type: 'object', required: ['mode'], properties: {
+        mode: { type: 'string', enum: ['fast', 'safe'] },
+        ratio: { type: 'number' }, names: { type: 'array', items: { type: 'string' } },
+        metadata: {}, optional_note: { type: 'string', nullable: true },
+      } } } } },
+    } };
+    try {
+      const list = await send(rpc('tools/list')).set('Authorization', `Bearer ${await token()}`).expect(200);
+      const schema = list.body.result.tools.find(tool => tool.name === 'post_schema_fixture').inputSchema.properties.body;
+      expect(schema.required).toContain('mode');
+      expect(schema.properties.mode.enum).toEqual(['fast', 'safe']);
+      expect(schema.properties.ratio.type).toBe('number');
+      expect(schema.properties.names).toMatchObject({ type: 'array', items: { type: 'string' } });
+      expect(schema.properties.metadata).toBeDefined();
+      expect(JSON.stringify(schema.properties.optional_note)).toContain('null');
+      const body = { mode: 'fast', ratio: 0.5, names: ['alpha'], metadata: { custom: true }, optional_note: null };
+      const called = await send(rpc('tools/call', { name: 'post_schema_fixture', arguments: { body } })).set('Authorization', `Bearer ${await token()}`).expect(200);
+      expect(JSON.parse(JSON.parse(called.body.result.content[0].text).body)).toEqual(body);
+      const rejected = await send(rpc('tools/call', { name: 'post_schema_fixture', arguments: { body: { mode: 'unsupported' } } })).set('Authorization', `Bearer ${await token()}`).expect(200);
+      expect(rejected.body.error || rejected.body.result?.isError).toBeTruthy();
+    } finally { delete spec.paths['/schema-fixture']; }
+  });
+  it('rejects unsafe path parameters before forwarding to the API', async () => {
+    const result = await send(rpc('tools/call', { name: 'delete_enroll_template_name', arguments: { path: { name: '..' } } })).set('Authorization', `Bearer ${await token()}`).expect(200);
+    expect(result.body.result.isError).toBe(true);
+    expect(result.body.result.content[0].text).toContain('Invalid path parameter');
+  });
+  it('forces owner template requests to the owner scope and escapes path parameters', async () => {
+    const owner = `Bearer ${await token('user@example.com')}`;
+    const scoped = await send(rpc('tools/call', { name: 'get_templates', arguments: { query: { owner_only: 'false', include_workflows: 'true', profile: 'prod' } } })).set('Authorization', owner).expect(200);
+    expect(JSON.parse(JSON.parse(scoped.body.result.content[0].text).body).query).toEqual({ owner_only: 'true', profile: 'prod' });
+    const renamed = await send(rpc('tools/call', { name: 'put_enroll_template_name', arguments: { path: { name: 'my app' }, body: { version: 'v2' } } })).set('Authorization', owner).expect(200);
+    expect(JSON.parse(JSON.parse(renamed.body.result.content[0].text).body)).toEqual({ name: 'my app', body: { version: 'v2' } });
+  });
   it('is unavailable when OIDC is disabled', async () => {
     const disabled = express();
     registerMcpRoutes(disabled, { oidcAuth: { enabled: false }, isAdminAllowed: () => true });
     await request(disabled).post('/mcp').expect(503);
+  });
+  it('does not expose other paths beneath the MCP endpoint', async () => {
+    await request(app).post('/mcp/unrecognized').expect(404).expect(res => {
+      expect(res.body.detail).toBe('not found');
+    });
   });
   it('is unavailable without an administrator allowlist', async () => {
     const unconfigured = express();
@@ -93,8 +139,23 @@ describe('browser assistant MCP bridge', () => {
       next();
     });
     browserApp.get('/version', (req, res) => res.json({ version: '1.2.3', user: req.authUser?.email || null }));
-    browserApp.get('/instances', (req, res) => res.json([{ instance: 'demo.example', status: 'running', image: 'demo', env: [{ var_name: 'TOKEN', value: 'secret-canary' }], labels: { password: 'secret-canary' } }]));
-    browserApp.get('/templates', (req, res) => res.json({ demo: { image: 'demo-image', env: { TOKEN: 'secret-canary' } } }));
+    browserApp.get('/instances', (req, res) => {
+      if (req.query.profile === 'malformed') return res.type('json').send('invalid JSON with secret-canary');
+      if (req.query.profile === 'alternate') return res.json([{ display: 'alternate.example', status: { display: 'running' }, image: { name: 'repo/image' }, secret: 'secret-canary' }]);
+      if (req.query.profile === 'long') return res.json([{ name: 'x'.repeat(300), status: 'running', image: 'repo/image', env: { TOKEN: 'secret-canary' } }]);
+      return res.json([{ instance: 'demo.example', status: 'running', image: 'demo', env: [{ var_name: 'TOKEN', value: 'secret-canary' }], labels: { password: 'secret-canary' } }]);
+    });
+    browserApp.get('/templates', (req, res) => {
+      if (req.query.profile === 'malformed') return res.type('json').send('invalid JSON with secret-canary');
+      if (req.query.profile === 'primitive') return res.json('secret-canary');
+      return req.query.profile === 'array'
+        ? res.json([{ name: 'demo', image: { display: 'demo-image' }, version: 'v1', env: { TOKEN: 'secret-canary' } }])
+        : res.json({ demo: { image: 'demo-image', env: { TOKEN: 'secret-canary' } } });
+    });
+    browserApp.get('/session/user', (_req, res) => res.json({ email: 'alice@example.com', admin: false, token: 'secret-canary' }));
+    browserApp.post('/restart', (req, res) => req.body?.instance === 'timeout'
+      ? res.status(504).json({ status: 'timeout', events: ['requested', 'secret-canary', 'timeout'], token: 'secret-canary' })
+      : res.json({ status: 'finished', events: ['requested', 'secret-canary', 'ready'], token: 'secret-canary' }));
     registerMcpRoutes(browserApp, { oidcAuth: { enabled: true }, adminAllowedEmails: ['admin@example.com'], isAdminAllowed: (req) => req.authUser?.email === 'admin@example.com', publicBaseUrl: 'https://app.example' });
   });
   const send = (payload) => request(browserApp).post('/assistant/mcp').set('Accept', 'application/json, text/event-stream').send(payload);
@@ -114,6 +175,17 @@ describe('browser assistant MCP bridge', () => {
     const called = await apply(send(rpc('tools/call', { name: 'get_version', arguments: {} }))).expect(200);
     expect(JSON.parse(JSON.parse(called.body.result.content[0].text).body)).toEqual({ version: '1.2.3' });
   });
+  it('limits the browser assistant tool set even for an administrator', async () => {
+    const listed = await send(rpc('tools/list')).set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=admin').expect(200);
+    const names = listed.body.result.tools.map(tool => tool.name);
+    expect(names).toContain('post_create');
+    expect(names).toContain('get_instances');
+    expect(names).not.toContain('get_admin_config');
+    expect(names).not.toContain('post_portable_config');
+    const resources = await send(rpc('resources/list')).set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=admin').expect(200);
+    expect(resources.body.error || resources.body.result?.resources).toBeTruthy();
+    expect(resources.body.result?.resources || []).toEqual([]);
+  });
   it('removes sensitive fields from browser tool responses', async () => {
     const apply = (req) => req.set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=alice');
     for (const name of ['get_instances', 'get_templates']) {
@@ -122,5 +194,64 @@ describe('browser assistant MCP bridge', () => {
       expect(output).not.toContain('secret-canary');
       expect(JSON.parse(JSON.parse(output).body)[0]).toMatchObject(name === 'get_instances' ? { instance: 'demo.example', status: 'running' } : { name: 'demo', image: 'demo-image' });
     }
+  });
+  it('sanitizes alternate inventory formats and malformed API responses', async () => {
+    const apply = req => req.set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=alice');
+    for (const [profile, expected] of [
+      ['alternate', [{ instance: 'alternate.example', status: 'running', image: 'repo/image' }]],
+      ['malformed', []],
+    ]) {
+      const called = await apply(send(rpc('tools/call', { name: 'get_instances', arguments: { query: { profile } } }))).expect(200);
+      const output = called.body.result.content[0].text;
+      expect(output).not.toContain('secret-canary');
+      expect(JSON.parse(JSON.parse(output).body)).toEqual(expected);
+    }
+  });
+  it('limits displayed inventory field lengths and omits secrets', async () => {
+    const called = await send(rpc('tools/call', { name: 'get_instances', arguments: { query: { profile: 'long' } } }))
+      .set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=alice').expect(200);
+    const output = called.body.result.content[0].text;
+    expect(output).not.toContain('secret-canary');
+    expect(JSON.parse(JSON.parse(output).body)).toEqual([{ instance: 'x'.repeat(256), status: 'running', image: 'repo/image' }]);
+  });
+  it('only exposes safe fields when template results use an array', async () => {
+    const called = await send(rpc('tools/call', { name: 'get_templates', arguments: { query: { profile: 'array' } } }))
+      .set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=alice').expect(200);
+    const output = called.body.result.content[0].text;
+    expect(output).not.toContain('secret-canary');
+    expect(JSON.parse(JSON.parse(output).body)).toEqual([{ name: 'demo', image: 'demo-image', version: 'v1' }]);
+  });
+  it('does not expose malformed or primitive template responses', async () => {
+    for (const profile of ['malformed', 'primitive']) {
+      const called = await send(rpc('tools/call', { name: 'get_templates', arguments: { query: { profile } } }))
+        .set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=alice').expect(200);
+      const output = called.body.result.content[0].text;
+      expect(output).not.toContain('secret-canary');
+      expect(JSON.parse(JSON.parse(output).body)).toEqual([]);
+    }
+  });
+  it('does not expose failed API responses through the assistant', async () => {
+    const apply = req => req.set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=alice');
+    const called = await apply(send(rpc('tools/call', { name: 'post_delete', arguments: { body: { instance: 'demo' } } }))).expect(200);
+    const result = called.body.result;
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(JSON.parse(result.content[0].text).body)).toEqual({ error: 'Request failed.' });
+  });
+  it('hides internal validation errors from browser assistant callers', async () => {
+    const called = await send(rpc('tools/call', { name: 'delete_enroll_template_name', arguments: { path: { name: '..' } } }))
+      .set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=alice').expect(200);
+    expect(called.body.result).toMatchObject({ isError: true, content: [{ type: 'text', text: 'Request failed.' }] });
+  });
+  it('sanitizes session and restart responses from the API', async () => {
+    const apply = req => req.set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=alice');
+    const user = await apply(send(rpc('tools/call', { name: 'get_session_user', arguments: {} }))).expect(200);
+    expect(JSON.parse(JSON.parse(user.body.result.content[0].text).body)).toEqual({ email: 'alice@example.com', admin: false });
+    const restart = await apply(send(rpc('tools/call', { name: 'post_restart', arguments: { body: { instance: 'demo' } } }))).expect(200);
+    expect(JSON.parse(JSON.parse(restart.body.result.content[0].text).body)).toEqual({ status: 'finished', events: ['requested', 'ready'] });
+    expect(JSON.stringify(restart.body)).not.toContain('secret-canary');
+    const timeout = await apply(send(rpc('tools/call', { name: 'post_restart', arguments: { body: { instance: 'timeout' } } }))).expect(200);
+    expect(timeout.body.result.isError).toBe(true);
+    expect(JSON.parse(JSON.parse(timeout.body.result.content[0].text).body)).toEqual({ status: 'timeout', events: ['requested', 'timeout'] });
+    expect(JSON.stringify(timeout.body)).not.toContain('secret-canary');
   });
 });

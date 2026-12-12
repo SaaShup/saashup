@@ -52,7 +52,7 @@ function createRoutes(overrides = {}) {
     instanceShort: (value) => String(value || "").split(".")[0],
     isContainerRunning: () => false,
     logLine: (message) => logs.push(message),
-    NetBoxClient: class {
+    PaaShupClient: class {
       constructor() {
         this.list = async () => [];
         this.request = async () => ({ payload: {} });
@@ -104,7 +104,7 @@ describe("api operation routes", () => {
     const { routes } = createRoutes({
       requestContainerOperation,
       waitForRequest: (data) => data.wait === true,
-      NetBoxClient: class { async list() { return [{ id: 'one', name: 'app' }]; } },
+      PaaShupClient: class { async list() { return [{ id: 'one', name: 'app' }]; } },
     });
     const body = { wait: true, restart_mode: 'instance', instance: 'app.example', operate_action: 'restart' };
     const success = mockResponse();
@@ -129,13 +129,27 @@ describe("api operation routes", () => {
     expect(requestContainerOperation).not.toHaveBeenCalled();
   });
 
+  test('waited restart reports no instance when the profile has no matching hosts', async () => {
+    const list = vi.fn();
+    const { routes } = createRoutes({
+      waitForRequest: () => true,
+      hostIdQuery: async () => ({ host_id: '__none__' }),
+      PaaShupClient: class { async list(...args) { return list(...args); } },
+    });
+    const response = mockResponse();
+    await routes['/restart']({ body: { restart_mode: 'instance', instance: 'app.example' } }, response);
+    expect(response.statusCode).toBe(404);
+    expect(response.body).toEqual({ code: 'instance_not_found' });
+    expect(list).not.toHaveBeenCalled();
+  });
+
   test('waited restart still requires instance ownership', async () => {
     const requestContainerOperation = vi.fn(async (_client, _container, _operation, _prefix, progress) => { progress('requested'); progress('ready'); return true; });
     const authorization = { isAdmin: () => false, isProtectedAdmin: () => false, policy: () => ({ restart_instances: true }), trustedProfile: () => ({}), ownsContainer: (_req, container) => container.owner === 'alice' };
     const { routes } = createRoutes({
       oidcAuth: { enabled: true }, authorization, requestContainerOperation,
       waitForRequest: (data) => data.wait === true,
-      NetBoxClient: class { async list(_path, query) { return [{ id: 'one', owner: query.name }]; } },
+      PaaShupClient: class { async list(_path, query) { return [{ id: 'one', owner: query.name }]; } },
     });
     const owned = mockResponse();
     await routes['/restart']({ body: { wait: true, restart_mode: 'instance', instance: 'alice.example' } }, owned);
@@ -160,7 +174,7 @@ describe("api operation routes", () => {
 
   test("restart defaults invalid actions and restarts containers by image", async () => {
     const requestContainerOperation = vi.fn();
-    class NetBoxClient {
+    class PaaShupClient {
       async list(path, query) {
         if (path.includes("/images/")) return [{ id: "image-1" }, { id: "image-2" }];
         if (query.image_id === "image-1") return [{ id: "container-1" }];
@@ -168,7 +182,7 @@ describe("api operation routes", () => {
       }
     }
     const { asyncOperations, logs, routes } = createRoutes({
-      NetBoxClient,
+      PaaShupClient,
       requestContainerOperation,
     });
 
@@ -370,7 +384,7 @@ describe("api operation routes", () => {
   });
 
   test("delete wait mode reports operation errors", async () => {
-    class NetBoxClient {
+    class PaaShupClient {
       async list() {
         return [{ id: "container-1", name: "demo" }];
       }
@@ -379,7 +393,7 @@ describe("api operation routes", () => {
       }
     }
     const { logs, routes } = createRoutes({
-      NetBoxClient,
+      PaaShupClient,
       exactContainerNameMatches: (containers) => containers,
       waitForRequest: () => true,
     });
@@ -393,7 +407,7 @@ describe("api operation routes", () => {
   });
 
   test("delete wait mode uses fallback details for opaque operation errors", async () => {
-    class NetBoxClient {
+    class PaaShupClient {
       async list() {
         return [{ id: "container-1", name: "demo" }];
       }
@@ -402,7 +416,7 @@ describe("api operation routes", () => {
       }
     }
     const { routes } = createRoutes({
-      NetBoxClient,
+      PaaShupClient,
       exactContainerNameMatches: (containers) => containers,
       waitForRequest: () => true,
     });
@@ -415,13 +429,13 @@ describe("api operation routes", () => {
   });
 
   test("delete by image logs when no exact image records match", async () => {
-    class NetBoxClient {
+    class PaaShupClient {
       async list() {
         return [{ id: "image-1", name: "repo/other", version: "1.0" }];
       }
     }
     const { logs, routes } = createRoutes({
-      NetBoxClient,
+      PaaShupClient,
       waitForRequest: () => true,
     });
 
@@ -431,13 +445,13 @@ describe("api operation routes", () => {
   });
 
   test("delete by image logs empty requested image values", async () => {
-    class NetBoxClient {
+    class PaaShupClient {
       async list() {
         return [];
       }
     }
     const { logs, routes } = createRoutes({
-      NetBoxClient,
+      PaaShupClient,
       waitForRequest: () => true,
     });
 
@@ -447,14 +461,14 @@ describe("api operation routes", () => {
   });
 
   test("delete by image logs when matching images have no containers", async () => {
-    class NetBoxClient {
+    class PaaShupClient {
       async list(path) {
         if (path.includes("/images/")) return [{ id: "image-1", name: "repo/app", version: "1.0" }];
         return [];
       }
     }
     const { logs, routes } = createRoutes({
-      NetBoxClient,
+      PaaShupClient,
       waitForRequest: () => true,
     });
 
@@ -464,7 +478,7 @@ describe("api operation routes", () => {
   });
 
   test("delete by image logs singular container deletion counts", async () => {
-    class NetBoxClient {
+    class PaaShupClient {
       async list(path) {
         if (path.includes("/images/")) return [{ id: "image-1", name: "repo/app", version: "1.0" }];
         return [{ id: "container-1", name: "demo", host: "host-a" }];
@@ -474,7 +488,7 @@ describe("api operation routes", () => {
       }
     }
     const { logs, routes } = createRoutes({
-      NetBoxClient,
+      PaaShupClient,
       deleteDnsRecord: vi.fn(),
       waitForRequest: () => true,
     });
@@ -486,7 +500,7 @@ describe("api operation routes", () => {
   });
 
   test("delete by image matches tagged refs and logs image fallback names", async () => {
-    class NetBoxClient {
+    class PaaShupClient {
       async list(path, query) {
         if (path.includes("/images/")) return [{ id: "image-1", display: "repo/app:1.0" }];
         if (query.image_id === "image-1") return [
@@ -500,7 +514,7 @@ describe("api operation routes", () => {
       }
     }
     const { logs, routes } = createRoutes({
-      NetBoxClient,
+      PaaShupClient,
       deleteDnsRecord: vi.fn(),
       valueText: (value) => String(value || ""),
       waitForRequest: () => true,
@@ -515,7 +529,7 @@ describe("api operation routes", () => {
   test("delete unregisters Keycloak redirect urls before removing the container", async () => {
     const authPayload = { url: "https://guide.curioo.city", callback_path: "/api/auth/callback" };
     const requests = [];
-    class NetBoxClient {
+    class PaaShupClient {
       async list() {
         return [{ id: "container-1", name: "guide", host: "host-a", labels: { auth_payload: authPayload } }];
       }
@@ -526,7 +540,7 @@ describe("api operation routes", () => {
     }
     const unregisterAuthRedirects = vi.fn(() => requests.push("UNREGISTER"));
     const { routes } = createRoutes({
-      NetBoxClient,
+      PaaShupClient,
       deleteDnsRecord: vi.fn(),
       unregisterAuthRedirects,
       waitForRequest: () => true,
@@ -539,7 +553,7 @@ describe("api operation routes", () => {
   });
 
   test("delete reports a skipped unregistration when the router rule is gone", async () => {
-    class NetBoxClient {
+    class PaaShupClient {
       async list() {
         return [{ id: "container-1", name: "guide", host: "host-a", labels: { auth_requested: true } }];
       }
@@ -549,7 +563,7 @@ describe("api operation routes", () => {
     }
     const unregisterAuthRedirects = vi.fn();
     const { logs, routes } = createRoutes({
-      NetBoxClient,
+      PaaShupClient,
       deleteDnsRecord: vi.fn(),
       unregisterAuthRedirects,
       waitForRequest: () => true,
@@ -569,7 +583,7 @@ test('an owner can restart only a single owned instance using a trusted profile'
   const { routes } = createRoutes({
     oidcAuth: { enabled: true, loginRequired: (_req, _res, next) => next() },
     authorization: { isAdmin: () => false, isProtectedAdmin: () => false, requireAdmin: (_req, _res, next) => next(), policy: () => ({ restart_instances: true }), trustedProfile, ownsContainer: (_req, item) => item.owner === 'owner@example.com' },
-    NetBoxClient: class { async list() { return containers; } },
+    PaaShupClient: class { async list() { return containers; } },
     requestContainerOperation: operation,
   });
   const good = mockResponse();
@@ -600,7 +614,7 @@ test('owner deletion only targets one owned instance and its recorded DNS name',
   const { routes } = createRoutes({
     oidcAuth: { enabled: true, loginRequired: (_req, _res, next) => next() },
     authorization: { isAdmin: () => false, isProtectedAdmin: () => false, requireAdmin: (_req, _res, next) => next(), policy: () => ({ delete_instances: true }), trustedProfile: () => ({ tag: 'trusted' }), ownsContainer: (_req, item) => item.owner === 'alice' },
-    NetBoxClient: class { async list() { return [container]; } async request(...args) { return remove(...args); } },
+    PaaShupClient: class { async list() { return [container]; } async request(...args) { return remove(...args); } },
     labelMapFromContainer: (item) => item.labels,
     templateLabelValue: (labels, key) => labels[key],
     deleteDnsRecord,
@@ -635,7 +649,7 @@ test('owner deletion rejects ambiguous matches and skips DNS cleanup without a r
   const containers = [{ id: 1, name: 'mine', owner: 'alice', labels: {} }];
   const { routes } = createRoutes({
     authorization: { isProtectedAdmin: () => false, trustedProfile: () => ({}), ownsContainer: (_req, item) => item.owner === 'alice' },
-    NetBoxClient: class { async list() { return containers; } async request(...args) { return remove(...args); } },
+    PaaShupClient: class { async list() { return containers; } async request(...args) { return remove(...args); } },
     labelMapFromContainer: (item) => item.labels,
     templateLabelValue: (labels, key) => labels[key],
     deleteDnsRecord,
@@ -666,4 +680,206 @@ test('non-admin create uses stored upstream credentials instead of caller overri
   await routes['/create']({ body: { order_request: 'true', netbox: 'https://attacker.example', proxy: 'http://attacker.example', image: 'demo' } }, res);
   expect(res.statusCode).toBe(200);
   expect(createInstance).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ netbox: 'https://trusted.example', token: 'fixture-token', proxy: '', image: 'demo' }), expect.anything());
+});
+
+test('payment-enabled orders require a verified payment setup using the stored profile', async () => {
+  const createInstance = vi.fn().mockResolvedValue(true);
+  let ready = false;
+  const buyerPayments = { readyForOrder: vi.fn(async () => ready) };
+  const { routes } = createRoutes({
+    selectedProfileConfig: ({ profile }) => ({ profile: profile || 'paid', payment_required: true }),
+    buyerPayments, createInstance, waitForRequest: () => true,
+  });
+  const req = { body: { order_request: 'true', profile: 'paid', payment_required: false }, paymentIdentity: { subject: 'buyer' } };
+  const missing = mockResponse();
+  await routes['/create'](req, missing);
+  expect(missing.statusCode).toBe(402);
+  expect(missing.body.code).toBe('payment_setup_required');
+  expect(createInstance).not.toHaveBeenCalled();
+  ready = true;
+  const success = mockResponse();
+  await routes['/create'](req, success);
+  expect(success.statusCode).toBe(200);
+  expect(createInstance).toHaveBeenCalledOnce();
+  buyerPayments.readyForOrder.mockRejectedValueOnce(new Error('Stripe unavailable'));
+  const unavailable = mockResponse();
+  await routes['/create'](req, unavailable);
+  expect(unavailable.statusCode).toBe(503);
+  expect(unavailable.body.code).toBe('payment_check_unavailable');
+  expect(createInstance).toHaveBeenCalledOnce();
+});
+
+test('creation holds the shared payment guard through asynchronous provisioning', async () => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const { createPaymentGuard } = require('../../lib/payment-guard');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'payment-create-'));
+  try {
+    const paymentGuard = createPaymentGuard(dir);
+    const identity = { issuer: 'https://id.test', subject: 'buyer', email: 'buyer@example.test' };
+    let complete;
+    const created = new Promise((resolve) => { complete = resolve; });
+    const { routes, asyncOperations } = createRoutes({
+      paymentGuard, paymentInventory: { hasObservedInstance: async () => true },
+      createInstance: () => created,
+    });
+    const response = mockResponse();
+    await routes['/create']({ body: { order_request: 'true', instance: 'app' }, paymentIdentity: identity }, response);
+    expect(response.statusCode).toBe(202);
+    expect(() => paymentGuard.acquire(identity, 'remove-card')).toThrow('in progress');
+    complete(true);
+    await Promise.all(asyncOperations);
+    const release = paymentGuard.acquire(identity, 'remove-card');
+    const blocked = mockResponse();
+    await routes['/create']({ body: { order_request: 'true', instance: 'app' }, paymentIdentity: identity }, blocked);
+    expect(blocked.statusCode).toBe(409);
+    release();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('uncertain creation keeps its durable guard', async () => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const { createPaymentGuard } = require('../../lib/payment-guard');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'payment-create-'));
+  try {
+    const paymentGuard = createPaymentGuard(dir);
+    const identity = { issuer: 'https://id.test', subject: 'buyer', email: 'buyer@example.test' };
+    const { routes } = createRoutes({ paymentGuard, paymentInventory: { hasObservedInstance: async () => false }, waitForRequest: () => true, createInstance: async () => true });
+    const response = mockResponse();
+    await routes['/create']({ body: { order_request: 'true', instance: 'app' }, paymentIdentity: identity }, response);
+    expect(response.statusCode).toBe(200);
+    expect(() => createPaymentGuard(dir).acquire(identity, 'remove-card')).toThrow('in progress');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('asynchronous creation retains its guard when inventory verification fails', async () => {
+  const identity = { issuer: 'issuer', subject: 'buyer', email: 'buyer@example.test' };
+  const release = vi.fn();
+  const { routes, asyncOperations } = createRoutes({
+    paymentGuard: { acquire: () => release },
+    paymentInventory: { hasObservedInstance: async () => { throw new Error('inventory offline'); } },
+    createInstance: async () => true,
+  });
+  const response = mockResponse();
+  await routes['/create']({ body: { order_request: 'true', instance: 'app' }, paymentIdentity: identity }, response);
+  await Promise.all(asyncOperations);
+  expect(response.statusCode).toBe(202);
+  expect(release).not.toHaveBeenCalled();
+});
+
+test('creation verifies the DNS name before releasing the payment guard when no instance name is supplied', async () => {
+  const identity = { issuer: 'issuer', subject: 'buyer', email: 'buyer@example.test' };
+  for (const wait of [false, true]) {
+    const release = vi.fn();
+    const hasObservedInstance = vi.fn(async () => true);
+    const { routes, asyncOperations } = createRoutes({
+      paymentGuard: { acquire: () => release }, paymentInventory: { hasObservedInstance },
+      waitForRequest: () => wait, createInstance: async () => true,
+    });
+    const response = mockResponse();
+    await routes['/create']({ body: { order_request: true, dns_name: 'app.example.test' }, paymentIdentity: identity }, response);
+    await Promise.all(asyncOperations);
+    expect(response.statusCode).toBe(wait ? 200 : 202);
+    expect(hasObservedInstance).toHaveBeenCalledWith([identity.email], 'app.example.test');
+    expect(release).toHaveBeenCalledOnce();
+  }
+});
+
+test('creation returns a safe error if acquiring its payment guard fails', async () => {
+  const identity = { issuer: 'issuer', subject: 'buyer', email: 'buyer@example.test' };
+  for (const [error, status, detail] of [
+    [Object.assign(new Error('already in progress'), { status: 409 }), 409, 'already in progress'],
+    [new Error('private disk path'), 503, 'Unable to coordinate instance creation.'],
+  ]) {
+    const createInstance = vi.fn();
+    const { routes } = createRoutes({ paymentGuard: { acquire: () => { throw error; } }, createInstance });
+    const response = mockResponse();
+    await routes['/create']({ body: { order_request: 'true', instance: 'app' }, paymentIdentity: identity }, response);
+    expect(response.statusCode).toBe(status);
+    expect(response.body).toEqual({ code: 'payment_operation_in_progress', detail });
+    expect(createInstance).not.toHaveBeenCalled();
+  }
+});
+
+test('creation requires verified identity when Stripe is configured and fails closed on configuration errors', async () => {
+  const paymentGuard = { acquire: vi.fn() };
+  for (const stripeConfigured of [() => true, () => { throw new Error('unavailable'); }]) {
+    const { routes } = createRoutes({ oidcAuth: { enabled: true, loginRequired: (_req, _res, next) => next() }, stripeConfigured, paymentGuard });
+    const res = mockResponse(); await routes['/create']({ body: { order_request: true } }, res);
+    expect(res.statusCode).toBe(403); expect(res.body.code).toBe('payment_identity_required');
+  }
+  expect(paymentGuard.acquire).not.toHaveBeenCalled();
+});
+
+test('creation remains available without payment identity when Stripe is not configured', async () => {
+  const paymentGuard = { acquire: vi.fn() };
+  const { routes, asyncOperations } = createRoutes({ oidcAuth: { enabled: true }, paymentGuard });
+  const res = mockResponse(); await routes['/create']({ body: { order_request: true } }, res); await Promise.all(asyncOperations);
+  expect(res.statusCode).toBe(202);
+  expect(paymentGuard.acquire).not.toHaveBeenCalled();
+});
+
+test('creation retains the guard when inventory verification fails and releases it after rejection', async () => {
+  const identity = { issuer: 'issuer', subject: 'buyer', email: 'buyer@example.test' };
+  const release = vi.fn();
+  const guard = { acquire: () => release };
+  const unavailable = createRoutes({ paymentGuard: guard, paymentInventory: { hasObservedInstance: async () => { throw new Error('offline'); } }, waitForRequest: () => true, createInstance: async () => true });
+  const res = mockResponse(); await unavailable.routes['/create']({ paymentIdentity: identity, body: { order_request: true, instance: 'app' } }, res);
+  expect(res.statusCode).toBe(200); expect(release).not.toHaveBeenCalled();
+  const rejected = createRoutes({ paymentGuard: guard, hasMounts: () => true });
+  const bad = mockResponse(); await rejected.routes['/create']({ paymentIdentity: identity, body: { order_request: true } }, bad);
+  expect(bad.statusCode).toBe(400); expect(release).toHaveBeenCalledOnce();
+});
+
+test('restart and delete fail safely when instance lookup is unavailable', async () => {
+  const authorization = { isProtectedAdmin: () => false, trustedProfile: () => ({}), ownsContainer: () => true };
+  const unavailable = createRoutes({ authorization, PaaShupClient: class { async list() { throw Object.assign(new Error('inventory offline'), { statusCode: 503 }); } } });
+  const restart = mockResponse(); await unavailable.routes['/restart']({ body: { restart_mode: 'instance', instance: 'app' } }, restart); expect(restart.statusCode).toBe(503);
+  const remove = mockResponse(); await unavailable.routes['/delete']({ body: { instance: 'app' } }, remove); expect(remove.statusCode).toBe(503);
+  const noHosts = createRoutes({ authorization, hostIdQuery: async () => ({ host_id: '__none__' }) });
+  const notFound = mockResponse(); await noHosts.routes['/restart']({ body: { restart_mode: 'instance', instance: 'app' } }, notFound); expect(notFound.statusCode).toBe(404);
+  const invalid = mockResponse(); await noHosts.routes['/restart']({ body: { restart_mode: 'instance', instance: 'app', wait: 'true', operate_action: 'stop' } }, invalid); expect(invalid.statusCode).toBe(400);
+  const deletion = mockResponse(); await noHosts.routes['/delete']({ body: { instance: 'app' } }, deletion); expect(deletion.statusCode).toBe(404);
+});
+
+test('owned instance operations give useful errors for failures without messages', async () => {
+  const authorization = { isProtectedAdmin: () => false, trustedProfile: () => ({}), ownsContainer: () => true };
+  const { routes } = createRoutes({ authorization, PaaShupClient: class { async list() { throw {}; } } });
+  const restart = mockResponse();
+  await routes['/restart']({ body: { restart_mode: 'instance', instance: 'app' } }, restart);
+  expect(restart.statusCode).toBe(502);
+  expect(restart.body.detail).toBe('Instance lookup failed');
+  const remove = mockResponse();
+  await routes['/delete']({ body: { instance: 'app' } }, remove);
+  expect(remove.statusCode).toBe(502);
+  expect(remove.body.detail).toBe('Instance deletion failed');
+});
+
+test('administrator waited operations report upstream failures', async () => {
+  const broken = createRoutes({ PaaShupClient: class { async list() { throw Object.assign(new Error('offline'), { statusCode: 503 }); } }, waitForRequest: () => true });
+  const restart = mockResponse(); await broken.routes['/restart']({ body: { restart_mode: 'instance', instance: 'app' } }, restart); expect(restart.statusCode).toBe(503);
+  const deletion = mockResponse(); await broken.routes['/delete']({ body: { instance: 'app' } }, deletion); expect(deletion.statusCode).toBe(503);
+});
+
+test('ordinary users cannot create arbitrary non-order instances', async () => {
+  const { routes } = createRoutes({ oidcAuth: { enabled: true }, authorization: { isAdmin: () => false } });
+  const res = mockResponse(); await routes['/create']({ body: { image: 'unapproved' } }, res);
+  expect(res.statusCode).toBe(403);
+  expect(res.body.detail).toContain('Administrator');
+});
+
+test('a waited restart reports upstream operation errors', async () => {
+  const { routes } = createRoutes({ PaaShupClient: class { async list() { return [{ id: 1, name: 'app' }]; } }, waitForRequest: () => true, requestContainerOperation: async () => { throw Object.assign(new Error('offline'), { statusCode: 503 }); } });
+  const res = mockResponse(); await routes['/restart']({ body: { restart_mode: 'instance', instance: 'app' } }, res);
+  expect(res.statusCode).toBe(503); expect(res.body.code).toBe('operation_failed');
+});
+
+test('owner deletion supports asynchronous requests after ownership validation', async () => {
+  const remove = vi.fn(async () => ({}));
+  const { routes, asyncOperations } = createRoutes({
+    authorization: { isProtectedAdmin: () => false, trustedProfile: () => ({}), ownsContainer: () => true },
+    PaaShupClient: class { async list() { return [{ id: 1, name: 'app', labels: {} }]; } async request(...args) { return remove(...args); } },
+    templateLabelValue: () => '',
+  });
+  const res = mockResponse(); await routes['/delete']({ body: { instance: 'app' } }, res); await Promise.all(asyncOperations);
+  expect(res.statusCode).toBe(202); expect(remove).toHaveBeenCalledWith('DELETE', '/api/plugins/docker/containers/1/', expect.any(Object));
 });

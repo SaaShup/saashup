@@ -1,4 +1,4 @@
-const { registerNetBoxRoutes } = require("../../api/netbox");
+const { registerPaaShupRoutes } = require("../../api/paashup");
 
 function mockResponse() {
   return {
@@ -34,7 +34,7 @@ function createRoutes(overrides = {}) {
     checkRegistryImageExists: async () => ({ exists: true }),
     containerNetworkNames: () => [],
     hostIdQuery: async () => ({ host_id: 1 }),
-    NetBoxClient: class {
+    PaaShupClient: class {
       async list() {
         return [];
       }
@@ -46,11 +46,16 @@ function createRoutes(overrides = {}) {
     testConnection: (_req, res) => res.json({ ok: true }),
   };
 
-  registerNetBoxRoutes(app, { ...defaultDependencies, ...overrides });
+  registerPaaShupRoutes(app, { ...defaultDependencies, ...overrides });
   return routes;
 }
 
 describe("api netbox routes", () => {
+  test('image listing preserves string names and redacts undocumented object fields', async () => {
+    const routes = createRoutes({ PaaShupClient: class { async list() { return ['repo/app:v1', { name: 'repo/other', version: 'v2', password: 'secret' }, null]; } } });
+    const res = mockResponse(); await routes['GET /images']({ query: {} }, res);
+    expect(res.body).toEqual(['repo/app:v1', { name: 'repo/other', version: 'v2' }, {}]);
+  });
   test("instances returns empty results when the configured host tag has no hosts", async () => {
     const routes = createRoutes({
       hostIdQuery: async () => ({ host_id: "__none__" }),
@@ -65,7 +70,7 @@ describe("api netbox routes", () => {
   test("containers-count skips container lookup when no image matches", async () => {
     const list = vi.fn().mockResolvedValue([]);
     const routes = createRoutes({
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor() {
           this.list = list;
         }
@@ -217,7 +222,7 @@ test('instance owners see only their own instances using trusted profile setting
   const routes = createRoutes({
     authorization: { isProtectedAdmin: () => false, policy: () => ({ view_instances: true }), trustedProfile, ownsContainer: (_req, item) => item.owner === 'alice' },
     hostIdQuery,
-    NetBoxClient: class { async list() { return [{ name: 'mine', owner: 'alice' }, { name: 'theirs', owner: 'bob' }]; } },
+    PaaShupClient: class { async list() { return [{ name: 'mine', owner: 'alice' }, { name: 'theirs', owner: 'bob' }]; } },
   });
   const res = mockResponse();
   await routes['GET /instances']({ query: { profile: 'prod', tag: 'other', netbox: 'attacker' } }, res);

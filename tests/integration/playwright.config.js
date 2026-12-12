@@ -1,7 +1,19 @@
 const { defineConfig, devices } = require("@playwright/test");
+const fs = require('node:fs');
+const path = require('node:path');
+const { parseEnv } = require('node:util');
+
+// Only load the Stripe key here; the existing integration settings continue
+// to come from the caller's environment as before.
+const localEnv = path.join(__dirname, '.env.integration');
+if (!process.env.STRIPE_INTEGRATION_TEST_KEY && fs.existsSync(localEnv)) {
+  const values = parseEnv(fs.readFileSync(localEnv, 'utf8'));
+  if (values.STRIPE_INTEGRATION_TEST_KEY) process.env.STRIPE_INTEGRATION_TEST_KEY = values.STRIPE_INTEGRATION_TEST_KEY;
+}
 
 module.exports = defineConfig({
   testDir: ".",
+  globalSetup: require.resolve('./wait-for-auth'),
   timeout: 120_000,
   reporter: process.env.CI ? [["github"], ["list"]] : [["list"]],
   expect: {

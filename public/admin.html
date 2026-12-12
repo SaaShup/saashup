@@ -88,6 +88,10 @@
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M16 11a4 4 0 1 0-8 0"></path><circle cx="12" cy="7" r="3"></circle><path d="M4 21a8 8 0 0 1 16 0"></path></svg></span>
           <span class="nav-label">Customers</span>
         </a>
+        <a href="#" class="menu nav-item" data-action="payments" id="menu_payments" title="Payments">
+          <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M3 10h18"></path></svg></span>
+          <span class="nav-label">Payments</span>
+        </a>
         <div class="nav-section-label">Help</div>
         <a href="#" class="menu nav-item" data-action="documentation" id="menu_documentation" title="Documentation">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg></span>
@@ -122,6 +126,7 @@
 
       <section class="toolbar" id="toolbar">
         <button type="button" class="btn btn-primary" id="testBtn">Test connection</button>
+        <button type="button" class="btn btn-primary hidden" id="testStripeBtn">Test Stripe account</button>
         <button type="button" class="btn btn-primary hidden" id="testEmailBtn">Test email</button>
         <button type="button" class="btn btn-danger hidden" id="deleteConfigBtn">Delete config</button>
         <button type="button" class="btn btn-danger hidden" id="deleteBrandingBtn">Delete branding</button>
@@ -154,6 +159,10 @@
               <label class="config-default hidden" id="configDefaultWrap">
                 <input type="checkbox" id="configDefaultInput">
                 <span>Visible</span>
+              </label>
+              <label class="config-default hidden" id="paymentToggleWrap">
+                <input type="checkbox" id="payment_required" name="payment_required" disabled>
+                <span>Payment</span>
               </label>
             </div>
             <p id="form-description">Save the URL and token used by the automation.</p>
@@ -201,15 +210,15 @@
               </label>
 
               <label class="field" data-field="netbox">
-                <span class="field-label">NetBox URL <span class="profile-help-btn" data-profile-help="netbox" role="button" tabindex="0" aria-label="Explain NetBox URL">?</span></span>
+                <span class="field-label">PaaShup URL <span class="profile-help-btn" data-profile-help="netbox" role="button" tabindex="0" aria-label="Explain PaaShup URL">?</span></span>
                 <input type="url" id="netbox" name="netbox" placeholder="https://cmdb.saashup.com">
               </label>
 
               <label class="field" data-field="token">
-                <span class="field-label">NetBox Token <span class="profile-help-btn" data-profile-help="token" role="button" tabindex="0" aria-label="Explain NetBox Token">?</span></span>
+                <span class="field-label">PaaShup Token <span class="profile-help-btn" data-profile-help="token" role="button" tabindex="0" aria-label="Explain PaaShup Token">?</span></span>
                 <div class="password-field">
                   <input type="password" id="token" name="token" autocomplete="off" placeholder="Token or nbt_key.secret">
-                  <button type="button" class="password-toggle" id="tokenToggle" aria-label="Show NetBox token" title="Show NetBox token" aria-pressed="false">
+                  <button type="button" class="password-toggle" id="tokenToggle" aria-label="Show PaaShup token" title="Show PaaShup token" aria-pressed="false">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"></path><circle cx="12" cy="12" r="3"></circle></svg>
                   </button>
                 </div>
@@ -359,6 +368,10 @@
               <label class="field" data-field="max_instances">
                 <span class="field-label">Max instances <span class="profile-help-btn" data-profile-help="max_instances" role="button" tabindex="0" aria-label="Explain max instances">?</span></span>
                 <input type="number" id="max_instances" name="max_instances" min="0" max="100" value="1">
+              </label>
+              <label class="field hidden" data-field="monthly_price">
+                <span class="field-label">Price per instance (€ / month)</span>
+                <input type="number" id="monthly_price" name="monthly_price" min="0" max="1000000" step="0.01" placeholder="Not set">
               </label>
 
               <label class="field" data-field="images_to_keep">
@@ -566,6 +579,19 @@
           </form>
         </div>
 
+        <div class="card environment-card hidden" id="paymentCard">
+          <div class="card-header"><div class="card-title-row"><div><h3>Payments</h3><p>Connect a Stripe account for future payment setup.</p></div></div></div>
+          <h4>Stripe account</h4>
+          <p id="stripe-status" role="status">Loading payment settings…</p>
+          <p>Enter a Stripe secret or restricted API key. SaaShup verifies it before saving. Use a test key while testing.</p>
+          <form id="stripe-settings-form">
+            <label class="field" for="stripe-secret"><span class="field-label">Stripe API key</span><input id="stripe-secret" type="password" autocomplete="off" required placeholder="sk_test_… or rk_test_…"></label>
+            <p>The existing key is never displayed. Enter a new key to replace it.</p>
+            <button class="btn btn-primary" type="submit">Save</button>
+          </form>
+          <p id="stripe-message" role="status" aria-live="polite"></p>
+        </div>
+
         <div class="card environment-card hidden" id="environmentCard">
           <div class="card-header">
             <div class="card-title-row">
@@ -676,6 +702,8 @@
             <button type="button" class="doc-nav-item" data-doc-view="upgrade" role="tab" aria-selected="false">Upgrading containers</button>
             <button type="button" class="doc-nav-item" data-doc-view="keycloak" role="tab" aria-selected="false">Keycloak automation</button>
             <button type="button" class="doc-nav-item" data-doc-view="authentication" role="tab" aria-selected="false">Authentication</button>
+            <button type="button" class="doc-nav-item" data-doc-view="mcp" role="tab" aria-selected="false">MCP and AI assistants</button>
+            <button type="button" class="doc-nav-item" data-doc-view="payments" role="tab" aria-selected="false">Payments</button>
             <p class="doc-search-empty hidden" id="docSearchEmpty">No results.</p>
           </div>
 
@@ -683,8 +711,8 @@
           <div class="doc-panel" data-doc-panel="getting-started">
             <h4>Profile and Template: the two core concepts</h4>
             <p>
-              A <strong>Profile</strong> (menu "Profiles") is the connection to a NetBox / PaaShup: think of it as a
-              <strong>manageable datacenter</strong>. It holds the NetBox URL, the token, and the options describing
+              A <strong>Profile</strong> (menu "Profiles") is the connection to a PaaShup: think of it as a
+              <strong>manageable datacenter</strong>. It holds the PaaShup URL, the token, and the options describing
               how that datacenter should be driven.
             </p>
             <p>
@@ -738,7 +766,7 @@
               external volume is imported the same as any other named volume, just its name and mount path).
               Private registry images (e.g. <code>ghcr.io/org/image:tag</code>) are parsed correctly as the image
               reference, but registry credentials are never part of the import — they are configured separately,
-              at the PaaShup/NetBox host level.
+              at the PaaShup host level.
             </p>
             <p>
               Once a profile and at least one template are ready, the operations (Create, Upgrade, Operate,
@@ -747,7 +775,7 @@
             <h4>The profile tag</h4>
             <p>
               The <strong>tag</strong> set on the profile (field "tag") must be present on the Docker hosts on the
-              PaaShup / NetBox side. It is used to scope exactly which machines this application should be managed
+              PaaShup side. It is used to scope exactly which machines this application should be managed
               on: that same tag is what selects the hosts during upgrades and determines the order in which
               instances are created.
             </p>
@@ -871,6 +899,79 @@ APP_OWNER_EMAIL=owner@example.com</code></pre>
             <p>With <code>wait: true</code>, SaaShup waits for completion and may return <code>{"status":"finished"}</code>. Without it, the operation normally runs asynchronously and returns HTTP 202 with <code>{"status":"requested"}</code>. Remove the token from your shell when finished with <code>unset TOKEN</code>.</p>
           </div>
 
+          <div class="doc-panel hidden" data-doc-panel="mcp">
+            <h4>SaaShup MCP</h4>
+            <p>MCP (Model Context Protocol) lets a compatible AI assistant use SaaShup tools to answer questions and perform actions on your behalf. Ask it to list your instances, check a template, or restart an instance you own.</p>
+            <p>Tools follow the permissions of the signed-in user. Administrators can access additional configuration, deployment and bulk operation tools. Some actions can change or delete resources; review requests before allowing an assistant to act.</p>
+
+            <h4>What you can do</h4>
+            <ul>
+              <li>List your instances and enrolled templates and inspect their status.</li>
+              <li>Start, stop, restart or delete an instance you own, or manage your enrolled templates.</li>
+              <li>As an administrator, use additional tools for profiles, templates, deployments and upgrades.</li>
+            </ul>
+            <p>For example, ask: <em>“List my SaaShup instances and their status.”</em></p>
+
+            <h4>MCP server address</h4>
+            <label class="field" for="mcpServerUrl"><span class="field-label">SaaShup MCP URL</span><input id="mcpServerUrl" type="text" readonly value="/mcp"></label>
+            <button type="button" class="btn btn-secondary" data-copy-mcp-url>Copy MCP address</button>
+            <p>Use a publicly reachable HTTPS address for cloud assistants. A local address such as <code>localhost</code> is only available to clients on the same machine or through a suitable tunnel.</p>
+
+            <h4>Connect an AI assistant</h4>
+            <p>Choose your assistant below. Availability depends on your plan, workspace settings and compatibility with your Keycloak client configuration.</p>
+            <details class="mcp-install-card" open>
+              <summary><span><strong>Install on Claude</strong><small>Connect a custom MCP server</small></span></summary>
+              <div class="mcp-install-body">
+                <ol class="mcp-steps">
+                  <li>Copy the SaaShup MCP address above and make sure Claude can reach it.</li>
+                  <li>In Claude, open <strong>Settings → Connectors</strong> and add a custom connector.</li>
+                  <li>Enter the SaaShup address and sign in through Keycloak if the connector supports your Keycloak configuration.</li>
+                  <li>Connect the server, enable its tools in a conversation, and review the available permissions.</li>
+                  <li>Try asking: <strong>“List my SaaShup instances and their status.”</strong></li>
+                </ol>
+                <p class="mcp-install-note">Setup options may vary. See the <a href="https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp" target="_blank" rel="noopener noreferrer">Claude custom connector guide</a>.</p>
+              </div>
+            </details>
+            <details class="mcp-install-card" open>
+              <summary><span><strong>Install on ChatGPT</strong><small>Connect a custom MCP server</small></span></summary>
+              <div class="mcp-install-body">
+                <ol class="mcp-steps">
+                  <li>Copy the SaaShup MCP address above and make sure ChatGPT can reach it.</li>
+                  <li>In ChatGPT settings, open the apps or connectors section and create a custom MCP connection.</li>
+                  <li>Enter a name and the SaaShup address, then sign in through Keycloak if the connector supports your Keycloak configuration.</li>
+                  <li>Connect the server, select it in a conversation, and review the available permissions.</li>
+                  <li>Try asking: <strong>“List my SaaShup instances and their status.”</strong></li>
+                </ol>
+                <p class="mcp-install-note">Setup options may vary. See the <a href="https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt" target="_blank" rel="noopener noreferrer">ChatGPT custom MCP guide</a>.</p>
+              </div>
+            </details>
+            <p>The built-in SaaShup assistant is also available from the account menu and uses your existing browser session.</p>
+          </div>
+
+          <div class="doc-panel hidden" data-doc-panel="payments">
+            <h4>Payments at a glance</h4>
+            <p>Connect Stripe, enable Payment on a profile, and set a monthly price for its templates. Buyers can then add a card and see the price before requesting an instance. SaaShup records usage and displays estimates; <strong>it does not yet create invoices or charge cards automatically</strong>.</p>
+
+            <h4>1. Connect Stripe</h4>
+            <p>In <strong>Customers → Payments</strong>, enter a Stripe secret or restricted API key and select <strong>Save</strong>. SaaShup verifies the account before saving it. The connected badge shows the account and whether it is in test or live mode. Use <strong>Test Stripe account</strong> to check the connection. Connecting and managing Stripe requires an authenticated administrator.</p>
+            <p>For local testing, use a Stripe test-mode key and Stripe test card details. Test and live modes have separate customers and payment methods. A restricted key must have the permissions needed to manage customers, Checkout setup sessions and payment methods, in addition to reading the account.</p>
+
+            <h4>2. Enable payment and set prices</h4>
+            <p>In <strong>Profiles</strong>, select a profile and turn on <strong>Payment</strong> next to Visible, then save. A Stripe account must be connected first. In <strong>Template</strong>, select that profile and enter the <strong>Price per instance (€ / month)</strong> for each template. Buyers see this price when choosing a template.</p>
+            <p>Orders for a payment-enabled profile require a verified, unexpired default card and complete billing details. If the payment status cannot be verified, the order is blocked.</p>
+
+            <h4>3. Buyer payment methods</h4>
+            <p>Signed-in buyers can open <strong>Payment methods</strong> from their account menu to add cards through Stripe, choose a default, update billing details and remove cards. Card setup is confirmed with Stripe on the server. Card numbers are handled by Stripe; SaaShup displays only details such as brand and last four digits.</p>
+            <p>A buyer can remove the last card only when the instance inventory confirms that no active instances remain. Card removal and instance creation are coordinated so they cannot run at the same time. The <strong>Customers</strong> list shows the customer’s payment status.</p>
+
+            <h4>4. Upcoming bill and billing history</h4>
+            <p>For each UTC calendar month, SaaShup records the first successful daily check of running instances in payment-enabled profiles. For each profile and template, the estimate keeps the highest count seen in those checks and multiplies it by the full monthly template price. For example, counts of 2, 1 and 3 give a peak of 3; at €10 per instance per month, the estimate is €30. The peak resets next month.</p>
+            <p>The buyer’s Payment methods page shows the current month’s estimate and recorded estimates for previous months. The period ends on the first day of the next month. Missing checks are flagged: instances running only between checks can be missed, and the actual peak may be higher. A template price change observed within the month requires review. Estimates exclude tax and are not invoices or payment history.</p>
+
+            <h4>Where payment information is stored</h4>
+            <p>Stripe securely stores card and billing details. SaaShup does not store your card details.</p>
+          </div>
+
           <div class="doc-panel hidden" data-doc-panel="keycloak">
             <h4>Why redirect URLs matter</h4>
             <p>
@@ -892,7 +993,7 @@ APP_OWNER_EMAIL=owner@example.com</code></pre>
               The Keycloak server used for this automation is <strong>provided by Saashup</strong>. To use it, it
               must be linked from Paashup: <strong>Paashup → Keycloak → Servers</strong>. This automation is
               therefore only available when Paashup is used as the datacenter backing a profile — it is
-              <strong>not available when the profile is backed by NetBox</strong>.
+              <strong>not available when the profile is backed by PaaShup</strong>.
             </p>
             <h4>Keycloak automation via labels</h4>
             <p>
@@ -1134,6 +1235,7 @@ https://your-domain.example/registry-webhook/&lt;config-profile&gt;?secret=&lt;s
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/node-vibrant@3.2.1-alpha.1/dist/vibrant.min.js" integrity="sha384-d5HTGYQv92nRpLgKtdNQzKHi2cyioHH+IPjGED83aysiFwcF9yn/mw7i4o1xcZqh" crossorigin="anonymous"></script>
+  <script src="js/payment-settings.js"></script>
   <script src="js/main.js"></script>
   <script src="js/version.js"></script>
 </body>

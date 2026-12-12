@@ -14,7 +14,7 @@ services:
     restart: unless-stopped
 
   paashup:
-    image: ghcr.io/saashup/paashup:2.9.0
+    image: ghcr.io/saashup/paashup:2.24.0
     container_name: integration-paashup
     environment:
       PB_MIGRATE: 1
@@ -27,7 +27,7 @@ services:
   smtp:
     build:
       context: ./smtp-sink
-    image: saashup-smtp-sink:integration
+    image: saashup/integration-smtp:integration
     container_name: integration-smtp
     ports:
       - "${INTEGRATION_SMTP_PORT:-587}:587"
@@ -52,14 +52,23 @@ services:
       - agent
   
   keycloak:
-    image: quay.io/keycloak/keycloak:26.6
+    image: ghcr.io/saashup/keycloak:v1.4.0
     container_name: integration-keycloak
-    command: start-dev --import-realm --hostname http://localhost:${INTEGRATION_KEYCLOAK_PORT:-8083} --http-port ${INTEGRATION_KEYCLOAK_PORT:-8083}
+    labels:
+      traefik.enable: "false"
+    entrypoint: ["/bin/bash", "-c", "mkdir -p /opt/keycloak/data/import && cp /tmp/integration-realm.json /opt/keycloak/data/import/integration-realm-realm.json && exec /opt/keycloak/paashup/entrypoint.sh \"$$@\"", "--"]
+    command: start-dev --hostname http://localhost:${INTEGRATION_KEYCLOAK_PORT:-8083} --http-port ${INTEGRATION_KEYCLOAK_PORT:-8083}
     environment:
       KEYCLOAK_ADMIN: admin
       KEYCLOAK_ADMIN_PASSWORD: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HTTP_RELATIVE_PATH: /
+      BASE_DOMAIN: localhost
+      GRAFANA_OIDC_CLIENT_SECRET: integration-only
+      SAASHUP_OIDC_CLIENT_SECRET: integration-only
+      PAASBOX_OIDC_CLIENT_SECRET: integration-only
     volumes:
-      - ./keycloak-realm.json:/opt/keycloak/data/import/realm.json:ro
+      - ./keycloak-realm.json:/tmp/integration-realm.json:ro
     ports:
       - "${INTEGRATION_KEYCLOAK_PORT:-8083}:${INTEGRATION_KEYCLOAK_PORT:-8083}"
       - "${INTEGRATION_APP_PORT:-3000}:1880"
@@ -68,7 +77,7 @@ services:
     network_mode: service:keycloak
     build:
       context: ../..
-    image: saashup:integration
+    image: saashup/integration-app:integration
     container_name: integration-saashup
     environment:
       APP_OWNER_EMAIL: contact@saashup.com

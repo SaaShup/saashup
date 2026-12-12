@@ -48,6 +48,7 @@ const restartInstanceBtn = document.getElementById("restartInstanceBtn");
 const deleteInstanceBtn = document.getElementById("deleteInstanceBtn");
 const deleteImageBtn = document.getElementById("deleteImageBtn");
 const testBtn = document.getElementById("testBtn");
+const testStripeBtn = document.getElementById("testStripeBtn");
 const testEmailBtn = document.getElementById("testEmailBtn");
 const deleteConfigBtn = document.getElementById("deleteConfigBtn");
 const deleteBrandingBtn = document.getElementById("deleteBrandingBtn");
@@ -62,6 +63,8 @@ const templateCreatorEmailWrap = document.getElementById("templateCreatorEmailWr
 const templateCreatorEmail = document.getElementById("templateCreatorEmail");
 const configDefaultWrap = document.getElementById("configDefaultWrap");
 const configDefaultInput = document.getElementById("configDefaultInput");
+const paymentToggleWrap = document.getElementById("paymentToggleWrap");
+let stripeConfiguredForProfile = false;
 const loadTemplateBtn = document.getElementById("loadTemplateBtn");
 const orderTemplateBtn = document.getElementById("orderTemplateBtn");
 const saveTemplateBtn = document.getElementById("saveTemplateBtn");
@@ -153,8 +156,11 @@ const docViewButtons = Array.from(document.querySelectorAll("[data-doc-view]"));
 const docPanels = Array.from(document.querySelectorAll("[data-doc-panel]"));
 const docSearchInput = document.getElementById("docSearchInput");
 const docSearchEmpty = document.getElementById("docSearchEmpty");
+const mcpServerUrl = document.getElementById("mcpServerUrl");
+if (mcpServerUrl) mcpServerUrl.setAttribute("value", `${window.location.origin}/mcp`);
 const docPanelOriginalHtml = new Map();
 const environmentCard = document.getElementById("environmentCard");
+const paymentCard = document.getElementById("paymentCard");
 const environmentSummary = document.getElementById("environmentSummary");
 const environmentList = document.getElementById("environmentList");
 const refreshEnvironmentBtn = document.getElementById("refreshEnvironmentBtn");
@@ -254,7 +260,7 @@ const sidebarCollapsedStorageKey = "sidebar_collapsed";
 const profileFieldHelp = {
   config_profile: {
     title: "Config profile",
-    body: "Selects which saved NetBox connection and deployment defaults are used by create, upgrade, refresh, operate and delete actions.",
+    body: "Selects which saved PaaShup connection and deployment defaults are used by create, upgrade, refresh, operate and delete actions.",
   },
   config_name: {
     title: "Profile name",
@@ -265,16 +271,16 @@ const profileFieldHelp = {
     body: "Stores the customer or organization name shown in exported configuration and shared profile data.",
   },
   netbox: {
-    title: "NetBox URL",
-    body: "The base URL of the NetBox instance that stores Docker hosts, images, containers, volumes and Cloudflare DNS records.",
+    title: "PaaShup URL",
+    body: "The base URL of the PaaShup instance that stores Docker hosts, images, containers, volumes and Cloudflare DNS records.",
   },
   token: {
-    title: "NetBox Token",
-    body: "The API token used to read and update NetBox data for this profile. v1 tokens and v2 nbt_ tokens are both supported.",
+    title: "PaaShup Token",
+    body: "The API token used to read and update PaaShup data for this profile. v1 tokens and v2 nbt_ tokens are both supported.",
   },
   proxy: {
     title: "Proxy URL",
-    body: "Optional HTTP proxy used by the server when it connects to NetBox. Leave it empty when direct access is available.",
+    body: "Optional HTTP proxy used by the server when it connects to PaaShup. Leave it empty when direct access is available.",
   },
   domain: {
     title: "Domain",
@@ -282,7 +288,7 @@ const profileFieldHelp = {
   },
   tag: {
     title: "Tag",
-    body: "Filters Docker hosts and image lookups to the matching NetBox tag, so each profile can target a specific environment or host group.",
+    body: "Filters Docker hosts and image lookups to the matching PaaShup tag, so each profile can target a specific environment or host group.",
   },
   max_instances: {
     title: "Max instances",
@@ -378,7 +384,7 @@ const profileFieldHelp = {
   },
   image: {
     title: "Image name",
-    body: "The Docker image name used to find containers or available versions in NetBox, for example saashup/app.",
+    body: "The Docker image name used to find containers or available versions in PaaShup, for example saashup/app.",
   },
   oldversion: {
     title: "Old version",
@@ -410,7 +416,7 @@ const profileFieldHelp = {
   },
 };
 
-const configFields = ["config_profile", "config_name", "customer_name", "netbox", "token", "proxy", "domain", "tag", "enrollment_limit", "owner_env_var", "cloudflare_filter", "parallel_upgrade", "smtp_config", "profile_branding"];
+const configFields = ["config_profile", "config_name", "customer_name", "netbox", "token", "proxy", "domain", "tag", "enrollment_limit", "owner_env_var", "cloudflare_filter", "parallel_upgrade", "smtp_config", "profile_branding", "payment_required"];
 
 function isCreateFormAction(action = currentAction) {
   return action === "create" || action === "template";
@@ -440,10 +446,10 @@ const actions = {
     method: "get",
     menu: "menu_config",
     title: "Config",
-    description: "Save the NetBox URL, token, optional proxy, domain and host tag used by the automation.",
+    description: "Save the PaaShup URL, token, optional proxy, domain and host tag used by the automation.",
     submitLabel: "Save config",
     buttonClass: "btn btn-primary",
-    fields: ["config_profile", "config_name", "customer_name", "netbox", "token", "proxy", "domain", "tag", "enrollment_limit", "owner_env_var", "cloudflare_filter", "parallel_upgrade", "smtp_config", "profile_branding"],
+    fields: ["config_profile", "config_name", "customer_name", "netbox", "token", "proxy", "domain", "tag", "enrollment_limit", "owner_env_var", "cloudflare_filter", "parallel_upgrade", "smtp_config", "profile_branding", "payment_required"],
   },
   branding: {
     endpoint: "/admin/brandings",
@@ -473,7 +479,7 @@ const actions = {
     description: "Create and manage reusable instance templates.",
     submitLabel: "Create instance",
     buttonClass: "btn btn-primary",
-    fields: ["config_profile", "network", "traefik", "logging", "healthcheck", "max_instances", "images_to_keep", "registry_webhook_secret", "image", "version", "env_vars", "labels", "ports", "volumes", "binds"],
+    fields: ["config_profile", "network", "traefik", "logging", "healthcheck", "max_instances", "monthly_price", "images_to_keep", "registry_webhook_secret", "image", "version", "env_vars", "labels", "ports", "volumes", "binds"],
   },
   workflow: {
     endpoint: "",
@@ -515,6 +521,16 @@ const actions = {
     buttonClass: "btn btn-primary",
     fields: [],
   },
+  payments: {
+    endpoint: "/admin/payment-settings",
+    method: "get",
+    menu: "menu_payments",
+    title: "Payments",
+    description: "Connect a Stripe account.",
+    submitLabel: "",
+    buttonClass: "btn btn-primary",
+    fields: [],
+  },
   users: {
     endpoint: "/admin/users",
     method: "get",
@@ -540,7 +556,7 @@ const actions = {
     method: "post",
     menu: "menu_refresh_hosts",
     title: "Refresh Docker hosts",
-    description: "Request a refresh for each Docker host in the selected NetBox config.",
+    description: "Request a refresh for each Docker host in the selected PaaShup config.",
     submitLabel: "Refresh hosts",
     buttonClass: "btn btn-primary",
     fields: ["config_profile"],
@@ -1103,7 +1119,14 @@ function plainObject(value) {
 }
 
 function storedProfiles() {
-  return parseProfiles(localStorage.getItem("config_profiles"));
+  const profiles = parseProfiles(localStorage.getItem("config_profiles"));
+  for (const profile of Object.values(profiles)) {
+    if (profile && typeof profile === "object") {
+      if (profile.token) profile.token_configured = true;
+      delete profile.token;
+    }
+  }
+  return profiles;
 }
 
 function smtpConfigValue(profile = {}) {
@@ -1131,13 +1154,20 @@ function normalizedProfileForSync(profile = {}) {
     smtp_config: smtpConfigValue(profile),
     saashup_visible: profile.saashup_visible === true || profile.saashup_default === true,
     branding: profile.branding || "",
+    payment_required: profile.payment_required === true,
   };
+}
+
+function profileTokenInputValue() {
+  const input = field("token");
+  if (!input) return "";
+  return input.value === input.dataset.savedTokenHint ? "" : input.value;
 }
 
 function currentProfileFieldValues() {
   return {
     netbox: fieldValue("netbox"),
-    token: fieldValue("token"),
+    token: profileTokenInputValue(),
     proxy: fieldValue("proxy"),
     domain: fieldValue("domain"),
     tag: fieldValue("tag"),
@@ -1147,22 +1177,23 @@ function currentProfileFieldValues() {
     parallel_upgrade: fieldChecked("parallel_upgrade", false),
     smtp_config: fieldValue("smtp_config"),
     saashup_visible: Boolean(configDefaultInput?.checked),
+    payment_required: fieldChecked("payment_required", false),
     branding: fieldValue("profile_branding"),
   };
 }
 
-function normalizedProfileNetBoxUrl(value) {
+function normalizedProfilePaaShupUrl(value) {
   return String(value || "").trim().replace(/\/+$/, "").toLowerCase();
 }
 
 function duplicateProfileScopeName(profileName, netbox, tag) {
-  const normalizedNetbox = normalizedProfileNetBoxUrl(netbox);
+  const normalizedPaashup = normalizedProfilePaaShupUrl(netbox);
   const normalizedTag = String(tag || "").trim().toLowerCase();
-  if (!normalizedNetbox || !normalizedTag) return "";
+  if (!normalizedPaashup || !normalizedTag) return "";
 
   return Object.entries(configProfiles).find(([name, profile]) => (
     name !== profileName
-    && normalizedProfileNetBoxUrl(profile.netbox) === normalizedNetbox
+    && normalizedProfilePaaShupUrl(profile.netbox) === normalizedPaashup
     && String(profile.tag || "").trim().toLowerCase() === normalizedTag
   ))?.[0] || "";
 }
@@ -1665,6 +1696,26 @@ function updateConfigDefaultControl() {
   configDefaultInput.disabled = false;
   configDefaultInput.title = "Show this profile on public pages.";
   configDefaultWrap.classList.toggle("hidden", currentAction !== "config");
+  paymentToggleWrap?.classList.toggle("hidden", currentAction !== "config");
+}
+
+function updatePaymentToggleAvailability() {
+  const input = field("payment_required");
+  if (!input) return;
+  input.disabled = !stripeConfiguredForProfile && !input.checked;
+  input.title = stripeConfiguredForProfile ? "Require payment setup for this profile" : "Configure a Stripe account in Payments first";
+  if (paymentToggleWrap) paymentToggleWrap.title = input.title;
+}
+
+async function refreshPaymentToggleAvailability() {
+  stripeConfiguredForProfile = false;
+  updatePaymentToggleAvailability();
+  try {
+    const response = await fetch("/admin/payment-settings", { cache: "no-store" });
+    const data = response.ok ? await response.json() : {};
+    stripeConfiguredForProfile = data.configured === true;
+  } catch { /* Leave the toggle disabled when settings cannot be checked. */ }
+  updatePaymentToggleAvailability();
 }
 
 function markVisibleConfig(profileName) {
@@ -1714,7 +1765,8 @@ function profileCredentials(name = currentConfigProfile) {
   return {
     profile: name,
     netbox: profile.netbox || "",
-    token: profile.token || "",
+    token: "",
+    token_hint: profile.token_hint || "",
     proxy: profile.proxy || "",
     netbox_configured: Boolean(profile.netbox || profile.netbox_configured),
     token_configured: Boolean(profile.token || profile.token_configured),
@@ -1728,10 +1780,11 @@ function profileCredentials(name = currentConfigProfile) {
     smtp_config: smtpConfigValue(profile),
     smtp_configured: Boolean(profile.smtp_config || profile.smtp_configured),
     branding: profile.branding || "",
+    payment_required: profile.payment_required === true,
   };
 }
 
-function profileHasNetBoxCredentials(credentials = selectedProfileCredentials()) {
+function profileHasPaaShupCredentials(credentials = selectedProfileCredentials()) {
   return Boolean((credentials.netbox && credentials.token) || (credentials.netbox_configured && credentials.token_configured));
 }
 
@@ -2410,7 +2463,19 @@ function applyProfileToFields(name = currentConfigProfile, { syncNetwork = true 
   setFieldValue("config_name", currentConfigProfile);
   setFieldValue("customer_name", savedConfig.customer_name || "");
   setFieldValue("netbox", credentials.netbox);
-  setFieldValue("token", credentials.token);
+  const tokenInput = field("token");
+  if (tokenInput) {
+    const savedHint = credentials.token_configured ? `********${credentials.token_hint || ""}` : "";
+    tokenInput.dataset.savedTokenHint = savedHint;
+    tokenInput.value = savedHint;
+    tokenInput.placeholder = credentials.token_configured ? "Enter a new token to replace the saved token" : "Enter PaaShup token";
+    tokenInput.type = "password";
+    tokenToggle?.setAttribute("aria-pressed", "false");
+    tokenToggle?.setAttribute("aria-label", "Show PaaShup token");
+    if (tokenToggle) tokenToggle.title = "Show PaaShup token";
+  }
+  setFieldValue("payment_required", credentials.payment_required);
+  updatePaymentToggleAvailability();
   setFieldValue("proxy", credentials.proxy);
   setFieldValue("domain", credentials.domain);
   setFieldValue("tag", credentials.tag);
@@ -2430,6 +2495,7 @@ function applyProfileToFields(name = currentConfigProfile, { syncNetwork = true 
   updateTestEmailVisibility();
   updateConfigDefaultControl();
   updateTestConnectionButtonLabel();
+  updateMonthlyPriceVisibility();
 }
 
 function currentSmtpConfigValue() {
@@ -2776,18 +2842,18 @@ async function refreshImageReport() {
     setNotice("Image report loaded", "success");
   } catch {
     reportSummary?.classList.add("is-error");
-    if (reportTableBody) reportTableBody.innerHTML = '<tr><td colspan="4">Report failed. Check the selected config and NetBox connection.</td></tr>';
+    if (reportTableBody) reportTableBody.innerHTML = '<tr><td colspan="4">Report failed. Check the selected config and PaaShup connection.</td></tr>';
     setNotice("Image report failed", "error");
   } finally {
     refreshReportBtn.disabled = false;
   }
 }
 
-function renderUsersTable(rows) {
+function renderUsersTable(rows, paymentStatuses = {}) {
   if (!usersTableBody) return;
 
   if (!rows.length) {
-    usersTableBody.innerHTML = '<tr><td colspan="5">No known customers yet. Customers appear here once they own at least one instance, or once a limit is set for them.</td></tr>';
+    usersTableBody.innerHTML = '<tr><td colspan="5">No known customers yet. Customers appear here when they own an instance, have a limit, or set up a payment account.</td></tr>';
     return;
   }
 
@@ -2806,7 +2872,9 @@ function renderUsersTable(rows) {
     let userCell = "";
     if (!userCellRendered.has(row.user)) {
       userCellRendered.add(row.user);
-      userCell = `<td rowspan="${userRowSpans.get(row.user)}" style="vertical-align: middle; border-right: 1px solid var(--border);">${escapeHtml(row.user)}</td>`;
+      const paymentStatus = paymentStatuses[row.user];
+      const badge = paymentStatus === "ready" ? '<span class="customer-payment-badge" title="Verified default card and billing details are ready">Payment ready</span>' : paymentStatus === "unknown" ? '<span class="customer-payment-badge customer-payment-unknown" title="Payment status could not be verified">Payment status unknown</span>' : '<span class="customer-payment-badge customer-payment-incomplete" title="A verified default card and complete billing details are required">Payment setup incomplete</span>';
+      userCell = `<td rowspan="${userRowSpans.get(row.user)}" style="vertical-align: middle; border-right: 1px solid var(--border);">${escapeHtml(row.user)}${badge}</td>`;
     }
 
     return `
@@ -2859,7 +2927,7 @@ async function loadUsers({ silent = false } = {}) {
     const response = await fetch("/admin/users", { headers: { Accept: "application/json" } });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
-    renderUsersTable(Array.isArray(data?.users) ? data.users : []);
+    renderUsersTable(Array.isArray(data?.users) ? data.users : [], data?.payment_statuses || {});
   } catch {
     if (!silent) usersTableBody.innerHTML = '<tr><td colspan="5">Failed to load customers.</td></tr>';
     setNotice("Loading customers failed", "error");
@@ -3787,6 +3855,7 @@ function renderCatalogItems(items = catalogCards, limit = catalogLimit) {
             <div>
               <p class="catalog-card-title">${title}</p>
               <p class="catalog-card-image">${escapeHtml(catalogImageVersion(item))}</p>
+              ${item.payment_required ? `<p class="catalog-card-price">${escapeHtml(monthlyPriceText(item.monthly_price_cents))}</p>` : ""}
               <p class="catalog-card-detail">
                 <span>${escapeHtml(profile)}</span>
                 <span>${escapeHtml(catalogSourceLabel(item?.source))}</span>
@@ -4207,7 +4276,7 @@ function setAction(actionName, { skipAutoRefresh = false } = {}) {
   exportConfigBtn?.classList.toggle("hidden", actionName !== "config");
   importConfigBtn?.classList.toggle("hidden", actionName !== "config");
   clearCacheBtn?.classList.toggle("hidden", actionName !== "config");
-  clearBtn?.classList.toggle("hidden", actionName === "config" || actionName === "environment" || actionName === "report" || actionName === "workflow" || actionName === "users" || actionName === "documentation");
+  clearBtn?.classList.toggle("hidden", actionName === "config" || actionName === "environment" || actionName === "report" || actionName === "workflow" || actionName === "users" || actionName === "payments" || actionName === "documentation");
   dockerRunBtn?.classList.toggle("hidden", actionName !== "template");
   templateSelect?.classList.toggle("hidden", actionName !== "template");
   if (isCreateFormAction(actionName)) syncTemplateActions();
@@ -4225,16 +4294,20 @@ function setAction(actionName, { skipAutoRefresh = false } = {}) {
   deleteImageBtn?.classList.toggle("hidden", actionName !== "delete");
   refreshInstancesBtn?.classList.toggle("hidden", isCreateFormAction(actionName));
   if (refreshInstancesBtn && isCreateFormAction(actionName)) refreshInstancesBtn.disabled = true;
-  formCard?.classList.toggle("hidden", actionName === "environment" || actionName === "report" || actionName === "workflow" || actionName === "users" || actionName === "documentation");
+  formCard?.classList.toggle("hidden", actionName === "environment" || actionName === "report" || actionName === "workflow" || actionName === "users" || actionName === "payments" || actionName === "documentation");
   environmentCard?.classList.toggle("hidden", actionName !== "environment");
+  paymentCard?.classList.toggle("hidden", actionName !== "payments");
   reportCard?.classList.toggle("hidden", actionName !== "report");
   workflowCard?.classList.toggle("hidden", actionName !== "workflow");
   usersCard?.classList.toggle("hidden", actionName !== "users");
   documentationCard?.classList.toggle("hidden", actionName !== "documentation");
   testBtn?.classList.toggle("hidden", actionName === "documentation");
+  testStripeBtn?.classList.toggle("hidden", actionName !== "payments");
   logsCard?.classList.toggle("hidden", actionName === "documentation");
   toolbar?.classList.toggle("hidden", actionName === "documentation");
   if (actionName === "users") loadUsers();
+  if (actionName === "payments") window.loadPaymentSettings?.();
+  if (actionName === "config") refreshPaymentToggleAvailability();
 
   const visibleFields = new Set(config.fields);
 
@@ -4247,6 +4320,7 @@ function setAction(actionName, { skipAutoRefresh = false } = {}) {
       control.disabled = !visible;
     });
   });
+  updateMonthlyPriceVisibility();
   syncLoggingControls();
   syncHealthcheckControls();
 
@@ -5100,7 +5174,7 @@ function looksLikeWorkflowRecord(value) {
 
 function normalizeCreateTemplates(templates) {
   const entries = Object.entries(plainObject(templates));
-  if (isOrderPage && entries.length && entries.every(([, template]) => isTemplateRecord(template) && Object.keys(template).every((key) => key === 'config_profile'))) {
+  if (isOrderPage && entries.length && entries.every(([, template]) => isTemplateRecord(template) && Object.keys(template).every((key) => ['config_profile', 'payment_required', 'monthly_price_cents'].includes(key)))) {
     return Object.fromEntries(entries.filter(([name]) => name.trim() && !templateCatalogReservedKeys.has(name.trim().toLowerCase())).map(([name, template]) => [name, normalizeCreateTemplate(template)]));
   }
   const normalizedStrict = Object.fromEntries(
@@ -5602,6 +5676,19 @@ function prepareBindReadOnlyForFormData() {
   };
 }
 
+function updateMonthlyPriceVisibility() {
+  const wrapper = document.querySelector('[data-field="monthly_price"]');
+  if (!wrapper) return;
+  const visible = currentAction === "template" && profileCredentials(currentConfigProfile).payment_required === true;
+  wrapper.classList.toggle("hidden", !visible);
+  const input = wrapper.querySelector("input");
+  if (input) input.disabled = !visible;
+}
+
+function monthlyPriceText(cents) {
+  return Number.isSafeInteger(cents) && cents >= 0 ? `${new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" }).format(cents / 100)} per instance / month` : "Price not set";
+}
+
 function currentCreateTemplate() {
   const credentials = selectedProfileCredentials();
   const existingTemplate = createTemplates[selectedTemplateName()] || {};
@@ -5616,6 +5703,7 @@ function currentCreateTemplate() {
     all_hosts: existingTemplate.all_hosts ?? false,
     saashup_enabled: existingTemplate.saashup_enabled ?? true,
     max_instances: normalizeMaxInstances(fieldValue("max_instances")),
+    ...(profileCredentials(credentials.profile).payment_required ? (fieldValue("monthly_price").trim() === "" ? {} : { monthly_price_cents: Math.round(Number(fieldValue("monthly_price")) * 100) }) : (Number.isSafeInteger(existingTemplate.monthly_price_cents) ? { monthly_price_cents: existingTemplate.monthly_price_cents } : {})),
     images_to_keep: normalizeImagesToKeep(fieldValue("images_to_keep")),
     registry_webhook_secret: registryWebhookSecretValue(),
     network: fieldValue("network"),
@@ -5669,6 +5757,7 @@ function applyCreateTemplate(template) {
   setFieldValue("all_hosts", template.all_hosts ?? false);
   setFieldValue("saashup_enabled", template.saashup_enabled ?? true);
   setFieldValue("max_instances", templateMaxInstancesValue(template));
+  setFieldValue("monthly_price", Number.isSafeInteger(template.monthly_price_cents) ? (template.monthly_price_cents / 100).toFixed(2) : "");
   setFieldValue("images_to_keep", templateImagesToKeepValue(template));
   setFieldValue("registry_webhook_secret", template.registry_webhook_secret || template.dockerhub_webhook_secret || "");
   applyRegistryDefaultSecret();
@@ -5705,6 +5794,11 @@ async function saveCreateTemplate() {
   const name = (prompt("Template name", suggested) || "").trim();
   if (!name) return;
 
+  const priceInput = field("monthly_price");
+  if (priceInput && !priceInput.disabled && !priceInput.validity.valid) {
+    priceInput.reportValidity();
+    return;
+  }
   const template = currentCreateTemplate();
   const owner = templateNameOwnedByOtherProfile(name, template.config_profile);
   if (owner) {
@@ -5907,6 +6001,12 @@ async function applyOrderTemplate({ reveal = true } = {}) {
     } catch {}
   }
 
+  const priceElement = document.getElementById("orderPrice");
+  if (priceElement) {
+    const paid = entry.template.payment_required === true || profileCredentials(orderTemplateProfile).payment_required === true;
+    priceElement.classList.toggle("hidden", !paid);
+    priceElement.textContent = paid ? `${monthlyPriceText(entry.template.monthly_price_cents)}. Automatic billing is not yet active.` : "";
+  }
   if (reveal) showOrderActions();
   const templateDnsPath = dnsParts(entry.template.dns_name).path;
   applyCreateTemplate(entry.template);
@@ -6282,16 +6382,16 @@ async function test() {
 
   if (!netbox || !token) {
     const refreshedCredentials = selectedProfileCredentials();
-    if (profileHasNetBoxCredentials(refreshedCredentials)) {
+    if (profileHasPaaShupCredentials(refreshedCredentials)) {
       netbox = netbox || "";
       token = token || "";
       proxy = proxy || "";
     }
   }
 
-  if ((!netbox || !token) && !profileHasNetBoxCredentials(selectedProfileCredentials())) {
+  if ((!netbox || !token) && !profileHasPaaShupCredentials(selectedProfileCredentials())) {
     setTestButtonState("error");
-    setNotice("Save NetBox URL and token for this profile first", "error");
+    setNotice("Save PaaShup URL and token for this profile first", "error");
     return;
   }
 
@@ -6394,7 +6494,7 @@ async function saveConfig() {
   const profile = (fieldValue("config_name") || fieldValue("config_profile") || "").trim();
   const customer_name = fieldValue("customer_name").trim();
   const netbox = fieldValue("netbox");
-  const token = fieldValue("token");
+  const token = profileTokenInputValue();
   const proxy = fieldValue("proxy");
   const domain = normalizeDomain(fieldValue("domain"));
   const tag = fieldValue("tag").trim();
@@ -6405,16 +6505,17 @@ async function saveConfig() {
   const smtp_config = fieldValue("smtp_config");
   const saashup_visible = Boolean(configDefaultInput?.checked);
   const branding = fieldValue("profile_branding").trim();
+  const payment_required = fieldChecked("payment_required", false);
   const existingCredentials = profileCredentials(profile);
-  const hasExistingNetBoxCredentials = profileHasNetBoxCredentials(existingCredentials);
+  const hasExistingPaaShupCredentials = profileHasPaaShupCredentials(existingCredentials);
 
   if (!profile) {
     setNotice("Profile name is required", "error");
     return;
   }
 
-  if ((!netbox || !token) && !hasExistingNetBoxCredentials) {
-    setNotice("NetBox URL and token are required", "error");
+  if ((!netbox || !token) && !hasExistingPaaShupCredentials) {
+    setNotice("PaaShup URL and token are required", "error");
     return;
   }
 
@@ -6425,7 +6526,7 @@ async function saveConfig() {
 
   const duplicateProfile = duplicateProfileScopeName(profile, netbox, tag);
   if (duplicateProfile) {
-    setNotice(`Profile "${profileLabel(duplicateProfile)}" already uses this NetBox URL and tag`, "error");
+    setNotice(`Profile "${profileLabel(duplicateProfile)}" already uses this PaaShup URL and tag`, "error");
     return;
   }
 
@@ -6435,7 +6536,6 @@ async function saveConfig() {
   setFieldValue("owner_env_var", owner_env_var);
   configProfiles[profile] = {
     ...(netbox ? { netbox } : {}),
-    ...(token ? { token } : {}),
     ...(proxy ? { proxy } : {}),
     ...(smtp_config ? { smtp_config } : {}),
     netbox_configured: Boolean(netbox || existingCredentials.netbox_configured),
@@ -6448,6 +6548,8 @@ async function saveConfig() {
     owner_env_var,
     cloudflare_filter,
     parallel_upgrade,
+    payment_required,
+    token_hint: existingCredentials.token_hint,
     ...(saashup_visible ? { saashup_visible: true } : {}),
     ...(branding ? { branding } : {}),
   };
@@ -6478,15 +6580,18 @@ async function saveConfig() {
       submitBtn.classList.add("btn-loading");
       submitBtn.textContent = "Saving config";
     }
-    const response = await fetch(`/webhook?${params.toString()}`, {
-      method: "GET",
-      headers: { Accept: "application/json" },
+    const response = await fetch("/webhook", {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify(Object.fromEntries(params)),
     });
 
-    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.detail || `HTTP error! status: ${response.status}`);
+    }
 
-    savedConfig = { customer_name, netbox, token, proxy, domain, tag, enrollment_limit, owner_env_var, cloudflare_filter, parallel_upgrade, smtp_config, profile, profiles: configProfiles };
-    serverConfigProfiles = { ...configProfiles };
+    await loadSavedConfig();
     applyProfileToFields(profile);
     try {
       await loadCreateTemplates({ useCache: false });
@@ -6494,8 +6599,9 @@ async function saveConfig() {
     } catch {
       setNotice(`Config "${profileLabel(profile)}" saved, templates refresh failed`, "error");
     }
-  } catch {
-    setNotice("Config save failed", "error");
+  } catch (error) {
+    await loadSavedConfig();
+    setNotice(`Config save failed: ${error.message || "unknown error"}`, "error");
   } finally {
     if (submitBtn) {
       submitBtn.disabled = false;
@@ -6641,7 +6747,7 @@ function workflowCreateBody(template, templateName) {
   template = normalizeCreateTemplate(template);
   const profileName = template.config_profile || template.profile || currentConfigProfile || "";
   const credentials = profileCredentials(profileName);
-  if (!profileHasNetBoxCredentials(credentials)) throw new Error(`Config "${profileLabel(profileName)}" is missing NetBox URL or token`);
+  if (!profileHasPaaShupCredentials(credentials)) throw new Error(`Config "${profileLabel(profileName)}" is missing PaaShup URL or token`);
 
   const instanceName = String(template.instance || templateName || "").trim();
   const hasTraefik = checkboxValue(template.traefik, true);
@@ -6753,7 +6859,7 @@ function workflowDeleteBody(template, templateName) {
   template = normalizeCreateTemplate(template);
   const profileName = template.config_profile || template.profile || currentConfigProfile || "";
   const credentials = profileCredentials(profileName);
-  if (!profileHasNetBoxCredentials(credentials)) throw new Error(`Config "${profileLabel(profileName)}" is missing NetBox URL or token`);
+  if (!profileHasPaaShupCredentials(credentials)) throw new Error(`Config "${profileLabel(profileName)}" is missing PaaShup URL or token`);
 
   const image = String(template.image || "").trim();
   if (!image) throw new Error(`Template "${templateName}" is missing an image name for delete`);
@@ -6775,7 +6881,7 @@ function workflowUpgradeBody(template, templateName) {
   template = normalizeCreateTemplate(template);
   const profileName = template.config_profile || template.profile || currentConfigProfile || "";
   const credentials = profileCredentials(profileName);
-  if (!profileHasNetBoxCredentials(credentials)) throw new Error(`Config "${profileLabel(profileName)}" is missing NetBox URL or token`);
+  if (!profileHasPaaShupCredentials(credentials)) throw new Error(`Config "${profileLabel(profileName)}" is missing PaaShup URL or token`);
 
   const image = String(template.image || "").trim();
   if (!image) throw new Error(`Template "${templateName}" is missing an image name for upgrade`);
@@ -6947,8 +7053,8 @@ async function submitAction(config, submitter) {
     return;
   }
 
-  if (!isOrderPage && !isEnrollPage && !profileHasNetBoxCredentials(credentials)) {
-    setNotice("Save NetBox URL and token for this profile first", "error");
+  if (!isOrderPage && !isEnrollPage && !profileHasPaaShupCredentials(credentials)) {
+    setNotice("Save PaaShup URL and token for this profile first", "error");
     return;
   }
 
@@ -7044,9 +7150,11 @@ async function submitAction(config, submitter) {
       const text = await response.text();
       let detail = "";
 
+      let paymentRequired = false;
       try {
         const data = text ? JSON.parse(text) : {};
         detail = data.detail || data.error || data.message || "";
+        paymentRequired = data.code === "payment_setup_required";
         showConfigConflict(data);
       } catch {
         detail = text;
@@ -7054,6 +7162,12 @@ async function submitAction(config, submitter) {
 
       submitBtn.disabled = false;
       setOrderStatus(detail || `Installation request failed (${response.status})`, "error");
+      if (paymentRequired && orderStatus) {
+        const link = document.createElement("a");
+        link.href = "/payment-methods";
+        link.textContent = " Manage payment methods";
+        orderStatus.appendChild(link);
+      }
     }
     return;
   }
@@ -7109,7 +7223,7 @@ async function refreshInstances() {
   const query = credentialsQuery({ includeTag: shouldFilterRefreshByTag() });
 
   if (!query) {
-    setNotice("Save NetBox URL and token for this profile first", "error");
+    setNotice("Save PaaShup URL and token for this profile first", "error");
     return;
   }
 
@@ -7358,7 +7472,7 @@ async function refreshImages({ notify = true } = {}) {
   const query = credentialsQuery({ includeTag: shouldFilterRefreshByTag() });
 
   if (!query) {
-    if (notify) setNotice("Save NetBox URL and token for this profile first", "error");
+    if (notify) setNotice("Save PaaShup URL and token for this profile first", "error");
     return false;
   }
 
@@ -7684,7 +7798,11 @@ importConfigBtn?.addEventListener("click", importPortableConfigFile);
 importConfigFile?.addEventListener("change", importPortableConfig);
 clearBtn?.addEventListener("click", clearActionFields);
 dockerRunBtn?.addEventListener("click", openDockerRunModal);
-tokenToggle?.addEventListener("click", () => togglePasswordVisibility(field("token"), tokenToggle, "NetBox token"));
+field("token")?.addEventListener("focus", (event) => {
+  const input = event.currentTarget;
+  if (input.dataset.savedTokenHint && input.value === input.dataset.savedTokenHint) input.select();
+});
+tokenToggle?.addEventListener("click", () => togglePasswordVisibility(field("token"), tokenToggle, "PaaShup token"));
 registryWebhookSecretToggle?.addEventListener("click", () => togglePasswordVisibility(registryWebhookSecretInput, registryWebhookSecretToggle, "registry webhook password"));
 smtpConfigToggle?.addEventListener("click", () => togglePasswordVisibility(field("smtp_config"), smtpConfigToggle, "SMTP config"));
 form?.addEventListener("click", (event) => {
@@ -7850,6 +7968,15 @@ docViewButtons.forEach((button) => {
   button.addEventListener("click", () => setDocView(button.dataset.docView));
 });
 docSearchInput?.addEventListener("input", () => filterDocSearch(docSearchInput.value));
+document.getElementById("documentationCard")?.addEventListener("click", async (event) => {
+  if (!event.target.closest("[data-copy-mcp-url]")) return;
+  try {
+    await navigator.clipboard.writeText(`${window.location.origin}/mcp`);
+    setNotice("MCP address copied", "success");
+  } catch {
+    setNotice("Could not copy the MCP address; select the address to copy it", "error");
+  }
+});
 templateSelect?.addEventListener("change", () => {
   if (createTemplateSelect) createTemplateSelect.value = templateSelect.value;
   syncTemplateActions();
@@ -7951,6 +8078,7 @@ field("image")?.addEventListener("input", () => {
   updateOldVersionOptions();
 });
 field("config_name")?.addEventListener("input", updateConfigDefaultControl);
+field("payment_required")?.addEventListener("change", updatePaymentToggleAvailability);
 field("image")?.addEventListener("change", () => {
   templateVersionOverride = "";
   updateOldVersionOptions();

@@ -631,6 +631,18 @@ test("redacted order template selects its owning profile before submitting", asy
   for (const key of ['image', 'version', 'bind_host_path', 'volume_name', 'token']) expect(submitted.has(key)).toBe(false);
 });
 
+test('paid template shows its monthly price and links to payment setup when ordering is blocked', async ({ page }) => {
+  await page.route('**/order/limit*', route => route.fulfill({ json: { instances: [], max: 1, remaining: 1, reached: false, used: 0 } }));
+  await page.route('**/create', route => route.fulfill({ status: 402, json: { code: 'payment_setup_required', detail: 'Add a verified card and complete your billing details before ordering.' } }));
+  await openAdmin(page, { profile: 'paid', profiles: JSON.stringify({ paid: { tag: 'paid', payment_required: true } }) },
+    { templates: { demo: { config_profile: 'paid', payment_required: true, monthly_price_cents: 3950 } }, workflows: {} }, [], undefined, '/order?template=demo');
+  await expect(page.locator('#orderLoading')).toBeHidden();
+  await expect(page.locator('body')).toContainText('€39.50');
+  await page.locator('#submitBtn').click();
+  await expect(page.locator('#orderStatus')).toContainText('Add a verified card');
+  await expect(page.locator('#orderStatus').getByRole('link', { name: 'Manage payment methods' })).toHaveAttribute('href', '/payment-methods');
+});
+
 test("order page uses the server default profile for bare template links", async ({ page }) => {
   let createBody = "";
   await page.addInitScript(() => {

@@ -123,7 +123,14 @@ function sanitizeAssistantResult(name, result) {
   return response;
 }
 
-function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl = '' }) {
+function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl = '', issuerUrl = '', bearerAudience = '' }) {
+  const resource = publicBaseUrl ? `${publicBaseUrl}/mcp` : '';
+  const metadataUrl = publicBaseUrl ? `${publicBaseUrl}/.well-known/oauth-protected-resource/mcp` : '';
+  app.get('/.well-known/oauth-protected-resource/mcp', (req, res) => {
+    if (!oidcAuth.enabled || !resource || !issuerUrl || !bearerAudience) return res.status(503).json({ detail: 'MCP OAuth discovery is not configured' });
+    res.set('Access-Control-Allow-Origin', '*');
+    return res.json({ resource, authorization_servers: [issuerUrl], bearer_methods_supported: ['header'] });
+  });
   async function handleMcp(req, res, browser) {
     if (req.path !== '/') return res.status(404).json({ detail: 'not found' });
     if (!oidcAuth.enabled) return res.status(503).json({ detail: 'MCP requires OIDC bearer authentication' });
@@ -134,7 +141,7 @@ function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, 
     } else if (req.headers.origin) {
       return res.status(403).json({ detail: 'Browser origins are not supported by this endpoint' });
     } else if (!req.bearerAuthenticated) {
-      res.set('WWW-Authenticate', 'Bearer');
+      res.set('WWW-Authenticate', metadataUrl && issuerUrl && bearerAudience ? `Bearer resource_metadata="${metadataUrl}"` : 'Bearer');
       return res.status(401).json({ detail: 'A valid bearer token is required' });
     }
     if (!req.authUser?.email) return res.status(403).json({ detail: 'A verified email is required' });

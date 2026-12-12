@@ -14,7 +14,7 @@ function createCreateHelpers({
   ensureImageOnHost,
   hostName,
   logLine,
-  NetBoxClient,
+  PaaShupClient,
   normalizedSaashupLabelConfig,
   registerAuthRedirects,
   requestContainerOperation,
@@ -117,7 +117,7 @@ function createCreateHelpers({
 
   async function createInstanceSteps(req, data, { isOrderRequest, isEnrollRequest, orderProfile, authUser }, progressKeys) {
     const enrollTemplateName = isEnrollRequest ? templateNameFromEnrollmentData(data) : "";
-    const client = new NetBoxClient(data);
+    const client = new PaaShupClient(data);
     const hosts = await dockerHosts(client, data.tag);
     if (!hosts.length) {
       logLine(`CREATE : no Docker hosts found${data.tag ? ` with tag ${data.tag}` : ""}`);

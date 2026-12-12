@@ -32,6 +32,22 @@ function cleanStoredConfig(config, parseProfiles, profilesWithSingleDefault, pla
   };
 }
 
+function redactProfileTokens(config) {
+  const result = JSON.parse(JSON.stringify(config || {}));
+  const redact = (profile) => {
+    if (!profile || typeof profile !== "object") return;
+    if (profile.token) {
+      const token = String(profile.token);
+      profile.token_hint = token.length > 4 ? token.slice(-4) : "";
+      profile.token_configured = true;
+    }
+    delete profile.token;
+  };
+  redact(result);
+  for (const profile of Object.values(result.profiles || {})) redact(profile);
+  return result;
+}
+
 function expandedConfigForResponse(config, selectedProfileConfig, parseProfiles, profilesWithSingleDefault, plainObject) {
   const stored = cleanStoredConfig(config, parseProfiles, profilesWithSingleDefault, plainObject);
   const selected = stored.profile ? selectedProfileConfig({ profile: stored.profile, config_profile: stored.profile }) : {};
@@ -105,6 +121,7 @@ function publicConfigForResponse(config, selectedProfileConfig, parseProfiles, p
     "owner_env_var",
     "cloudflare_filter",
     "saashup_visible",
+    "payment_required",
   ];
   const credentialFields = {
     netbox: "netbox_configured",
@@ -143,6 +160,7 @@ function publicConfigForResponse(config, selectedProfileConfig, parseProfiles, p
 
   return {
     customer_name: expanded.customer_name || "",
+    payment_available: Object.values(plainObject(expanded.profiles)).some((profile) => plainObject(profile).payment_required === true),
     profile: selectedProfileName,
     config_profile: selectedConfigProfileName,
     profiles,
@@ -342,11 +360,13 @@ async function templatesResponseForRequest(req, {
 }
 
 function registerConfigRoutes(app, {
+  stripeConfigured = () => false,
   authorization,
   oidcAuth,
   appOwnerEmail,
   authUserFromRequest,
   brandingLimit = 1,
+  brandingStore,
   maxInstancesValue,
   parseProfiles,
   plainObject,
@@ -363,7 +383,7 @@ function registerConfigRoutes(app, {
   selectedProfileConfig,
   sendContactEmail,
   sendTestEmail,
-  syncTemplatesToNetBoxConfigContext,
+  syncTemplatesToPaaShupConfigContext,
   enrollmentTemplateDeleteUsage,
   templatesForRequest,
   templatesForVisibleProfiles = templatesForRequest,
@@ -380,7 +400,7 @@ function registerConfigRoutes(app, {
       res.json({});
       return;
     }
-    res.json(expandedConfigForResponse(config, selectedProfileConfig, parseProfiles, profilesWithSingleDefault, plainObject));
+    res.json(redactProfileTokens(expandedConfigForResponse(config, selectedProfileConfig, parseProfiles, profilesWithSingleDefault, plainObject)));
   });
   app.get("/admin/environment", requireAdmin, (req, res) => {
     let dockerfileText = "";
@@ -391,6 +411,87 @@ function registerConfigRoutes(app, {
     }
     res.json({ variables: environmentVariablesForResponse(processEnv, dockerfileText) });
   });
+  if (brandingStore) {
+    const readBranding = async () => {
+      const config = selectedProfileConfig({});
+      if (!config.netbox || !config.token) return { brandings: {}, assets: {}, error_page_branding: '' };
+      return brandingStore.read();
+    };
+    app.get("/config", async (req, res) => {
+      const state = readState();
+      if (!Object.keys(plainObject(state.config)).length) return res.json({});
+      const data = await readBranding();
+      res.json(publicConfigForResponse(state.config, selectedProfileConfig, parseProfiles, profilesWithSingleDefault, plainObject, { brandings: data.brandings }));
+    });
+    app.get("/admin/brandings", requireAdmin, async (req, res) => {
+      const data = await readBranding();
+      res.json({ brandings: data.brandings, limit: brandingLimit, error_page_branding: data.error_page_branding });
+    });
+    app.post("/admin/error-page-branding", requireAdmin, async (req, res) => {
+      const name = String(plainObject(req.body).name || "").trim();
+      await brandingStore.update(state => {
+        if (name && !Object.hasOwn(state.brandings, name)) throw Object.assign(new Error('Unknown branding'), { status: 400 });
+        state.error_page_branding = name;
+      });
+      res.json({ error_page_branding: name });
+    });
+    app.post("/admin/brandings", requireAdmin, async (req, res) => {
+      const input = plainObject(req.body);
+      const name = String(input.name || '').trim().slice(0, 80);
+      if (!name) return res.status(400).json({ error: 'Branding name is required' });
+      let branding;
+      await brandingStore.update(state => {
+        const existing = plainObject(state.brandings[name]);
+        if (!Object.hasOwn(state.brandings, name) && Object.keys(state.brandings).length >= brandingLimit) throw Object.assign(new Error(`Branding limit reached (${brandingLimit} max).`), { status: 409 });
+        const id = /^[a-f0-9]{12}$/.test(String(existing.id || '')) ? existing.id : crypto.randomBytes(6).toString('hex');
+        branding = { id, ...brandingForStore(input, plainObject) };
+        for (const kind of [{ suffix: 'logo', upload: 'logo_upload', remove: 'logo_remove', field: 'brand_logo' }, { suffix: 'bg', upload: 'background_upload', remove: 'background_remove', field: 'brand_background' }]) {
+          const file = `${id}-${kind.suffix}.webp`;
+          if (input[kind.upload]) {
+            const { buffer, error } = decodedBrandingImage(input[kind.upload]);
+            if (error || !buffer) throw Object.assign(new Error(`${kind.field}: ${error || 'invalid image'}`), { status: 400 });
+            state.assets[file] = buffer.toString('base64');
+            branding[kind.field] = `/branding-assets/${file}?v=${Date.now()}`;
+          } else if (input[kind.remove] === true) delete state.assets[file];
+          else if (existing[kind.field]) branding[kind.field] = existing[kind.field];
+        }
+        state.brandings[name] = branding;
+      });
+      res.json({ name, branding });
+    });
+    app.get("/branding-assets/:file", async (req, res) => {
+      const file = String(req.params.file || '');
+      if (!/^[a-f0-9]{12}-(logo|bg)\.webp$/.test(file)) return res.status(404).end();
+      const data = await readBranding();
+      const image = data.assets[file];
+      if (!image) return res.status(404).end();
+      res.set('X-Content-Type-Options', 'nosniff');
+      res.set('Cache-Control', 'public, max-age=86400');
+      res.type('image/webp').send(Buffer.from(image, 'base64'));
+    });
+    app.delete("/admin/brandings/:name", requireAdmin, async (req, res) => {
+      const name = String(req.params.name || '').trim();
+      if (!name) return res.status(400).json({ error: 'Branding name is required' });
+      await brandingStore.update(state => {
+        const id = String(state.brandings[name]?.id || '');
+        if (/^[a-f0-9]{12}$/.test(id)) { delete state.assets[`${id}-logo.webp`]; delete state.assets[`${id}-bg.webp`]; }
+        delete state.brandings[name];
+        if (state.error_page_branding === name) state.error_page_branding = '';
+      });
+      writeState(state => {
+        const config = plainObject(state.config);
+        const profiles = parseProfiles(config.profiles);
+        Object.entries(profiles).forEach(([key, profile]) => { if (profile.branding === name) { delete profile.branding; profiles[key] = profile; } });
+        state.config = { ...config, profiles };
+        return state;
+      });
+      res.json({ deleted: name });
+    });
+    app.use((error, req, res, next) => {
+      if (!req.path.startsWith('/admin/brandings') && req.path !== '/admin/error-page-branding' && req.path !== '/config' && !req.path.startsWith('/branding-assets/')) return next(error);
+      res.status(error.status || 502).json({ error: error.status ? error.message : 'Branding storage is unavailable.' });
+    });
+  } else {
   app.get("/config", (req, res) => {
     const state = readState();
     const config = state.config || {};
@@ -512,6 +613,7 @@ function registerConfigRoutes(app, {
     });
     res.json({ deleted: name });
   });
+  }
   app.get("/mail-settings", requireAdmin, (req, res) => res.json({ owner_email_configured: Boolean(appOwnerEmail) }));
   app.get("/registry-webhook-secret", requireAdmin, (req, res) => {
     const template = req.query.template || "";
@@ -559,25 +661,37 @@ function registerConfigRoutes(app, {
     });
     res.json({});
   });
-  app.get("/webhook", requireAdmin, async (req, res) => {
-    const profileName = req.query.profile || req.query.config_profile || "";
-    const configProfileName = req.query.config_profile || req.query.profile || "";
+  const saveProfileConfig = async (req, res) => {
+    const input = req.method === "POST" ? (req.body || {}) : req.query;
+    const profileName = input.profile || input.config_profile || "";
+    const configProfileName = input.config_profile || input.profile || "";
     const existingConfig = plainObject(readState().config);
     const storedProfiles = parseProfiles(existingConfig.profiles);
-    const parsedProfiles = profilesWithSingleDefault(normalizeImportedProfiles(parseProfiles(req.query.profiles), maxInstancesValue, plainObject));
+    const parsedProfiles = profilesWithSingleDefault(normalizeImportedProfiles(parseProfiles(input.profiles), maxInstancesValue, plainObject));
+    if (Object.entries(parsedProfiles).some(([name, profile]) => profile.payment_required === true && storedProfiles[name]?.payment_required !== true)) {
+      let configured = false;
+      try { configured = stripeConfigured(); } catch { /* Fail closed if settings cannot be read. */ }
+      if (!configured) return res.status(409).json({ detail: "Configure a Stripe account before enabling payment." });
+    }
+    for (const [name, profile] of Object.entries(parsedProfiles)) {
+      const previous = plainObject(storedProfiles[name]);
+      if (!profile.token && previous.token) profile.token = previous.token;
+      delete profile.token_hint;
+      delete profile.token_configured;
+    }
     const selectedInputProfile = plainObject(parsedProfiles[profileName]);
     const existingProfile = plainObject(storedProfiles[profileName]);
     const secretValue = (key) => {
-      const values = [req.query[key], selectedInputProfile[key], existingProfile[key], existingConfig[key]];
+      const values = [input[key], selectedInputProfile[key], existingProfile[key], existingConfig[key]];
       return values.find((value) => String(value || "").trim()) || "";
     };
     const selectedProfileLimit = selectedInputProfile.enrollment_limit
       ?? selectedInputProfile.max_templates
       ?? selectedInputProfile.max_instances;
-    const enrollmentLimit = maxInstancesValue(selectedProfileLimit ?? req.query.enrollment_limit ?? req.query.max_templates ?? req.query.max_instances);
-    const ownerEnvVar = String(req.query.owner_env_var ?? selectedInputProfile.owner_env_var ?? "SAASHUP_OWNER").trim() || "SAASHUP_OWNER";
-    const cloudflareFilter = req.query.cloudflare_filter !== undefined
-      ? req.query.cloudflare_filter !== "false"
+    const enrollmentLimit = maxInstancesValue(selectedProfileLimit ?? input.enrollment_limit ?? input.max_templates ?? input.max_instances);
+    const ownerEnvVar = String(input.owner_env_var ?? selectedInputProfile.owner_env_var ?? "SAASHUP_OWNER").trim() || "SAASHUP_OWNER";
+    const cloudflareFilter = input.cloudflare_filter !== undefined
+      ? input.cloudflare_filter !== "false"
       : selectedInputProfile.cloudflare_filter !== false;
     if (profileName) {
       parsedProfiles[profileName] = {
@@ -585,8 +699,8 @@ function registerConfigRoutes(app, {
         netbox: secretValue("netbox"),
         token: secretValue("token"),
         proxy: secretValue("proxy"),
-        domain: req.query.domain ?? selectedInputProfile.domain ?? "",
-        tag: req.query.tag ?? selectedInputProfile.tag ?? "",
+        domain: input.domain ?? selectedInputProfile.domain ?? "",
+        tag: input.tag ?? selectedInputProfile.tag ?? "",
         enrollment_limit: enrollmentLimit,
         owner_env_var: ownerEnvVar,
         cloudflare_filter: cloudflareFilter,
@@ -598,16 +712,16 @@ function registerConfigRoutes(app, {
     const selectedProfile = plainObject(profiles[profileName]);
     const profileValue = (key, fallback = "") => (profileName && selectedProfile[key] !== undefined ? selectedProfile[key] : fallback);
     const config = {
-      customer_name: req.query.customer_name || "",
-      netbox: profileValue("netbox", req.query.netbox || ""),
-      token: profileValue("token", req.query.token || ""),
-      proxy: profileValue("proxy", req.query.proxy || ""),
-      domain: profileValue("domain", req.query.domain || ""),
-      tag: profileValue("tag", req.query.tag || ""),
+      customer_name: input.customer_name || "",
+      netbox: profileValue("netbox", input.netbox || ""),
+      token: profileValue("token", input.token || ""),
+      proxy: profileValue("proxy", input.proxy || ""),
+      domain: profileValue("domain", input.domain || ""),
+      tag: profileValue("tag", input.tag || ""),
       enrollment_limit: maxInstancesValue(profileValue("enrollment_limit", enrollmentLimit)),
       owner_env_var: String(profileValue("owner_env_var", ownerEnvVar)).trim(),
       cloudflare_filter: profileValue("cloudflare_filter", cloudflareFilter) !== false,
-      smtp_config: profileValue("smtp_config", req.query.smtp_config || ""),
+      smtp_config: profileValue("smtp_config", input.smtp_config || ""),
       profile: profileName,
       config_profile: configProfileName,
       profiles,
@@ -621,7 +735,7 @@ function registerConfigRoutes(app, {
     let templateCatalogSync = null;
     try {
       templateCatalogSync = profileName
-        ? await syncTemplatesToNetBoxConfigContext(req, profileName, {}, {}, { preserveExisting: true })
+        ? await syncTemplatesToPaaShupConfigContext(req, profileName, {}, {}, { preserveExisting: true })
         : null;
     } catch (error) {
       templateCatalogSync = {
@@ -630,8 +744,10 @@ function registerConfigRoutes(app, {
       };
     }
 
-    res.json(templateCatalogSync ? { ...config, template_catalog_sync: templateCatalogSync } : config);
-  });
+    res.json(redactProfileTokens(templateCatalogSync ? { ...config, template_catalog_sync: templateCatalogSync } : config));
+  };
+  app.get("/webhook", requireAdmin, saveProfileConfig);
+  app.post("/webhook", requireAdmin, saveProfileConfig);
 
   app.get("/templates", authorization.requireProtectedLogin, async (req, res) => {
     const admin = authorization.isProtectedAdmin(req);
@@ -649,7 +765,9 @@ function registerConfigRoutes(app, {
     // exposing image settings, environment variables, or other template data.
     const names = Object.fromEntries(Object.entries(result).map(([name, template]) => {
       const profile = template?.config_profile || template?.profile || req.query.profile || req.query.config_profile;
-      return [name, typeof profile === 'string' && profile.trim() ? { config_profile: profile.trim() } : {}];
+      const paymentRequired = selectedProfileConfig({ profile, config_profile: profile }).payment_required === true;
+      const price = template?.monthly_price_cents;
+      return [name, { ...(typeof profile === 'string' && profile.trim() ? { config_profile: profile.trim() } : {}), payment_required: paymentRequired, ...(paymentRequired && Number.isSafeInteger(price) && price >= 0 ? { monthly_price_cents: price } : {}) }];
     }));
     return res.json(includeTemplateWorkflows(req.query) ? { templates: names, workflows: {}, profiles: [] } : names);
   });
@@ -661,6 +779,9 @@ function registerConfigRoutes(app, {
     const profile = req.query.profile || req.query.config_profile || payload.profile || payload.config_profile || state.config?.profile || state.config?.config_profile || "";
     const workflows = plainObject(hasCatalogShape ? payload.workflows : state.workflows);
     const templates = templatesWithCreatorEmails(hasCatalogShape ? payload.templates : payload, plainObject(state.templates), creatorEmail);
+    if (Object.values(templates).some((template) => template.monthly_price_cents !== undefined && (!Number.isSafeInteger(template.monthly_price_cents) || template.monthly_price_cents < 0 || template.monthly_price_cents > 100000000))) {
+      return res.status(400).json({ detail: "Template monthly price must be a non-negative number of cents." });
+    }
     const templatesByProfile = catalogEntriesByProfile(templates, profile, plainObject);
     const workflowsByProfile = catalogEntriesByProfile(workflows, profile, plainObject);
     const visibleProfiles = visibleProfileNames();
@@ -683,9 +804,9 @@ function registerConfigRoutes(app, {
         ...Object.values(existingTemplates).map((template) => String(plainObject(template).config_profile || "")),
       ])].filter((name) => name !== String(profile) && visibleProfiles.includes(name));
 
-      const syncResult = await syncTemplatesToNetBoxConfigContext(req, profile, templatesByProfile[profile] || {}, workflowsByProfile[profile] || {});
+      const syncResult = await syncTemplatesToPaaShupConfigContext(req, profile, templatesByProfile[profile] || {}, workflowsByProfile[profile] || {});
       for (const otherProfile of otherProfiles) {
-        await syncTemplatesToNetBoxConfigContext(req, otherProfile, templatesByProfile[otherProfile] || {}, workflowsByProfile[otherProfile] || {});
+        await syncTemplatesToPaaShupConfigContext(req, otherProfile, templatesByProfile[otherProfile] || {}, workflowsByProfile[otherProfile] || {});
       }
       if (!syncResult) {
         writeState((state) => {
@@ -730,7 +851,7 @@ function registerConfigRoutes(app, {
           return { ...step, template_data: { ...plainObject(step.template_data), ...updated } };
         }) }];
       }));
-      const result = await syncTemplatesToNetBoxConfigContext(req, profile, nextTemplates, nextWorkflows);
+      const result = await syncTemplatesToPaaShupConfigContext(req, profile, nextTemplates, nextWorkflows);
       if (!result) writeState((state) => {
         state.templates = { ...plainObject(state.templates), [entry.name]: updated };
         state.workflows = { ...plainObject(state.workflows), ...nextWorkflows };
@@ -784,7 +905,7 @@ function registerConfigRoutes(app, {
       const nextCatalogTemplates = { ...catalogTemplates };
       delete nextCatalogTemplates[entry.name];
       const nextCatalogWorkflows = workflowsWithoutTemplate(await workflowsForRequest(req, profile), entry.name, plainObject);
-      const syncResult = await syncTemplatesToNetBoxConfigContext(req, profile, nextCatalogTemplates, nextCatalogWorkflows);
+      const syncResult = await syncTemplatesToPaaShupConfigContext(req, profile, nextCatalogTemplates, nextCatalogWorkflows);
       return res.json({ deleted: true, template: entry.name, template_catalog_sync: syncResult });
     }
 
@@ -801,18 +922,30 @@ function registerConfigRoutes(app, {
   app.get("/portable-config", requireAdmin, (req, res) => {
     const state = readState();
     const config = cleanStoredConfig(plainObject(state.config), parseProfiles, profilesWithSingleDefault, plainObject);
-    const payload = { config };
+    const payload = { config: redactProfileTokens(config) };
     res.attachment(`saashup-config-${new Date().toISOString().slice(0, 10)}.json`).json(payload);
   });
   app.post("/portable-config", requireAdmin, async (req, res) => {
     const payload = plainObject(req.body);
     const config = plainObject(payload.config);
     const profiles = profilesWithSingleDefault(normalizeImportedProfiles(parseProfiles(payload.profiles || config.profiles), maxInstancesValue, plainObject));
+    const currentProfiles = parseProfiles(plainObject(readState().config).profiles);
+    if (Object.entries(profiles).some(([name, profile]) => profile.payment_required === true && currentProfiles[name]?.payment_required !== true)) {
+      let configured = false;
+      try { configured = stripeConfigured(); } catch { /* Fail closed if settings cannot be read. */ }
+      if (!configured) return res.status(409).json({ detail: "Configure a Stripe account before enabling payment." });
+    }
     const names = Object.keys(profiles).sort((a, b) => a.localeCompare(b));
     let selectedProfile = "";
     writeState((state) => {
       const existingConfig = plainObject(state.config);
-      const mergedProfiles = profilesWithSingleDefault({ ...parseProfiles(existingConfig.profiles), ...profiles });
+      const previousProfiles = parseProfiles(existingConfig.profiles);
+      for (const [name, profile] of Object.entries(profiles)) {
+        if (!profile.token && previousProfiles[name]?.token) profile.token = previousProfiles[name].token;
+        delete profile.token_hint;
+        delete profile.token_configured;
+      }
+      const mergedProfiles = profilesWithSingleDefault({ ...previousProfiles, ...profiles });
       selectedProfile = [
         config.profile,
         config.config_profile,
@@ -832,7 +965,7 @@ function registerConfigRoutes(app, {
     res.json({ status: "imported", profiles: names.length });
   });
 
-  app.get("/logs", authorization.requireProtectedAdmin, (req, res) => res.type("text/plain").send(readState().logs || "&nbsp;<br>"));
+  app.get("/logs", authorization.requireProtectedAdmin, (req, res) => res.type("text/plain").send(String(readState().logs || "&nbsp;<br>").replace(/\bNetBox\b/g, "PaaShup")));
   app.delete("/logs", requireAdmin, (req, res) => {
     writeState((state) => {
       state.logs = "";

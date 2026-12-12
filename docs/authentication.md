@@ -6,6 +6,12 @@ The app can authenticate directly using OIDC. Configure a confidential oidc clie
 https://your-domain.example/oidc/callback
 ```
 
+Configure the OIDC client’s allowed post-logout redirect URIs as well. For the
+standard SaaShup logout button, allow the application root, for example
+`https://your-domain.example/`. If you use other `/logout?rd=...` return paths,
+allow those paths too. In Keycloak this is the client’s **Valid post logout
+redirect URIs** setting.
+
 Then start the app with:
 
 ```sh

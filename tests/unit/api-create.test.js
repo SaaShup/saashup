@@ -29,7 +29,7 @@ function createHelpers(overrides = {}) {
     ensureImageOnHost: async (_client, host) => ({ id: `image-${host.id}` }),
     hostName: (item) => item?.name || item?.display || item?.id || String(item || ""),
     logLine: (message) => calls.logs.push(message),
-    NetBoxClient: class {
+    PaaShupClient: class {
       async list(path, query) {
         if (path.includes("/containers/")) return [];
         if (path.includes("/volumes/")) return [];
@@ -61,6 +61,15 @@ function createHelpers(overrides = {}) {
 }
 
 describe("api create helpers", () => {
+  test('reports the requested host tag when no matching hosts are available', async () => {
+    const { calls, helpers } = createHelpers({ dockerHosts: async () => [] });
+    const result = await helpers.createInstance({}, { instance: 'tile', tag: 'eu-west' }, {
+      isEnrollRequest: false, isOrderRequest: true, orderProfile: 'prod', authUser: {},
+    });
+    expect(result).toBe(false);
+    expect(calls.logs).toContain('CREATE : no Docker hosts found with tag eu-west');
+    expect(calls.statusUpdates).toEqual([]);
+  });
   test("createInstance returns failed and marks enrollment failed when no hosts are available", async () => {
     const { calls, helpers } = createHelpers({
       dockerHosts: async () => [],
@@ -86,7 +95,7 @@ describe("api create helpers", () => {
         calls.operations.push(container.id);
         return container.id.includes("host-a");
       },
-      NetBoxClient: class {
+      PaaShupClient: class {
         async list() {
           return [];
         }
@@ -123,7 +132,7 @@ describe("api create helpers", () => {
         throw new Error("mail down");
       },
       volumePayloadsFromForm: () => [{ host: "host-a", name: "data" }, { host: "host-a", name: "cache" }],
-      NetBoxClient: class {
+      PaaShupClient: class {
         async list(path, query) {
           if (path.includes("/volumes/") && query.name === "data") return [{ id: "volume-data", name: "data", host: { id: "host-a" } }];
           if (path.includes("/volumes/")) return [];
@@ -165,7 +174,7 @@ describe("api create helpers", () => {
         throw {};
       },
       volumePayloadsFromForm: () => [{ name: "shared" }, { host: "host-a", name: "data" }, { host: "host-a", name: "cache" }],
-      NetBoxClient: class {
+      PaaShupClient: class {
         async list(path, query) {
           if (path.includes("/volumes/") && query.name === "shared") return [{ id: "shared-volume", name: "shared", host: { id: "other-host" } }];
           if (path.includes("/volumes/") && query.name === "data") return [
@@ -208,7 +217,7 @@ describe("api create helpers", () => {
     const requestBodies = [];
     const { helpers } = createHelpers({
       volumePayloadsFromForm: () => [{ host: "host-a", name: "" }],
-      NetBoxClient: class {
+      PaaShupClient: class {
         async list(path) {
           if (path.includes("/volumes/")) return [null];
           if (path.includes("/containers/")) return [];
@@ -238,7 +247,7 @@ describe("api create helpers", () => {
     }));
   });
 
-  test("createInstance converts container log driver options to a list for NetBox patch", async () => {
+  test("createInstance converts container log driver options to a list for PaaShup patch", async () => {
     const requestBodies = [];
     const { helpers } = createHelpers({
       containerConfigPayloadFromForm: (data, id) => ({
@@ -249,7 +258,7 @@ describe("api create helpers", () => {
         log_driver: "syslog",
         log_driver_options: { "syslog-address": "udp://127.0.0.1:5514", tag: "{{.Name}}" },
       }),
-      NetBoxClient: class {
+      PaaShupClient: class {
         async list(path) {
           if (path.includes("/containers/")) return [];
           if (path.includes("/volumes/")) return [];
@@ -292,7 +301,7 @@ describe("api create helpers", () => {
           log_driver: "json-file",
           log_driver_options: logDriverOptions,
         }),
-        NetBoxClient: class {
+        PaaShupClient: class {
           async list(path) {
             if (path.includes("/containers/")) return [];
             if (path.includes("/volumes/")) return [];
@@ -349,7 +358,7 @@ describe("api create helpers", () => {
     const requestBodies = [];
     const { calls, helpers } = createHelpers({
       volumePayloadsFromForm: () => [{ host: "host-a", name: "data" }],
-      NetBoxClient: class {
+      PaaShupClient: class {
         async list(path, query) {
           if (path.includes("/volumes/") && query.name === "data") return [{ id: "volume-data", name: "data", host: "host-a" }];
           if (path.includes("/containers/")) return [];

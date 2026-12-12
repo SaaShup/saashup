@@ -3,7 +3,7 @@ function createReportHandlers({
   dockerHosts,
   imageNameFromRef,
   logLine,
-  NetBoxClient,
+  PaaShupClient,
   ownerEnvVarName,
   parseProfiles,
   plainObject,
@@ -48,11 +48,11 @@ function createReportHandlers({
   async function imageReportForProfile(name, config) {
     const label = name || "default";
     if (!config.netbox || !config.token) {
-      logLine(`REPORT_IMAGE : ${label} skipped missing NetBox config`);
+      logLine(`REPORT_IMAGE : ${label} skipped missing PaaShup config`);
       return { hosts: 0, rows: [] };
     }
 
-    const client = new NetBoxClient(config);
+    const client = new PaaShupClient(config);
     const hosts = await dockerHosts(client, config.tag);
     if (!hosts.length) {
       logLine(`REPORT_IMAGE : ${label} no Docker hosts found${config.tag ? ` with tag ${config.tag}` : ""}`);
@@ -168,7 +168,7 @@ function createReportHandlers({
         });
       }
 
-      const netboxUsers = Array.from(usersByOwner.values())
+      const paashupUsers = Array.from(usersByOwner.values())
         .map((user) => ({
           user: user.user,
           profiles: [...user.profiles].sort((left, right) => left.localeCompare(right)),
@@ -177,7 +177,7 @@ function createReportHandlers({
           items: user.items.sort((left, right) => left.profile.localeCompare(right.profile) || left.container.localeCompare(right.container) || left.image.localeCompare(right.image)),
         }))
         .sort((left, right) => left.user.localeCompare(right.user));
-      const users = netboxUsers.length ? netboxUsers : localOrderReportUsers(requestedProfile, profiles);
+      const users = paashupUsers.length ? paashupUsers : localOrderReportUsers(requestedProfile, profiles);
 
       const payload = {
         profile: requestedProfile,

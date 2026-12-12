@@ -1,5 +1,6 @@
 const { createEnrollHelpers, registerEnrollRoutes } = require("../../api/enroll");
 const { createOrderHelpers } = require("../../api/order");
+const { registerOrderRoutes } = require('../../api/order');
 
 function mockResponse() {
   return {
@@ -27,6 +28,19 @@ function plainObject(value) {
   return value && typeof value === "object" ? JSON.parse(JSON.stringify(value)) : {};
 }
 
+test('order limit includes creation progress for pending and existing instances', async () => {
+  const { setCreationProgress, clearCreationProgress } = require('../../lib/creation-progress');
+  let handler;
+  registerOrderRoutes({ get: (_path, fn) => { handler = fn; } }, { currentUsage: async () => ({ instances: [{ instance: 'app' }, { instance: 'other' }] }) });
+  try {
+    setCreationProgress(['app', 'pending'], 3, 'Starting');
+    const res = mockResponse(); await handler({ query: { profile: 'prod', pending: 'pending' } }, res);
+    expect(res.body.instances[0].progress).toMatchObject({ step: 3, label: 'Starting' });
+    expect(res.body.instances[1].progress).toBeUndefined();
+    expect(res.body.pending_progress.step).toBe(3);
+  } finally { clearCreationProgress(['app', 'pending']); }
+});
+
 function createEnroll(overrides = {}) {
   const defaultDependencies = {
     asArray,
@@ -43,15 +57,15 @@ function createEnroll(overrides = {}) {
     logLine: () => {},
     maxInstancesValue: (value) => Number(value ?? 1),
     imagesToKeepValue: (value) => Number(value ?? 2),
-    NetBoxClient: class {},
+    PaaShupClient: class {},
     orderInstanceCountForTemplate: () => 0,
     ownerEnvVarName: () => "OWNER",
     plainJsonObject: plainObject,
     plainObject,
-    profileUsesNetBoxTemplates: () => false,
+    profileUsesPaaShupTemplates: () => false,
     readState: () => ({ templates: {} }),
     selectedProfileConfig: () => ({ enrollment_limit: 5 }),
-    syncTemplatesToNetBoxConfigContext: async () => ({}),
+    syncTemplatesToPaaShupConfigContext: async () => ({}),
     templateEntryForRequest: async () => null,
     templatesForRequest: async () => ({}),
     workflowsForRequest: async () => ({}),
@@ -61,6 +75,22 @@ function createEnroll(overrides = {}) {
 }
 
 describe("api/enroll helpers", () => {
+  test('enrollment usage includes valid monthly prices and ignores invalid stored prices', async () => {
+    const helpers = createEnroll({
+      selectedProfileConfig: () => ({ enrollment_limit: 5, payment_required: true }),
+      readState: () => ({ templates: {
+        Paid: { image: 'repo/paid', config_profile: 'prod', monthly_price_cents: 500 },
+        Free: { image: 'repo/free', config_profile: 'prod', monthly_price_cents: 0 },
+        Invalid: { image: 'repo/invalid', config_profile: 'prod', monthly_price_cents: -1 },
+      } }),
+    });
+    const usage = await helpers.currentEnrollmentUsage({}, 'prod', { ownerOnly: false });
+    expect(usage.instances).toEqual(expect.arrayContaining([
+      expect.objectContaining({ instance: 'Paid', payment_required: true, monthly_price_cents: 500 }),
+      expect.objectContaining({ instance: 'Free', payment_required: true, monthly_price_cents: 0 }),
+    ]));
+    expect(usage.instances.find(item => item.instance === 'Invalid')).not.toHaveProperty('monthly_price_cents');
+  });
   test("validateEnrollmentTemplate rejects missing version, latest, and duplicate entries", async () => {
     const helpers = createEnroll({
       readState: () => ({
@@ -68,7 +98,7 @@ describe("api/enroll helpers", () => {
           app: { image: "docker.io/library/app:1.2", version: "1.2" },
         },
       }),
-      profileUsesNetBoxTemplates: () => false,
+      profileUsesPaaShupTemplates: () => false,
     });
     const req = {};
     const missingVersionRes = mockResponse();
@@ -112,7 +142,7 @@ describe("api/enroll helpers", () => {
       selectedProfileConfig: () => ({ enrollment_limit: 4 }),
       maxInstancesValue: (value) => Number(value),
       imagesToKeepValue: (value) => Number(value ?? 2),
-      profileUsesNetBoxTemplates: () => false,
+      profileUsesPaaShupTemplates: () => false,
       readState: () => ({
         templates: {
           first: { image: "docker.io/library/app:1.2", version: "1.2" },
@@ -128,7 +158,7 @@ describe("api/enroll helpers", () => {
       selectedProfileConfig: () => ({ max_templates: 1 }),
       maxInstancesValue: (value) => Number(value),
       imagesToKeepValue: (value) => Number(value ?? 2),
-      profileUsesNetBoxTemplates: () => false,
+      profileUsesPaaShupTemplates: () => false,
       readState: () => ({
         templates: {
           only: { image: "docker.io/library/app:1.2", version: "1.2" },
@@ -164,7 +194,7 @@ describe("api/enroll helpers", () => {
       selectedProfileConfig: () => ({ enrollment_limit: 2 }),
       maxInstancesValue: (value) => Number(value),
       imagesToKeepValue: (value) => Number(value ?? 2),
-      profileUsesNetBoxTemplates: () => false,
+      profileUsesPaaShupTemplates: () => false,
       readState: () => ({
         templates: {
           image: { image: "repo/image:1.0", version: "1.0", creator_email: "owner@example.com" },
@@ -193,7 +223,7 @@ describe("api/enroll helpers", () => {
       }),
       maxInstancesValue: (value) => Number(value),
       imagesToKeepValue: (value) => Number(value ?? 2),
-      profileUsesNetBoxTemplates: () => true,
+      profileUsesPaaShupTemplates: () => true,
       templatesForRequest: async (_req, profile) => ({
         [`${profile}-image`]: {
           image: `repo/${profile}:1.0`,
@@ -242,7 +272,7 @@ describe("api/enroll helpers", () => {
       selectedProfileConfig: () => ({ enrollment_limit: 4 }),
       maxInstancesValue: (value) => Number(value),
       imagesToKeepValue: (value) => Number(value ?? 2),
-      profileUsesNetBoxTemplates: () => false,
+      profileUsesPaaShupTemplates: () => false,
       readState: () => ({
         templates: {
           first: { image: "docker.io/library/app:1.2", version: "1.2", creator_email: "anon@example.com" },
@@ -253,13 +283,13 @@ describe("api/enroll helpers", () => {
     expect(usage).toMatchObject({ profile: "prod", used: 0, max: 4, remaining: 4, reached: false });
   });
 
-  test("currentEnrollmentUsage can load NetBox templates when profile uses NetBox templates", async () => {
+  test("currentEnrollmentUsage can load PaaShup templates when profile uses PaaShup templates", async () => {
     const helpers = createEnroll({
       authUserFromRequest: () => ({ email: "owner@example.com" }),
       selectedProfileConfig: () => ({ enrollment_limit: 5, netbox: true, token: "token" }),
       maxInstancesValue: (value) => Number(value),
       imagesToKeepValue: (value) => Number(value ?? 2),
-      profileUsesNetBoxTemplates: () => true,
+      profileUsesPaaShupTemplates: () => true,
       readState: () => ({ templates: {} }),
       templatesForRequest: async () => ({
         app: {
@@ -305,7 +335,7 @@ describe("api/enroll helpers", () => {
   test("enrollmentTemplatesForRequest returns no owner templates for anonymous requests", async () => {
     const helpers = createEnroll({
       authUserFromRequest: () => ({}),
-      profileUsesNetBoxTemplates: () => false,
+      profileUsesPaaShupTemplates: () => false,
       readState: () => ({ templates: { app: { image: "repo/app:1.0", version: "1.0", creator_email: "owner@example.com" } } }),
     });
     const results = await helpers.enrollmentTemplatesForRequest({}, "prod");
@@ -315,7 +345,7 @@ describe("api/enroll helpers", () => {
   test("enrollmentTemplatesForRequest returns local templates for owner requests", async () => {
     const helpers = createEnroll({
       authUserFromRequest: () => ({ email: "owner@example.com" }),
-      profileUsesNetBoxTemplates: () => false,
+      profileUsesPaaShupTemplates: () => false,
       readState: () => ({ templates: { app: { image: "repo/app:1.0", version: "1.0", creator_email: "owner@example.com" } } }),
     });
     const results = await helpers.enrollmentTemplatesForRequest({}, "prod", { ownerOnly: true });
@@ -323,37 +353,37 @@ describe("api/enroll helpers", () => {
     expect(results[0]).toMatchObject({ instance: "app", image: "repo/app:1.0" });
   });
 
-  test("enrollmentTemplatesForRequest logs and returns empty array when NetBox discovery fails", async () => {
+  test("enrollmentTemplatesForRequest logs and returns empty array when PaaShup discovery fails", async () => {
     const errors = [];
     const helpers = createEnroll({
       authUserFromRequest: () => ({ email: "owner@example.com" }),
       selectedProfileConfig: () => ({ netbox: true, token: "token" }),
-      profileUsesNetBoxTemplates: () => true,
+      profileUsesPaaShupTemplates: () => true,
       templatesForRequest: async () => { throw new Error("boom"); },
       logLine: (message) => errors.push(message),
     });
     const results = await helpers.enrollmentTemplatesForRequest({}, "prod");
     expect(results).toEqual([]);
     expect(errors).toHaveLength(1);
-    expect(errors[0]).toContain("NetBox template discovery failed");
+    expect(errors[0]).toContain("PaaShup template discovery failed");
 
     const fallbackErrors = [];
     const fallbackHelpers = createEnroll({
       authUserFromRequest: () => ({ email: "owner@example.com" }),
       selectedProfileConfig: () => ({ netbox: true, token: "token" }),
-      profileUsesNetBoxTemplates: () => true,
+      profileUsesPaaShupTemplates: () => true,
       templatesForRequest: async () => { throw {}; },
       logLine: (message) => fallbackErrors.push(message),
     });
     await expect(fallbackHelpers.enrollmentTemplatesForRequest({}, "prod")).resolves.toEqual([]);
-    expect(fallbackErrors).toEqual(["ENROLL : NetBox template discovery failed unknown error"]);
+    expect(fallbackErrors).toEqual(["ENROLL : PaaShup template discovery failed unknown error"]);
   });
 
-  test("enrollmentTemplatesForRequest loads NetBox templates when configured", async () => {
+  test("enrollmentTemplatesForRequest loads PaaShup templates when configured", async () => {
     const helpers = createEnroll({
       authUserFromRequest: () => ({ email: "owner@example.com" }),
       selectedProfileConfig: () => ({ netbox: true, token: "token" }),
-      profileUsesNetBoxTemplates: () => true,
+      profileUsesPaaShupTemplates: () => true,
       templatesForRequest: async () => ({
         app: { creator_email: "owner@example.com", config_profile: "prod", image: "repo/app:1.0", version: "1.0" },
       }),
@@ -363,11 +393,11 @@ describe("api/enroll helpers", () => {
     expect(results[0]).toMatchObject({ instance: "app", image: "repo/app:1.0" });
   });
 
-  test("enrollmentTemplatesForRequest filters NetBox templates by profile and owner", async () => {
+  test("enrollmentTemplatesForRequest filters PaaShup templates by profile and owner", async () => {
     const helpers = createEnroll({
       authUserFromRequest: () => ({ email: "owner@example.com" }),
       selectedProfileConfig: () => ({ netbox: true, token: "token" }),
-      profileUsesNetBoxTemplates: () => true,
+      profileUsesPaaShupTemplates: () => true,
       templatesForRequest: async () => ({
         app: { creator_email: "owner@example.com", config_profile: "prod", image: "repo/app:1.0", version: "1.0" },
         other: { creator_email: "owner@example.com", config_profile: "other", image: "repo/other:1.0", version: "1.0" },
@@ -379,11 +409,11 @@ describe("api/enroll helpers", () => {
     expect(results[0]).toMatchObject({ instance: "app", image: "repo/app:1.0" });
   });
 
-  test("enrollmentTemplatesForRequest merges duplicate local and NetBox templates and uses profile fallbacks", async () => {
+  test("enrollmentTemplatesForRequest merges duplicate local and PaaShup templates and uses profile fallbacks", async () => {
     const helpers = createEnroll({
       authUserFromRequest: () => ({ email: "owner@example.com" }),
       selectedProfileConfig: () => ({ netbox: true, token: "token" }),
-      profileUsesNetBoxTemplates: () => false,
+      profileUsesPaaShupTemplates: () => false,
       readState: () => ({
         templates: {
           app: { creator_email: "owner@example.com", image: "repo/local:1.0", version: "1.0" },
@@ -403,7 +433,7 @@ describe("api/enroll helpers", () => {
   test("enrollmentTemplatesForUser returns owner-only templates through wrapper", async () => {
     const helpers = createEnroll({
       authUserFromRequest: () => ({ email: "owner@example.com" }),
-      profileUsesNetBoxTemplates: () => false,
+      profileUsesPaaShupTemplates: () => false,
       readState: () => ({ templates: { app: { image: "repo/app:1.0", version: "1.0", creator_email: "owner@example.com" } } }),
     });
     const results = await helpers.enrollmentTemplatesForUser({}, "prod");
@@ -411,14 +441,14 @@ describe("api/enroll helpers", () => {
     expect(results[0]).toMatchObject({ instance: "app", image: "repo/app:1.0" });
   });
 
-  test("enrollmentTemplateDeleteUsage handles NetBox container discovery errors", async () => {
+  test("enrollmentTemplateDeleteUsage handles PaaShup container discovery errors", async () => {
     const log = [];
     const helpers = createEnroll({
-      profileUsesNetBoxTemplates: () => true,
+      profileUsesPaaShupTemplates: () => true,
       selectedProfileConfig: () => ({ netbox: true, token: "token", tag: "tag" }),
       templateEntryForRequest: async () => ({ template: { image: "saashup/tile:1.0", version: "1.0" } }),
       hostIdQuery: async () => ({ host_id: 1 }),
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor() { this.list = async () => { throw new Error("failure"); }; }
       },
       labelMapFromContainer: () => ({}),
@@ -437,11 +467,11 @@ describe("api/enroll helpers", () => {
 
     const fallbackLog = [];
     const fallbackHelpers = createEnroll({
-      profileUsesNetBoxTemplates: () => true,
+      profileUsesPaaShupTemplates: () => true,
       selectedProfileConfig: () => ({ netbox: true, token: "token", tag: "tag" }),
       templateEntryForRequest: async () => ({ template: { image: "saashup/tile:1.0", version: "1.0" } }),
       hostIdQuery: async () => ({ host_id: 1 }),
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor() { this.list = async () => { throw {}; }; }
       },
       logLine: (message) => fallbackLog.push(message),
@@ -450,7 +480,7 @@ describe("api/enroll helpers", () => {
     expect(fallbackLog).toEqual(["ENROLL : template delete usage check failed unknown error"]);
   });
 
-  test("enrollmentTemplateDeleteUsage returns empty usage for missing names, disabled NetBox, and missing hosts", async () => {
+  test("enrollmentTemplateDeleteUsage returns empty usage for missing names, disabled PaaShup, and missing hosts", async () => {
     const localHelpers = createEnroll({
       selectedProfileConfig: () => ({}),
     });
@@ -460,7 +490,7 @@ describe("api/enroll helpers", () => {
     const noHostHelpers = createEnroll({
       selectedProfileConfig: () => ({ netbox: true, token: "token" }),
       hostIdQuery: async () => ({ host_id: "__none__" }),
-      NetBoxClient: class {},
+      PaaShupClient: class {},
     });
     await expect(noHostHelpers.enrollmentTemplateDeleteUsage({}, "prod", "tile", "owner@example.com")).resolves.toEqual({ owned: 0, blocked: 0, total: 0 });
   });
@@ -469,40 +499,40 @@ describe("api/enroll helpers", () => {
     let state = { templates: { existing: { status: "pending" } } };
 
     const localHelpers = createEnroll({
-      profileUsesNetBoxTemplates: () => false,
+      profileUsesPaaShupTemplates: () => false,
       writeState: (fn) => { state = fn(state); return state; },
     });
     await localHelpers.updateEnrollmentInstanceStatus({}, "prod", "existing", "ready");
     expect(state.templates.existing.status).toBe("ready");
 
     const log = [];
-    const netboxHelpers = createEnroll({
-      profileUsesNetBoxTemplates: () => true,
+    const paashupHelpers = createEnroll({
+      profileUsesPaaShupTemplates: () => true,
       templatesForRequest: async () => ({ existing: { status: "pending" } }),
       workflowsForRequest: async () => ({}),
-      syncTemplatesToNetBoxConfigContext: async () => ({ name: "sync", action: "updated" }),
+      syncTemplatesToPaaShupConfigContext: async () => ({ name: "sync", action: "updated" }),
       logLine: (message) => log.push(message),
     });
-    await netboxHelpers.updateEnrollmentInstanceStatus({}, "prod", "existing", "ready");
+    await paashupHelpers.updateEnrollmentInstanceStatus({}, "prod", "existing", "ready");
     expect(log).toHaveLength(1);
     expect(log[0]).toContain("status ready");
 
     const fallbackLog = [];
-    const fallbackNetboxHelpers = createEnroll({
-      profileUsesNetBoxTemplates: () => true,
+    const fallbackPaashupHelpers = createEnroll({
+      profileUsesPaaShupTemplates: () => true,
       templatesForRequest: async () => ({ existing: { status: "pending" } }),
       workflowsForRequest: async () => ({}),
-      syncTemplatesToNetBoxConfigContext: async () => ({ name: "sync" }),
+      syncTemplatesToPaaShupConfigContext: async () => ({ name: "sync" }),
       logLine: (message) => fallbackLog.push(message),
     });
-    await fallbackNetboxHelpers.updateEnrollmentInstanceStatus({}, "prod", "existing", "ready");
+    await fallbackPaashupHelpers.updateEnrollmentInstanceStatus({}, "prod", "existing", "ready");
     expect(fallbackLog).toEqual(["ENROLL : template existing status ready synced to config context sync action=none"]);
   });
 
   test("updateEnrollmentInstanceStatus is a no-op for blank or missing templates", async () => {
     let state = { templates: { existing: { status: "pending" } } };
     const localHelpers = createEnroll({
-      profileUsesNetBoxTemplates: () => false,
+      profileUsesPaaShupTemplates: () => false,
       writeState: (fn) => { state = fn(state); return state; },
     });
     await localHelpers.updateEnrollmentInstanceStatus({}, "prod", "", "ready");
@@ -510,12 +540,12 @@ describe("api/enroll helpers", () => {
     expect(state).toEqual({ templates: { existing: { status: "pending" } } });
 
     const sync = vi.fn();
-    const netboxHelpers = createEnroll({
-      profileUsesNetBoxTemplates: () => true,
+    const paashupHelpers = createEnroll({
+      profileUsesPaaShupTemplates: () => true,
       templatesForRequest: async () => ({ existing: { status: "pending" } }),
-      syncTemplatesToNetBoxConfigContext: sync,
+      syncTemplatesToPaaShupConfigContext: sync,
     });
-    await netboxHelpers.updateEnrollmentInstanceStatus({}, "prod", "missing", "ready");
+    await paashupHelpers.updateEnrollmentInstanceStatus({}, "prod", "missing", "ready");
     expect(sync).not.toHaveBeenCalled();
   });
 
@@ -523,7 +553,7 @@ describe("api/enroll helpers", () => {
     const helpers = createEnroll({
       authUserFromRequest: () => ({ email: "owner@example.com" }),
       selectedProfileConfig: () => ({ netbox: true, token: "token", tag: "tag" }),
-      profileUsesNetBoxTemplates: () => true,
+      profileUsesPaaShupTemplates: () => true,
       hostIdQuery: async () => ({ host_id: 1 }),
       templateEntryForRequest: async () => ({ template: { image: "saashup/tile:1.0", version: "1.0" } }),
       templatesForRequest: async () => ({}),
@@ -534,7 +564,7 @@ describe("api/enroll helpers", () => {
       containerEnvValue: (container) => container.env?.owner || "",
       labelMapFromContainer: (container) => container.labels || {},
       templateLabelValue: (labels, key) => labels[key] || "",
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor() { this.list = async () => [
           { image: "saashup/tile:1.0", image_name: "saashup/tile", image_version: "1.0", labels: { name: "tile", owner: "owner@example.com" }, env: { owner: "owner@example.com" } },
           { image: "saashup/tile:1.0", image_name: "saashup/tile", image_version: "1.0", labels: { name: "tile", owner: "other@example.com" }, env: { owner: "other@example.com" } },
@@ -552,7 +582,7 @@ describe("api/enroll helpers", () => {
   test("enrollmentTemplateDeleteUsage matches image display fallbacks when exact keys are unavailable", async () => {
     const helpers = createEnroll({
       selectedProfileConfig: () => ({ netbox: true, token: "token", tag: "tag" }),
-      profileUsesNetBoxTemplates: () => true,
+      profileUsesPaaShupTemplates: () => true,
       hostIdQuery: async () => ({ host_id: 1 }),
       templateEntryForRequest: async () => ({ template: { image: "saashup/tile", version: "" } }),
       imageKeyFromRefAndVersion: () => "",
@@ -562,7 +592,7 @@ describe("api/enroll helpers", () => {
       containerEnvValue: (container) => container.env?.owner || "",
       labelMapFromContainer: (container) => container.labels || {},
       templateLabelValue: (labels, key) => labels[key] || "",
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor() { this.list = async () => [
           { image_display: "saashup/tile:1.0", labels: {}, env: { owner: "owner@example.com" } },
         ]; }
@@ -572,15 +602,15 @@ describe("api/enroll helpers", () => {
     await expect(helpers.enrollmentTemplateDeleteUsage({}, "prod", "tile", "owner@example.com")).resolves.toEqual({ owned: 1, blocked: 0, total: 1 });
   });
 
-  test("recordEnrollment writes local templates and syncs NetBox templates when configured", async () => {
+  test("recordEnrollment writes local templates and syncs PaaShup templates when configured", async () => {
     let state = { templates: {} };
     const log = [];
     const helpers = createEnroll({
       authUserFromRequest: () => ({ email: "owner@example.com" }),
-      profileUsesNetBoxTemplates: () => true,
+      profileUsesPaaShupTemplates: () => true,
       templatesForRequest: async () => ({}),
       workflowsForRequest: async () => ({}),
-      syncTemplatesToNetBoxConfigContext: async () => ({ name: "sync", action: "created" }),
+      syncTemplatesToPaaShupConfigContext: async () => ({ name: "sync", action: "created" }),
       logLine: (message) => log.push(message),
       selectedProfileConfig: () => ({ netbox: true, token: "token" }),
     });
@@ -592,10 +622,10 @@ describe("api/enroll helpers", () => {
     const fallbackLog = [];
     const fallbackHelpers = createEnroll({
       authUserFromRequest: () => ({ user: "fallback-owner@example.com" }),
-      profileUsesNetBoxTemplates: () => true,
+      profileUsesPaaShupTemplates: () => true,
       templatesForRequest: async () => ({}),
       workflowsForRequest: async () => ({}),
-      syncTemplatesToNetBoxConfigContext: async () => ({ name: "sync" }),
+      syncTemplatesToPaaShupConfigContext: async () => ({ name: "sync" }),
       logLine: (message) => fallbackLog.push(message),
       selectedProfileConfig: () => ({ netbox: true, token: "token" }),
     });
@@ -603,11 +633,11 @@ describe("api/enroll helpers", () => {
     expect(fallbackLog).toEqual(["ENROLL : template fallback synced to config context sync action=none"]);
   });
 
-  test("recordEnrollment persists local templates when NetBox is not enabled", async () => {
+  test("recordEnrollment persists local templates when PaaShup is not enabled", async () => {
     let state = { templates: {} };
     const helpers = createEnroll({
       authUserFromRequest: () => ({ email: "owner@example.com" }),
-      profileUsesNetBoxTemplates: () => false,
+      profileUsesPaaShupTemplates: () => false,
       writeState: (fn) => { state = fn(state); return state; },
     });
 
@@ -705,7 +735,7 @@ describe("api/order helpers", () => {
       logLine: () => {},
       maxInstancesValue: (value) => Number(value ?? 1),
       imagesToKeepValue: (value) => Number(value ?? 2),
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor() { this.list = async () => []; }
       },
       orderTemplateEnabled: (enabled) => Boolean(enabled),
@@ -748,6 +778,15 @@ describe("api/order helpers", () => {
     expect(res.statusCode).toBe(404);
   });
 
+  test('order templates require a saved image and version', async () => {
+    for (const template of [{ image: 'app' }, { version: 'v1' }]) {
+      const helpers = createOrder({ templateEntryForRequest: async () => ({ name: 'App', template }), orderTemplateEnabled: () => true });
+      const res = mockResponse();
+      expect(await helpers.validateOrderTemplate({ body: { order_template: 'App' } }, res, 'prod')).toBe(false);
+      expect(res.body.code).toBe('template_image_required');
+    }
+  });
+
   test("detects mounts supplied in order requests", () => {
     const helpers = createOrder();
     for (const data of [{ binds: [{ host_path: '/etc' }] }, { volumes: [{ source: '/data' }] }, { mounts: [{ source: '/' }] }, { bind_host_path: ['/var/run/docker.sock'] }, { volume_name: ['data'] }]) {
@@ -762,11 +801,27 @@ describe("api/order helpers", () => {
     expect(result).toMatchObject({ image: 'approved/image', version: 'v1', order_template: 'Approved', volume_name: [], bind_host_path: [], var_env_key: ['SAFE'], port_value: [8080] });
   });
 
-  test("currentUsage loads matching NetBox container instances and applies template filtering", async () => {
+  test('order data preserves approved mounts and substitutes generated volume names per instance', () => {
+    const helpers = createOrder();
+    const template = {
+      image: 'safe/app', version: 'v1', instance: 'seed', saashup_template_url: 'https://example.test',
+      healthcheck: { test: ['CMD-SHELL', 'check'], interval: 30 },
+      env: [{ var_name: 'FIRST', value: 'yes' }, { name: 'SECOND', value: 'two' }, { value: 'ignored' }],
+      labels: [{ name: 'app.label', value: 'value' }], ports: [{ private_port: 9090 }, { key: 9000 }],
+      volumes: [{ source: '/data', name: 'instance-data' }, { key: '/cache', value: 'shared-cache' }, null],
+      binds: [{ host: '/srv/data', container: '/data', readonly: true }, { key: '/srv/log', value: '/log' }, { host: '/missing' }],
+    };
+    const result = helpers.orderDataFromTemplate({ instance: 'new.example.test' }, { name: 'App', template }, {}, 'buyer@example.test');
+    expect(result).toMatchObject({ template_url: 'https://example.test', healthcheck_test: 'check', var_env_key: ['FIRST', 'SECOND'], var_env_value: ['yes', 'two'], label_key: ['app.label'], port_value: [9090], volume_source: ['/data', '/cache'], volume_name: ['new-data', 'shared-cache'], bind_host_path: ['/srv/data', '/srv/log'], bind_container_path: ['/data', '/log'], bind_read_only: ['true', 'false'] });
+    const fallback = helpers.orderDataFromTemplate({}, { name: 'App', template: { port_value: 80, volumes: [{ key: '/data' }], healthcheck: { test: 'curl' } } }, {}, '');
+    expect(fallback).toMatchObject({ port_value: [80], volume_name: ['instance-data'], healthcheck_test: 'curl', saashup_owner: '' });
+  });
+
+  test("currentUsage loads matching PaaShup container instances and applies template filtering", async () => {
     const helpers = createOrder({
       authUserFromRequest: () => ({ email: "owner@example.com" }),
       hostIdQuery: async () => ({ host_id: 1 }),
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor() { this.list = async () => [
           { display: "demo", labels: { name: "demo", owner: "owner@example.com" } },
           { display: "other", labels: { name: "other", owner: "owner@example.com" } },
@@ -814,7 +869,7 @@ describe("api/order helpers", () => {
         tag: `${requested.config_profile || requested.profile}`,
       }),
       hostIdQuery: async () => ({ host_id: 1 }),
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor() {
           this.list = async () => [
             { id: "one", display: "single.example.com", labels: { name: "demo", owner: "owner@example.com" } },
@@ -848,7 +903,7 @@ describe("api/order helpers", () => {
         tag: request.config_profile || request.profile,
       }),
       hostIdQuery: async () => ({ host_id: 1 }),
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor(config) {
           this.list = async () => {
             if (config.tag === "prod") {
@@ -905,7 +960,7 @@ describe("api/order helpers", () => {
         template: { max_instances: profile === "alpha" ? 2 : profile === "beta" ? 3 : 4 },
       }),
       hostIdQuery: async () => ({ host_id: 1 }),
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor(config) {
           this.list = async () => {
             if (config.tag === "alpha") {
@@ -943,7 +998,7 @@ describe("api/order helpers", () => {
       authUserFromRequest: () => ({ email: "owner@example.com" }),
       containerEnvValue: (container, key) => container.env?.[key] || "",
       hostIdQuery: async () => ({ host_id: 1 }),
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor() {
           this.list = async () => [
             { display: "legacy.example.com", labels: {}, env: { OWNER: "owner@example.com" } },
@@ -973,7 +1028,7 @@ describe("api/order helpers", () => {
     const helpers = createOrder({
       authUserFromRequest: () => ({ email: "owner@example.com" }),
       hostIdQuery: async () => ({ host_id: 1 }),
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor() {
           this.list = async () => [
             { display: "plain.example.com", labels: { name: "demo", owner: "owner@example.com" } },
@@ -996,7 +1051,7 @@ describe("api/order helpers", () => {
     ]);
   });
 
-  test("currentUsage returns zero when NetBox is disabled or unavailable", async () => {
+  test("currentUsage returns zero when PaaShup is disabled or unavailable", async () => {
     const helpers = createOrder({
       authUserFromRequest: () => ({ email: "owner@example.com" }),
       selectedProfileConfig: () => ({}),
@@ -1011,7 +1066,7 @@ describe("api/order helpers", () => {
     const helpers = createOrder({
       authUserFromRequest: () => ({ email: "owner@example.com" }),
       hostIdQuery: async () => ({ host_id: 1 }),
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor() { this.list = async () => [
           { id: "1", display: "demo", labels: { name: "demo", owner: "owner@example.com", template: "demo" } },
         ]; }
@@ -1030,13 +1085,13 @@ describe("api/order helpers", () => {
     expect(instances.instances[0].status).toBe("creating");
   });
 
-  test("orderInstancesForUser logs and returns empty when NetBox label discovery fails", async () => {
+  test("orderInstancesForUser logs and returns empty when PaaShup label discovery fails", async () => {
     const log = [];
     const helpers = createOrder({
       authUserFromRequest: () => ({ email: "owner@example.com" }),
       selectedProfileConfig: () => ({ netbox: true, token: "token", tag: "tag" }),
       hostIdQuery: async () => ({ host_id: 1 }),
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor() { this.list = async () => { throw new Error("boom"); }; }
       },
       labelMapFromContainer: () => ({}),
@@ -1051,7 +1106,7 @@ describe("api/order helpers", () => {
     const instances = await helpers.currentUsage({ body: {}, query: {} }, "prod");
     expect(instances.instances).toEqual([]);
     expect(log).toHaveLength(1);
-    expect(log[0]).toContain("NetBox label discovery failed");
+    expect(log[0]).toContain("PaaShup label discovery failed");
   });
 
   test("currentUsage returns zero for anonymous users and missing tagged hosts", async () => {
@@ -1085,7 +1140,7 @@ describe("api/order helpers", () => {
       isReadyContainer: (container) => container.id === "ready",
       isContainerStopped: (container) => container.id === "failed",
       labelMapFromContainer: (container) => container.labels || {},
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor() {
           this.list = async () => [
             { id: "creating", display: "z.example.com", labels: { name: "demo", creator: "owner@example.com" } },
@@ -1108,13 +1163,13 @@ describe("api/order helpers", () => {
     expect(usage.instances).toHaveLength(5);
   });
 
-  test("orderInstancesForUser logs unknown NetBox discovery failures", async () => {
+  test("orderInstancesForUser logs unknown PaaShup discovery failures", async () => {
     const log = [];
     const helpers = createOrder({
       authUserFromRequest: () => ({ email: "owner@example.com" }),
       selectedProfileConfig: () => ({ netbox: true, token: "token", tag: "tag" }),
       hostIdQuery: async () => ({ host_id: 1 }),
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor() { this.list = async () => { throw {}; }; }
       },
       logLine: (message) => log.push(message),
@@ -1122,14 +1177,14 @@ describe("api/order helpers", () => {
 
     const usage = await helpers.currentUsage({ body: {}, query: {} }, "prod");
     expect(usage.instances).toEqual([]);
-    expect(log).toEqual(["ORDER : NetBox label discovery failed unknown error"]);
+    expect(log).toEqual(["ORDER : PaaShup label discovery failed unknown error"]);
   });
 
   test("currentUsage computes usage totals and respects template max instances", async () => {
     const helpers = createOrder({
       authUserFromRequest: () => ({ email: "buyer@example.com" }),
       hostIdQuery: async () => ({ host_id: "1" }),
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor() {
           this.list = async () => [
             { display: "demo.example.com", image_name: "repo/image", image_version: "v1", labels: { name: "demo", owner: "buyer@example.com" } },
@@ -1162,7 +1217,7 @@ describe("api/order helpers", () => {
     const helpers = createOrder({
       authUserFromRequest: () => ({ email: "buyer@example.com" }),
       hostIdQuery: async () => ({ host_id: "1" }),
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor() {
           this.list = async () => [
             { display: "demo.example.com", image_name: "repo/image", image_version: "v1", labels: { name: "demo", owner: "buyer@example.com" } },
@@ -1193,7 +1248,7 @@ describe("api/order helpers", () => {
     const helpers = createOrder({
       authUserFromRequest: () => ({ email: "buyer@example.com" }),
       hostIdQuery: async () => ({ host_id: "1" }),
-      NetBoxClient: class {
+      PaaShupClient: class {
         constructor() { this.list = async () => []; }
       },
       selectedProfileConfig: () => ({ netbox: true, token: "token", tag: "tag" }),

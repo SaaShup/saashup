@@ -15,7 +15,7 @@ This is an Origin/Referer allowlist and CORS policy for browsers. If you proxy t
 Check whether a public image tag exists on Docker Hub, GitHub Container Registry, Quay, or GitLab Container Registry:
 
 ```http
-GET /registry/check?image=saashup/netbox-docker-agent:v1.24.0
+GET /registry/check?image=nginx:1.30.8
 GET /registry/check?image=ghcr.io/owner/image:v1.0.0
 GET /registry/check?image=quay.io/owner/image:v1.0.0
 GET /registry/check?image=registry.gitlab.com/group/project/image:v1.0.0
