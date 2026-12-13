@@ -7,7 +7,7 @@ function setup(options = {}) {
   let state = { stripe_customers: { [key]: { customer_id: 'cus_123', email: identity.email, account_id: account.accountId, mode: account.mode, verified_cards: [] } } };
   let sessionCustomer = 'cus_123'; let intentStatus = 'succeeded'; let billingAddress = {}; let methods = [{ id: 'pm_123', customer: 'cus_123', type: 'card', card: { brand: 'visa', last4: '4242', exp_month: 12, exp_year: 2030 } }];
   const calls = [];
-  const service = createBuyerPayments({ customers: { get: () => ({ linked: options.linked !== false, customer_id: 'cus_123' }), ensure: async () => ({ customer_id: 'cus_123' }) }, stripeSettings: { read: () => options.account || account }, readState: () => state, writeState: fn => { state = fn(state); }, inventory: options.inventory || { hasActiveInstances: async () => false }, paymentGuard: options.paymentGuard || { acquire: () => () => {} }, publicBaseUrl: options.publicBaseUrl === undefined ? 'http://localhost:3000' : options.publicBaseUrl, fetchImpl: async (url, requestOptions) => {
+  const service = createBuyerPayments({ customers: { get: () => ({ linked: options.linked !== false, customer_id: 'cus_123' }), ensure: async () => ({ customer_id: 'cus_123' }) }, stripeSettings: { read: () => options.account || account }, readState: () => state, writeState: fn => { state = fn(state); }, inventory: options.inventory || { hasInstances: async () => false }, paymentGuard: options.paymentGuard || { acquire: () => () => {} }, publicBaseUrl: options.publicBaseUrl === undefined ? 'http://localhost:3000' : options.publicBaseUrl, fetchImpl: async (url, requestOptions) => {
     calls.push({ url, options: requestOptions }); const parsed = new URL(url); if (options.failDetach && parsed.pathname.endsWith('/detach')) throw new Error('timeout'); let result;
     if (options.respond) { const override = options.respond(parsed, requestOptions); if (override) return override; }
     if (parsed.pathname === '/v1/checkout/sessions' && requestOptions.method === 'POST') result = { url: 'https://checkout.stripe.com/c/pay/cs_test_123' };
@@ -74,12 +74,31 @@ test('admin status reflects verified payment readiness for the current Stripe ac
   expect(await f.service.customerPaymentStatuses(duplicate)).toEqual({ 'user@example.test': 'unknown' });
 });
 
-test('last-card removal refuses active instances and unavailable inventory', async () => {
-  for (const inventory of [{ hasActiveInstances: async () => true }, { hasActiveInstances: async () => { throw new Error('offline'); } }]) {
+test('last-card removal refuses existing instances and unavailable inventory', async () => {
+  for (const inventory of [{ hasInstances: async () => true }, { hasInstances: async () => { throw new Error('offline'); } }]) {
     const f = setup({ inventory }); await f.service.confirm(identity, 'cs_test_123');
     await expect(f.service.remove(identity, 'pm_123')).rejects.toThrow();
     expect(f.calls.some((item) => item.url.endsWith('/detach'))).toBe(false);
   }
+});
+
+test('a stopped owned container prevents removal of the final card until it is deleted', async () => {
+  const { createPaymentInventory } = require('../../lib/payment-inventory');
+  let containers = [{ name: 'app', state: 'exited', status: 'stopped', labels: { owner: identity.email } }];
+  const inventory = createPaymentInventory({
+    readState: () => ({ config: { profiles: { prod: {} } } }), parseProfiles: value => value,
+    selectedProfileConfig: () => ({ netbox: 'http://paashup.test', token: 'token' }),
+    PaaShupClient: class { async request() { return { payload: containers }; } },
+    labelMapFromContainer: container => container.labels, templateLabelValue: (labels, key) => labels[key] || '',
+    ownerEnvVarName: () => 'OWNER', containerEnvValue: () => '',
+  });
+  const f = setup({ inventory });
+  await f.service.confirm(identity, 'cs_test_123');
+  await expect(f.service.remove(identity, 'pm_123')).rejects.toMatchObject({ status: 409, message: expect.stringContaining('including stopped instances') });
+  expect(f.calls.some(call => call.url.endsWith('/detach'))).toBe(false);
+  containers = [];
+  expect(await f.service.remove(identity, 'pm_123')).toEqual({ removed: true });
+  expect(f.calls.some(call => call.url.endsWith('/detach'))).toBe(true);
 });
 
 test('removing the last card blocks creation until inventory and Stripe complete', async () => {
@@ -91,7 +110,7 @@ test('removing the last card blocks creation until inventory and Stripe complete
     let complete; let started;
     const scanning = new Promise((resolve) => { complete = resolve; });
     const entered = new Promise((resolve) => { started = resolve; });
-    const f = setup({ paymentGuard, inventory: { hasActiveInstances: async () => { started(); return scanning; } } });
+    const f = setup({ paymentGuard, inventory: { hasInstances: async () => { started(); return scanning; } } });
     await f.service.confirm(identity, 'cs_test_123');
     const removal = f.service.remove(identity, 'pm_123');
     await entered;
@@ -189,7 +208,7 @@ test('validates expiration, required billing address and guarded card operations
 });
 
 test('removing a default card selects another verified card without requiring an inventory check', async () => {
-  const inventory = { hasActiveInstances: vi.fn(async () => true) };
+  const inventory = { hasInstances: vi.fn(async () => true) };
   const f = setup({ inventory }); await f.service.confirm(identity, 'cs_test_123');
   f.state().stripe_customers[associationKey(identity, account)].verified_cards.push('pm_456');
   f.setMethods([
@@ -197,7 +216,7 @@ test('removing a default card selects another verified card without requiring an
     { id: 'pm_456', customer: 'cus_123', card: { brand: 'visa', last4: '4444', exp_month: 12, exp_year: 2030 } },
   ]);
   expect(await f.service.remove(identity, 'pm_123')).toEqual({ removed: true });
-  expect(inventory.hasActiveInstances).not.toHaveBeenCalled();
+  expect(inventory.hasInstances).not.toHaveBeenCalled();
   expect(f.calls.some(call => call.options.method === 'POST' && String(call.options.body).includes('default_payment_method%5D=pm_456'))).toBe(true);
   expect(f.state().stripe_customers[associationKey(identity, account)].verified_cards).toEqual(['pm_456']);
 });
@@ -251,19 +270,19 @@ test('setup confirmation rejects incomplete or mismatched Stripe objects before 
 });
 
 test('last-card inventory checks include historical buyer emails and release the guard when blocked', async () => {
-  const inventory = { hasActiveInstances: vi.fn(async () => true) };
+  const inventory = { hasInstances: vi.fn(async () => true) };
   const release = vi.fn();
   const f = setup({ inventory, paymentGuard: { acquire: () => release } });
   f.state().stripe_customers[associationKey(identity, account)].emails = ['old@example.test'];
   await f.service.confirm(identity, 'cs_test_123');
-  await expect(f.service.remove(identity, 'pm_123')).rejects.toThrow('running instances');
-  expect(inventory.hasActiveInstances).toHaveBeenCalledWith(expect.arrayContaining(['user@example.test', 'old@example.test']));
+  await expect(f.service.remove(identity, 'pm_123')).rejects.toThrow('including stopped instances');
+  expect(inventory.hasInstances).toHaveBeenCalledWith(expect.arrayContaining(['user@example.test', 'old@example.test']));
   expect(release).toHaveBeenCalledOnce();
   expect(f.calls.some(call => call.url.endsWith('/detach'))).toBe(false);
 });
 
 test('removing a non-default card keeps the existing default and does not check instance inventory', async () => {
-  const inventory = { hasActiveInstances: vi.fn(async () => true) };
+  const inventory = { hasInstances: vi.fn(async () => true) };
   const f = setup({ inventory });
   await f.service.confirm(identity, 'cs_test_123');
   f.state().stripe_customers[associationKey(identity, account)].verified_cards.push('pm_456');
@@ -273,7 +292,7 @@ test('removing a non-default card keeps the existing default and does not check 
   ]);
   f.calls.length = 0;
   expect(await f.service.remove(identity, 'pm_456')).toEqual({ removed: true });
-  expect(inventory.hasActiveInstances).not.toHaveBeenCalled();
+  expect(inventory.hasInstances).not.toHaveBeenCalled();
   expect(f.calls.some(call => call.options.method === 'POST' && call.url.endsWith('/customers/cus_123'))).toBe(false);
   expect(f.calls.some(call => call.options.method === 'POST' && call.url.endsWith('/payment_methods/pm_456/detach'))).toBe(true);
   expect(f.state().stripe_customers[associationKey(identity, account)].verified_cards).toEqual(['pm_123']);

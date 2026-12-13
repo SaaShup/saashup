@@ -13,3 +13,20 @@ Each config also has a `Max instances` value from 0 to 10, defaulting to 1. Orde
 Enroll requests reject duplicate image names for the same user and config profile. To block specific images from `/enroll`, set `SAASHUP_ENROLL_BLOCKED_IMAGES` to a comma-separated list, for example `traefik,agent`.
 
 Use the Config page export/import buttons to move saved config profiles, create templates and order counters from one container to another. Export downloads a JSON file, and import replaces those persisted values in the target container.
+
+## Shared customer, branding and billing storage
+
+SaaShup keeps these shared records in PaaShup, using one stable storage profile
+regardless of the currently selected deployment profile. The non-secret locator
+`shared-storage-scope.json` in the SaaShup data directory records the profile,
+PaaShup address and original scope tag. Include this file with data-directory
+backups. Profile tokens remain in the existing configuration, not this locator.
+The storage profile must remain configured with the same PaaShup address; its
+token may be rotated. Editing its deployment tag does not rename existing data.
+
+On an existing installation without a locator, startup searches configured
+PaaShup servers for the existing customer, branding and billing contexts. If
+exactly one profile scope contains shared data, SaaShup keeps using it; if none
+exists, it selects the currently configured profile. If data is split across
+scopes or an older scope cannot be identified, startup stops rather than
+silently hiding or overwriting data. Reconcile those contexts before restarting.

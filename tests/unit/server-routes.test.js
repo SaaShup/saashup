@@ -1770,9 +1770,12 @@ describe("server routes", () => {
       .expect((res) => {
         expect(res.body.template_catalog_sync).toMatchObject({ action: "failed" });
         expect(res.body.template_catalog_sync.detail).toContain("PaaShup request failed");
+        expect(res.body.shared_storage_error).toContain("PaaShup request failed");
       });
 
     expect(parseProfiles(readState(dataPath).config.profiles).prod.tag).toBe("tile");
+    await request.post('/webhook').send({ profile: 'other', profiles: { other: { netbox: 'http://other', token: 'secret' } } }).expect(409);
+    expect(parseProfiles(readState(dataPath).config.profiles).prod.netbox).toBe('https://netbox.example.com');
   });
 
   test("templates endpoint uses PaaShup templates without local fallback when PaaShup is configured", async () => {
@@ -6548,4 +6551,22 @@ test('orders use saved template mounts and reject request mounts, image changes,
   const mounted = parsedFetchCalls(fetchMock).find((call) => call.method === 'PATCH' && call.url.pathname === '/api/plugins/docker/containers/' && call.body?.some((item) => item.id === 31 && !item.operation));
   expect(mounted.body[0].binds).toEqual([{ host_path: '/etc', container_path: '/host', read_only: true }]);
   expect(mounted.body[0].mounts).toEqual([{ source: '/data', volume: { host: 1, name: 'safe-data' }, read_only: false }]);
+});
+
+test('saving a different profile preserves the shared storage scope and blocks changing its server', async () => {
+  const { dataPath, request, fetchMock } = await loadServer();
+  fetchMock.mockImplementation(async () => jsonResponse({ results: [] }));
+  const profiles = {
+    prod: { netbox: 'http://paashup-a', token: 'secret', tag: 'prod' },
+    test: { netbox: 'http://paashup-b', token: 'secret', tag: 'test' },
+  };
+  await request.post('/webhook').send({ profile: 'prod', profiles }).expect(200);
+  const scopePath = path.join(dataPath, 'shared-storage-scope.json');
+  const original = JSON.parse(fs.readFileSync(scopePath, 'utf8'));
+  expect(original).toMatchObject({ profile: 'prod', netbox: 'http://paashup-a', tag: 'prod' });
+  await request.post('/webhook').send({ profile: 'test', profiles }).expect(200);
+  expect(readState(dataPath).config.profile).toBe('test');
+  expect(JSON.parse(fs.readFileSync(scopePath, 'utf8'))).toEqual(original);
+  await request.post('/webhook').send({ profile: 'test', profiles: { ...profiles, prod: { ...profiles.prod, netbox: 'http://different-server' } } }).expect(409);
+  expect(readState(dataPath).config.profiles.prod.netbox).toBe('http://paashup-a');
 });

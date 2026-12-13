@@ -962,7 +962,7 @@ APP_OWNER_EMAIL=owner@example.com</code></pre>
 
             <h4>3. Buyer payment methods</h4>
             <p>Signed-in buyers can open <strong>Payment methods</strong> from their account menu to add cards through Stripe, choose a default, update billing details and remove cards. Card setup is confirmed with Stripe on the server. Card numbers are handled by Stripe; SaaShup displays only details such as brand and last four digits.</p>
-            <p>A buyer can remove the last card only when the instance inventory confirms that no active instances remain. Card removal and instance creation are coordinated so they cannot run at the same time. The <strong>Customers</strong> list shows the customer’s payment status.</p>
+            <p>A buyer can remove the last card only when the instance inventory confirms that no instances remain, including stopped instances. Card removal and instance creation are coordinated so they cannot run at the same time. The <strong>Customers</strong> list shows the customer’s payment status.</p>
 
             <h4>4. Upcoming bill and billing history</h4>
             <p>For each UTC calendar month, SaaShup records the first successful daily check of running instances in payment-enabled profiles. For each profile and template, the estimate keeps the highest count seen in those checks and multiplies it by the full monthly template price. For example, counts of 2, 1 and 3 give a peak of 3; at €10 per instance per month, the estimate is €30. The peak resets next month.</p>

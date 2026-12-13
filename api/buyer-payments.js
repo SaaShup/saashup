@@ -139,10 +139,10 @@ function createBuyerPayments({ customers, stripeSettings, readState, writeState,
         const card = data.cards.find((item) => item.id === id);
         if (!card) throw fail('Card not found.', 404);
         if (data.cards.length === 1) {
-          let active;
-          try { const stored = await record(ctx); active = await inventory.hasActiveInstances([identity.email, ...(stored.emails || []), stored.email]); }
+          let hasInstances;
+          try { const stored = await record(ctx); hasInstances = await inventory.hasInstances([identity.email, ...(stored.emails || []), stored.email]); }
           catch { throw fail('Could not check your instances. Please try again later.', 503); }
-          if (active) throw fail('Keep at least one card while you have running instances.', 409);
+          if (hasInstances) throw fail('Keep at least one card while you have instances, including stopped instances.', 409);
         }
         if (card.default) {
           const replacement = data.cards.find((item) => item.id !== id);

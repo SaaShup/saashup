@@ -110,6 +110,8 @@ const publicBaseUrl = (() => {
 const metrics = createMetrics();
 const { readState, writeState, logLine, stateFile } = createStateStore(dataPath);
 const { isAdminAllowed, selectedProfileConfig } = createAuthHelpers({ adminAllowedEmails, readState });
+const sharedStorage = require('./lib/shared-storage').createSharedStorage({ dataPath, readState, selectedProfileConfig, PaaShupClient });
+const sharedStorageConfig = () => sharedStorage.resolve();
 const canCreatePublicImage = createPublicImageAccess({ adminAllowedEmails, publicImage: env.publicImage });
 const authorization = require("./lib/authorization").createAuthorization({
   oidcAuth, isAdminAllowed, selectedProfileConfig, labelMapFromContainer,
@@ -1017,7 +1019,7 @@ registerRegistryWebhookRoutes(app, {
   templatesForRequest,
 });
 
-const brandingStore = require("./lib/branding-store").createBrandingStore({ selectedProfileConfig, PaaShupClient, dataPath });
+const brandingStore = require("./lib/branding-store").createBrandingStore({ selectedProfileConfig: sharedStorageConfig, PaaShupClient, dataPath });
 
 registerSystemRoutes(app, {
   brandingStore,
@@ -1075,8 +1077,8 @@ const {
 
 const stripeSettings = require("./api/payments").registerPaymentSettingsRoutes(app, { authorization, dataPath, publicPath });
 
-const customerStore = require("./lib/customer-store").createCustomerStore({ selectedProfileConfig, PaaShupClient, dataPath });
-const billingSnapshotStore = require("./lib/billing-snapshot-store").createBillingSnapshotStore({ selectedProfileConfig, PaaShupClient, dataPath });
+const customerStore = require("./lib/customer-store").createCustomerStore({ selectedProfileConfig: sharedStorageConfig, PaaShupClient, dataPath });
+const billingSnapshotStore = require("./lib/billing-snapshot-store").createBillingSnapshotStore({ selectedProfileConfig: sharedStorageConfig, PaaShupClient, dataPath });
 const billingSnapshotJob = require("./lib/billing-snapshot-job").createBillingSnapshotJob({ readState, parseProfiles, selectedProfileConfig, PaaShupClient, hostMatchesTag, labelMapFromContainer, templateLabelValue, containerEnvValue, ownerEnvVarName, templateEntriesFromConfigContext, templateCatalogScope, store: billingSnapshotStore });
 const paymentGuard = require("./lib/payment-guard").createPaymentGuard(dataPath);
 const paymentCustomers = require("./api/payment-customers").registerPaymentCustomerRoutes(app, { authorization, stripeSettings, readState: customerStore.read, writeState: customerStore.update });
@@ -1094,6 +1096,7 @@ app.get("/payment-methods", authorization.requireProtectedLogin, (_req, res) => 
 
 registerConfigRoutes(app, {
   brandingStore,
+  sharedStorage,
   stripeConfigured: () => stripeSettings.status().configured,
   authorization,
   oidcAuth,
@@ -1592,12 +1595,12 @@ function startBillingSnapshots(job) {
 /* v8 ignore next 6 */
 if (require.main === module) {
   const { runStartupMigrations } = require("./lib/startup-migrations");
-  runStartupMigrations({ appPath: __dirname, dataPath, readState, writeState, customerStore, brandingStore, selectedProfileConfig, PaaShupClient })
+  sharedStorage.initialize().then(() => runStartupMigrations({ appPath: __dirname, dataPath, readState, writeState, customerStore, brandingStore, selectedProfileConfig: sharedStorageConfig, PaaShupClient }))
     .then(() => app.listen(env.port, () => {
       console.log(`${packageJson.name} listening on ${env.port}`);
       startBillingSnapshots(billingSnapshotJob);
     }))
-    .catch((error) => { console.error(`Customer migration failed: ${error.message}`); process.exitCode = 1; });
+    .catch((error) => { console.error(`Shared storage initialization or migration failed: ${error.message}`); process.exitCode = 1; });
 }
 
 module.exports = {

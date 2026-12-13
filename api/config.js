@@ -381,6 +381,7 @@ function registerConfigRoutes(app, {
   registryWebhookSecret,
   requireAdmin,
   selectedProfileConfig,
+  sharedStorage,
   sendContactEmail,
   sendTestEmail,
   syncTemplatesToPaaShupConfigContext,
@@ -709,6 +710,21 @@ function registerConfigRoutes(app, {
       };
     }
     const profiles = profilesWithSingleDefault(parsedProfiles);
+    if (sharedStorage?.isInitializing()) return res.status(503).json({ detail: 'Shared storage discovery is still in progress; retry saving the profile.' });
+    if (sharedStorage?.pendingError() && !sharedStorage.readScope()) {
+      const normalizeUrl = value => String(value || '').trim().replace(/\/+$/, '').toLowerCase();
+      if (Object.entries(storedProfiles).some(([name, profile]) => profile.netbox && (!profiles[name] || normalizeUrl(profiles[name].netbox) !== normalizeUrl(profile.netbox)))) {
+        return res.status(409).json({ detail: 'Shared storage discovery has not succeeded; preserve the existing PaaShup profiles until it can be retried.' });
+      }
+    }
+    const storageScope = sharedStorage?.readScope();
+    if (storageScope?.profile) {
+      const storageProfile = profiles[storageScope.profile];
+      const normalizeUrl = value => String(value || '').trim().replace(/\/+$/, '').toLowerCase();
+      if (!storageProfile || normalizeUrl(storageProfile.netbox) !== normalizeUrl(storageScope.netbox)) {
+        return res.status(409).json({ detail: 'The shared storage profile and its PaaShup address must be preserved.' });
+      }
+    }
     const selectedProfile = plainObject(profiles[profileName]);
     const profileValue = (key, fallback = "") => (profileName && selectedProfile[key] !== undefined ? selectedProfile[key] : fallback);
     const config = {
@@ -731,6 +747,11 @@ function registerConfigRoutes(app, {
       state.config = storedConfig;
       return state;
     });
+    // Pin the first usable storage profile before a later profile save can
+    // change the selected deployment profile.
+    let sharedStorageError;
+    try { await sharedStorage?.initialize(); sharedStorage?.resolve(); }
+    catch (error) { sharedStorageError = error.message; }
 
     let templateCatalogSync = null;
     try {
@@ -744,7 +765,7 @@ function registerConfigRoutes(app, {
       };
     }
 
-    res.json(redactProfileTokens(templateCatalogSync ? { ...config, template_catalog_sync: templateCatalogSync } : config));
+    res.json(redactProfileTokens({ ...config, ...(templateCatalogSync ? { template_catalog_sync: templateCatalogSync } : {}), ...(sharedStorageError ? { shared_storage_error: sharedStorageError } : {}) }));
   };
   app.get("/webhook", requireAdmin, saveProfileConfig);
   app.post("/webhook", requireAdmin, saveProfileConfig);
@@ -930,6 +951,18 @@ function registerConfigRoutes(app, {
     const config = plainObject(payload.config);
     const profiles = profilesWithSingleDefault(normalizeImportedProfiles(parseProfiles(payload.profiles || config.profiles), maxInstancesValue, plainObject));
     const currentProfiles = parseProfiles(plainObject(readState().config).profiles);
+    if (sharedStorage?.isInitializing()) return res.status(503).json({ detail: 'Shared storage discovery is still in progress; retry importing the configuration.' });
+    const storageScope = sharedStorage?.readScope();
+    if (sharedStorage?.pendingError() && !storageScope) {
+      const normalizeUrl = value => String(value || '').trim().replace(/\/+$/, '').toLowerCase();
+      if (Object.entries(profiles).some(([name, profile]) => currentProfiles[name]?.netbox && profile.netbox !== undefined && normalizeUrl(profile.netbox) !== normalizeUrl(currentProfiles[name].netbox))) {
+        return res.status(409).json({ detail: 'Shared storage discovery has not succeeded; preserve the existing PaaShup profiles until it can be retried.' });
+      }
+    }
+    if (storageScope?.profile && profiles[storageScope.profile]) {
+      const normalizeUrl = value => String(value || '').trim().replace(/\/+$/, '').toLowerCase();
+      if (normalizeUrl(profiles[storageScope.profile].netbox ?? currentProfiles[storageScope.profile]?.netbox) !== normalizeUrl(storageScope.netbox)) return res.status(409).json({ detail: 'The shared storage profile and its PaaShup address must be preserved.' });
+    }
     if (Object.entries(profiles).some(([name, profile]) => profile.payment_required === true && currentProfiles[name]?.payment_required !== true)) {
       let configured = false;
       try { configured = stripeConfigured(); } catch { /* Fail closed if settings cannot be read. */ }
@@ -941,6 +974,7 @@ function registerConfigRoutes(app, {
       const existingConfig = plainObject(state.config);
       const previousProfiles = parseProfiles(existingConfig.profiles);
       for (const [name, profile] of Object.entries(profiles)) {
+        profiles[name] = Object.assign(profile, { ...plainObject(previousProfiles[name]), ...profile });
         if (!profile.token && previousProfiles[name]?.token) profile.token = previousProfiles[name].token;
         delete profile.token_hint;
         delete profile.token_configured;
@@ -962,7 +996,10 @@ function registerConfigRoutes(app, {
       state.config = cleanStoredConfig(nextConfig, parseProfiles, profilesWithSingleDefault, plainObject);
       return state;
     });
-    res.json({ status: "imported", profiles: names.length });
+    let sharedStorageError;
+    try { await sharedStorage?.initialize(); sharedStorage?.resolve(); }
+    catch (error) { sharedStorageError = error.message; }
+    res.json({ status: "imported", profiles: names.length, ...(sharedStorageError ? { shared_storage_error: sharedStorageError } : {}) });
   });
 
   app.get("/logs", authorization.requireProtectedAdmin, (req, res) => res.type("text/plain").send(String(readState().logs || "&nbsp;<br>").replace(/\bNetBox\b/g, "PaaShup")));

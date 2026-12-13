@@ -784,6 +784,30 @@ test('creation verifies the DNS name before releasing the payment guard when no 
   }
 });
 
+test.each([false, true])('creation releases its payment guard after observing the container name when DNS differs (wait: %s)', async (wait) => {
+  const { createPaymentInventory } = require('../../lib/payment-inventory');
+  const identity = { issuer: 'issuer', subject: 'buyer', email: 'buyer@example.test' };
+  const inventory = createPaymentInventory({
+    readState: () => ({ config: { profiles: { prod: {} } } }),
+    parseProfiles: value => value,
+    selectedProfileConfig: () => ({ netbox: 'http://paashup.test', token: 'token' }),
+    PaaShupClient: class { async request() { return { payload: [{ status: 'running', name: 'container', display: 'website.example.test', labels: { dns_name: 'website.example.test', owner: identity.email } }] }; } },
+    labelMapFromContainer: container => container.labels,
+    templateLabelValue: (labels, key) => labels[key] || '',
+    ownerEnvVarName: () => 'OWNER', containerEnvValue: () => '',
+  });
+  const release = vi.fn();
+  const { routes, asyncOperations } = createRoutes({
+    paymentGuard: { acquire: () => release }, paymentInventory: inventory,
+    waitForRequest: () => wait, createInstance: async () => true,
+  });
+  const response = mockResponse();
+  await routes['/create']({ body: { order_request: true, instance: 'container', dns_name: 'website.example.test' }, paymentIdentity: identity }, response);
+  await Promise.all(asyncOperations);
+  expect(response.statusCode).toBe(wait ? 200 : 202);
+  expect(release).toHaveBeenCalledOnce();
+});
+
 test('creation returns a safe error if acquiring its payment guard fails', async () => {
   const identity = { issuer: 'issuer', subject: 'buyer', email: 'buyer@example.test' };
   for (const [error, status, detail] of [
