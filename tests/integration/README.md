@@ -6,6 +6,8 @@ This suite runs the app against a local Docker integration stack:
 - `integration-paashup`: PaaShup.
 - `integration-saashup`: SaaShup, built from the current working tree, with OIDC enabled.
 - `integration-keycloak`: one Keycloak instance and realm for Saashup authentication and Paashup plugin tests.
+- `integration-cadvisor`, `integration-prometheus` and `integration-grafana`: local container metrics and a provisioned Prometheus data source.
+- `integration-forgejo`: a local Forgejo registry and repository server.
 
 It is intentionally separate from the normal unit/e2e/CI tests because it pulls
 real images and creates real Docker containers on the local machine.
@@ -23,6 +25,17 @@ npm run integration:down
 Cleanup also removes the integration Nginx image tags (`1.30.8` and `1.30.9`),
 as well as explicitly configured Nginx test versions. Tags still used by a
 container are kept. Other images are not removed by this cleanup.
+
+`integration:up` resolves the highest stable semantic-version tag published
+for Agent, PaaShup, Traefik, Keycloak, cAdvisor, Prometheus, Grafana and Forgejo, and pulls those versions. It excludes
+prereleases and the `latest` tag. To pin a service, set its corresponding
+`INTEGRATION_AGENT_IMAGE_TAG`, `INTEGRATION_PAASHUP_IMAGE_TAG`,
+`INTEGRATION_TRAEFIK_IMAGE_TAG` or `INTEGRATION_KEYCLOAK_IMAGE_TAG` environment
+variable; the additional variables are `INTEGRATION_CADVISOR_IMAGE_TAG`,
+`INTEGRATION_PROMETHEUS_IMAGE_TAG`, `INTEGRATION_GRAFANA_IMAGE_TAG` and
+`INTEGRATION_FORGE_IMAGE_TAG`. Resolution requires registry access and fails if a version cannot be
+determined. Calling Docker Compose directly uses the pinned fallback versions
+in the Compose file unless these variables are supplied.
 
 The app is exposed at `http://127.0.0.1:3000` by default. The suite obtains
 Keycloak access tokens for its two test users and signs into the browser through
@@ -91,6 +104,24 @@ published ports. With the default configuration they are:
 | Traefik entrypoint | http://localhost/ |
 | Traefik dashboard | http://localhost:8082/dashboard/ |
 | SMTP sink | smtp://localhost:587 (SMTP, not a web page) |
+| cAdvisor | http://127.0.0.1:8084/ |
+| Prometheus | http://127.0.0.1:9090/ |
+| Grafana | http://127.0.0.1:3002/ |
+| Forgejo | http://127.0.0.1:3003/ |
+
+Grafana and Forgejo allow Keycloak sign-in only for members of the
+`SaasHup-Admins` group in the integration realm (the `admin` / `saashup` test
+account is a member). Forgejo uses the Keycloak user ID as the
+username for new accounts, so reserved names such as `admin` can sign in. Their local test accounts remain available:
+Grafana `admin` / `integration-only` and Forgejo `integration-admin` /
+`integration-only`. Forgejo data persists in a Compose volume. Prometheus and
+cAdvisor do not provide Keycloak login; their ports bind to localhost, and
+Grafana accesses Prometheus internally. Prometheus discovers the labeled
+services via the Docker socket. `integration:down` removes their named data
+volumes too.
+Override their ports with `INTEGRATION_CADVISOR_PORT`,
+`INTEGRATION_PROMETHEUS_PORT`, `INTEGRATION_GRAFANA_PORT` and
+`INTEGRATION_FORGE_PORT`.
 
 These are host addresses; containers use their Compose service names to reach
 one another. The Traefik entrypoint routes requests for configured hosts.

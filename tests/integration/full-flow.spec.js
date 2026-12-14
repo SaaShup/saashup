@@ -1516,10 +1516,21 @@ test.describe('Stripe sandbox payment integration', () => {
       customerCreated = true;
       await addCard.click();
       await expect(buyer).toHaveURL(/^https:\/\/checkout\.stripe\.com\//, { timeout: 60_000 });
-      await expect.poll(async () => (await Promise.all(buyer.frames().map(frame => frame.locator('input[autocomplete="cc-number"]').count()))).some(Boolean), {
-        timeout: 30_000, message: 'Stripe Checkout should display the card form',
-      }).toBe(true);
-      const cardFrame = (await Promise.all(buyer.frames().map(async frame => ({ frame, count: await frame.locator('input[autocomplete="cc-number"]').count() })))).find(item => item.count)?.frame;
+      let cardFrame;
+      await expect.poll(async () => {
+        for (const frame of buyer.frames()) {
+          try {
+            if (await frame.locator('input[autocomplete="cc-number"]').count()) {
+              cardFrame = frame;
+              return true;
+            }
+          } catch (error) {
+            // Checkout can replace an iframe between listing frames and inspecting it.
+            if (!frame.isDetached()) throw error;
+          }
+        }
+        return false;
+      }, { timeout: 30_000, message: 'Stripe Checkout should display the card form' }).toBe(true);
       const checkoutEmail = cardFrame.locator('input[autocomplete="email"]');
       if (await checkoutEmail.isVisible()) await checkoutEmail.fill(buyerEmail);
       await cardFrame.locator('input[autocomplete="cc-number"]').fill('4242424242424242');
