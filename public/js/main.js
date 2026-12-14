@@ -3838,7 +3838,7 @@ function renderCatalogItems(items = catalogCards, limit = catalogLimit) {
             <div>
               <p class="catalog-card-title">${title}</p>
               <p class="catalog-card-image">${escapeHtml(catalogImageVersion(item))}</p>
-              ${item.payment_required ? `<p class="catalog-card-price">${escapeHtml(monthlyPriceText(item.monthly_price_cents))}</p>` : ""}
+              ${item.payment_required && Number.isSafeInteger(item.monthly_price_cents) && item.monthly_price_cents > 0 ? `<p class="catalog-card-price">${escapeHtml(monthlyPriceText(item.monthly_price_cents))}</p>` : ""}
               <p class="catalog-card-detail">
                 <span>${escapeHtml(profile)}</span>
                 <span>${escapeHtml(catalogSourceLabel(item?.source))}</span>

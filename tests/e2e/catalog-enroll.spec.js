@@ -224,8 +224,8 @@ test("catalog page shows the account menu", async ({ page }) => {
         remaining: 2,
         reached: false,
         instances: [
-          { instance: "flowg", image: "linksociety/flowg", version: "v0.58.0", config_profile: "netbox-prod", status: "ready", source: "netbox-template", instance_count: 1 },
-          { instance: "nginx", image: "nginx", version: "1.27", profile: "local-dev", status: "failed", source: "template", instance_count: 0 },
+          { instance: "flowg", image: "linksociety/flowg", version: "v0.58.0", config_profile: "netbox-prod", status: "ready", source: "netbox-template", instance_count: 1, payment_required: true },
+          { instance: "nginx", image: "nginx", version: "1.27", profile: "local-dev", status: "failed", source: "template", instance_count: 0, payment_required: true, monthly_price_cents: 0 },
         ],
       }),
     });
@@ -258,6 +258,7 @@ test("catalog page shows the account menu", async ({ page }) => {
   expect(catalogBox?.y).toBeGreaterThan(menuBox?.y ?? 0);
   expect(new URL(catalogLimitUrl).searchParams.get("owner_only")).toBe("false");
   await expect(page.locator("#catalogList")).toContainText("flowg");
+  await expect(page.locator(".catalog-card-price")).toHaveCount(0);
   await expect(page.locator("#catalogList")).toContainText("linksociety/flowg:v0.58.0");
   await expect(page.locator("#catalogList")).toContainText("Ready");
   await expect(page.locator("#catalogList")).toContainText("nginx:1.27");
