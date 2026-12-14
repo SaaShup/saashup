@@ -150,8 +150,9 @@ Two independent integration specs also run with the suite:
   buyer isolation, upcoming estimate, and context cleanup. Its HTTP identity is
   supplied by the test; it does not exercise Stripe or the daily inventory job.
 - `payment-coordination.spec.js` checks that card removal and instance creation
-  cannot hold the same buyer's filesystem lock from separate processes. It does
-  not issue concurrent Stripe or instance API requests.
+  cannot hold the same buyer's operation status in the customer context at the
+  same time. It uses a mocked PaaShup client and does not issue concurrent Stripe
+  or instance API requests.
 
 The serial full-flow integration tests first verify Keycloak browser sign-in and bearer authentication, then:
 

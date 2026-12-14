@@ -106,7 +106,8 @@ test('removing the last card blocks creation until inventory and Stripe complete
   const { createPaymentGuard } = require('../../lib/payment-guard');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'payment-removal-'));
   try {
-    const paymentGuard = createPaymentGuard(dir);
+    const paymentStore = { state: {}, async update(fn) { fn(this.state); } };
+    const paymentGuard = createPaymentGuard(paymentStore);
     let complete; let started;
     const scanning = new Promise((resolve) => { complete = resolve; });
     const entered = new Promise((resolve) => { started = resolve; });
@@ -114,10 +115,10 @@ test('removing the last card blocks creation until inventory and Stripe complete
     await f.service.confirm(identity, 'cs_test_123');
     const removal = f.service.remove(identity, 'pm_123');
     await entered;
-    expect(() => paymentGuard.acquire(identity, 'create-instance')).toThrow('in progress');
+    await expect(paymentGuard.acquire(identity, 'create-instance')).rejects.toThrow('in progress');
     complete(false);
     expect(await removal).toEqual({ removed: true });
-    const release = paymentGuard.acquire(identity, 'create-instance'); release();
+    const release = await paymentGuard.acquire(identity, 'create-instance'); await release();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 test('an uncertain Stripe detach retains the payment guard', async () => {
@@ -125,11 +126,12 @@ test('an uncertain Stripe detach retains the payment guard', async () => {
   const { createPaymentGuard } = require('../../lib/payment-guard');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'payment-removal-'));
   try {
-    const paymentGuard = createPaymentGuard(dir);
+    const paymentStore = { state: {}, async update(fn) { fn(this.state); } };
+    const paymentGuard = createPaymentGuard(paymentStore);
     const f = setup({ paymentGuard, failDetach: true });
     await f.service.confirm(identity, 'cs_test_123');
     await expect(f.service.remove(identity, 'pm_123')).rejects.toThrow('Unable to connect');
-    expect(() => createPaymentGuard(dir).acquire(identity, 'create-instance')).toThrow('in progress');
+    await expect(createPaymentGuard(paymentStore).acquire(identity, 'create-instance')).rejects.toThrow('in progress');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

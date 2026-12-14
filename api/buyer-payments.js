@@ -129,7 +129,7 @@ function createBuyerPayments({ customers, stripeSettings, readState, writeState,
   async function remove(identity, id) {
     const ctx = await context(identity);
     let release;
-    try { release = paymentGuard.acquire(identity, 'remove-card'); }
+    try { release = await paymentGuard.acquire(identity, 'remove-card'); }
     catch (error) { throw fail(error.status === 409 ? error.message : 'Unable to coordinate payment changes.', error.status || 503); }
     let detachStarted = false;
     let detached = false;
@@ -160,7 +160,7 @@ function createBuyerPayments({ customers, stripeSettings, readState, writeState,
       });
     } finally {
       // An interrupted detach may still complete at Stripe: retain the lock.
-      if (!detachStarted || detached) release();
+      if (!detachStarted || detached) await release();
     }
   }
   async function billing(identity, input) {

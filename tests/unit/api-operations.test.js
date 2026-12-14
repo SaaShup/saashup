@@ -714,7 +714,8 @@ test('creation holds the shared payment guard through asynchronous provisioning'
   const { createPaymentGuard } = require('../../lib/payment-guard');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'payment-create-'));
   try {
-    const paymentGuard = createPaymentGuard(dir);
+    const paymentStore = { state: {}, async update(fn) { fn(this.state); } };
+    const paymentGuard = createPaymentGuard(paymentStore);
     const identity = { issuer: 'https://id.test', subject: 'buyer', email: 'buyer@example.test' };
     let complete;
     const created = new Promise((resolve) => { complete = resolve; });
@@ -725,14 +726,14 @@ test('creation holds the shared payment guard through asynchronous provisioning'
     const response = mockResponse();
     await routes['/create']({ body: { order_request: 'true', instance: 'app' }, paymentIdentity: identity }, response);
     expect(response.statusCode).toBe(202);
-    expect(() => paymentGuard.acquire(identity, 'remove-card')).toThrow('in progress');
+    await expect(paymentGuard.acquire(identity, 'remove-card')).rejects.toThrow('in progress');
     complete(true);
     await Promise.all(asyncOperations);
-    const release = paymentGuard.acquire(identity, 'remove-card');
+    const release = await paymentGuard.acquire(identity, 'remove-card');
     const blocked = mockResponse();
     await routes['/create']({ body: { order_request: 'true', instance: 'app' }, paymentIdentity: identity }, blocked);
     expect(blocked.statusCode).toBe(409);
-    release();
+    await release();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -741,13 +742,14 @@ test('uncertain creation keeps its durable guard', async () => {
   const { createPaymentGuard } = require('../../lib/payment-guard');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'payment-create-'));
   try {
-    const paymentGuard = createPaymentGuard(dir);
+    const paymentStore = { state: {}, async update(fn) { fn(this.state); } };
+    const paymentGuard = createPaymentGuard(paymentStore);
     const identity = { issuer: 'https://id.test', subject: 'buyer', email: 'buyer@example.test' };
     const { routes } = createRoutes({ paymentGuard, paymentInventory: { hasObservedInstance: async () => false }, waitForRequest: () => true, createInstance: async () => true });
     const response = mockResponse();
     await routes['/create']({ body: { order_request: 'true', instance: 'app' }, paymentIdentity: identity }, response);
     expect(response.statusCode).toBe(200);
-    expect(() => createPaymentGuard(dir).acquire(identity, 'remove-card')).toThrow('in progress');
+    await expect(createPaymentGuard(paymentStore).acquire(identity, 'remove-card')).rejects.toThrow('in progress');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

@@ -1080,7 +1080,7 @@ const stripeSettings = require("./api/payments").registerPaymentSettingsRoutes(a
 const customerStore = require("./lib/customer-store").createCustomerStore({ selectedProfileConfig: sharedStorageConfig, PaaShupClient, dataPath });
 const billingSnapshotStore = require("./lib/billing-snapshot-store").createBillingSnapshotStore({ selectedProfileConfig: sharedStorageConfig, PaaShupClient, dataPath });
 const billingSnapshotJob = require("./lib/billing-snapshot-job").createBillingSnapshotJob({ readState, parseProfiles, selectedProfileConfig, PaaShupClient, hostMatchesTag, labelMapFromContainer, templateLabelValue, containerEnvValue, ownerEnvVarName, templateEntriesFromConfigContext, templateCatalogScope, store: billingSnapshotStore });
-const paymentGuard = require("./lib/payment-guard").createPaymentGuard(dataPath);
+const paymentGuard = require("./lib/payment-guard").createPaymentGuard(customerStore);
 const paymentCustomers = require("./api/payment-customers").registerPaymentCustomerRoutes(app, { authorization, stripeSettings, readState: customerStore.read, writeState: customerStore.update });
 const readPaymentInventoryState = () => {
   const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));

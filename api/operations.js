@@ -239,7 +239,7 @@ function registerOperationRoutes(app, {
         if (isEnrollRequest) updateEnrollmentInstanceStatus(req, orderProfile, data.template_name || data.order_template || data.instance || "", "failed");
         throw error;
       } finally {
-        if (req.releasePaymentGuard && req.paymentGuardConfirmed) req.releasePaymentGuard();
+        if (req.releasePaymentGuard && req.paymentGuardConfirmed) await req.releasePaymentGuard();
       }
     });
   }
@@ -251,12 +251,12 @@ function registerOperationRoutes(app, {
       if (configured) return res.status(403).json({ code: "payment_identity_required", detail: "Sign in with a verified email before creating an instance." });
     }
     if (paymentGuard && req.paymentIdentity) {
-      try { req.releasePaymentGuard = paymentGuard.acquire(req.paymentIdentity, "create-instance"); }
+      try { req.releasePaymentGuard = await paymentGuard.acquire(req.paymentIdentity, "create-instance"); }
       catch (error) { return res.status(error.status || 503).json({ code: "payment_operation_in_progress", detail: error.status ? error.message : "Unable to coordinate instance creation." }); }
     }
     try { return await createHandler(req, res); }
     finally {
-      if (req.releasePaymentGuard && !req.paymentGuardDeferred && (!req.paymentGuardStarted || req.paymentGuardConfirmed)) req.releasePaymentGuard();
+      if (req.releasePaymentGuard && !req.paymentGuardDeferred && (!req.paymentGuardStarted || req.paymentGuardConfirmed)) await req.releasePaymentGuard();
     }
   });
 
