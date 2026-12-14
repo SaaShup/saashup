@@ -125,7 +125,11 @@ function registerOperationRoutes(app, {
     }
     const hostFilter = await hostIdQuery(client, data.tag);
     const matches = exactContainerNameMatches(await client.list("/api/plugins/docker/containers/", { name: instanceShort(data.instance), ...hostFilter }), data.instance);
-    if (matches.length !== 1) return logLine(`DELETE : cannot delete ${instanceShort(data.instance)}, expected 1 container got ${matches.length}`);
+    if (matches.length !== 1) {
+      const message = `DELETE : cannot delete ${instanceShort(data.instance)}, expected 1 container got ${matches.length}`;
+      logLine(message);
+      throw Object.assign(new Error(message), { statusCode: matches.length ? 409 : 404 });
+    }
     await deleteOneContainer(client, data, matches[0], data.instance);
   }
 
@@ -218,11 +222,13 @@ function registerOperationRoutes(app, {
       try {
         req.paymentGuardStarted = true;
         const ready = await createInstance(req, data, operationContext);
+        if (!ready && req.paymentGuardNoContainer) req.paymentGuardStarted = false;
         if (ready && req.releasePaymentGuard) {
           try { req.paymentGuardConfirmed = await paymentInventory.hasObservedInstance([req.paymentIdentity.email], data.instance || data.dns_name); } catch { /* Keep lock if inventory is uncertain. */ }
         }
         return res.status(ready ? 200 : 422).json({ status: ready ? "finished" : "failed" });
       } catch (error) {
+        if (req.paymentGuardNoContainer) req.paymentGuardStarted = false;
         if (isEnrollRequest) updateEnrollmentInstanceStatus(req, orderProfile, data.template_name || data.order_template || data.instance || "", "failed");
         logLine(`ERROR : ${error.message || "operation failed"} payload=${JSON.stringify(error.payload || {}).slice(0, 240)}`);
         return res.status(error.statusCode || 502).json({ detail: error.message || "operation failed", payload: error.payload });
@@ -234,14 +240,16 @@ function registerOperationRoutes(app, {
       req.paymentGuardStarted = true;
       try {
         const ready = await createInstance(req, data, operationContext);
+        if (!ready && req.paymentGuardNoContainer) req.paymentGuardStarted = false;
         if (ready && req.releasePaymentGuard) {
           try { req.paymentGuardConfirmed = await paymentInventory.hasObservedInstance([req.paymentIdentity.email], data.instance || data.dns_name); } catch { /* Keep lock if inventory is uncertain. */ }
         }
       } catch (error) {
+        if (req.paymentGuardNoContainer) req.paymentGuardStarted = false;
         if (isEnrollRequest) updateEnrollmentInstanceStatus(req, orderProfile, data.template_name || data.order_template || data.instance || "", "failed");
         throw error;
       } finally {
-        if (req.releasePaymentGuard && req.paymentGuardConfirmed) await req.releasePaymentGuard();
+        if (req.releasePaymentGuard && (!req.paymentGuardStarted || req.paymentGuardConfirmed)) await req.releasePaymentGuard();
       }
     });
   }

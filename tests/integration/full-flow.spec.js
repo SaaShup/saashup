@@ -1489,7 +1489,7 @@ test.describe('Stripe sandbox payment integration', () => {
       await expectOk(catalogResponse, 'read integration template catalog');
       catalog = await catalogResponse.json();
       const template = {
-        config_profile: profile, image: paymentImage, version: paymentImageVersion, network: 'integration_default',
+        config_profile: profile, image: paymentImage, version: paymentImageVersion,
         ports: [{ value: '80' }], traefik: true, saashup_enabled: true, max_instances: 1,
         monthly_price_cents: 1000, log_driver: integrationLogDriver, log_driver_options: integrationLogDriverOptions,
       };
@@ -1558,7 +1558,7 @@ test.describe('Stripe sandbox payment integration', () => {
       await expect(buyer.locator('#upcoming-bill')).toHaveText('€10.00');
       const denied = await buyerApi.post('/payment/cards/remove', { data: { id: cards.cards[0].id } });
       expect(denied.status()).toBe(409);
-      await deleteInstance(buyerApi, instanceName);
+      await deleteInstance(buyerApi, instanceName, { headers: {} });
       await expectPaaShupContainerListed(admin, instanceName, false);
       instanceRequested = false;
       const removed = await buyerApi.post('/payment/cards/remove', { data: { id: cards.cards[0].id } });
@@ -1586,7 +1586,7 @@ test.describe('Stripe sandbox payment integration', () => {
       // Allow bounded cleanup even if the main test has reached its timeout.
       test.info().setTimeout(test.info().timeout + 90_000);
       const cleanupErrors = [];
-      try { if (instanceRequested) await deleteInstance(buyer.request, instanceName); } catch { cleanupErrors.push('instance'); }
+      try { if (instanceRequested) await deleteInstance(buyer.request, instanceName, { headers: {} }); } catch { cleanupErrors.push('instance'); }
       try {
         if (catalog) {
           const restored = await admin.post('/templates', { params: { profile }, timeout: 30_000, data: { templates: catalog.templates || {}, workflows: catalog.workflows || {} } });

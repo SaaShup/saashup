@@ -79,8 +79,8 @@ describe("api create helpers", () => {
       dockerHosts: async () => [{ id: "host-a" }, { id: "host-b" }],
       PaaShupClient: class {
         async list(path, query) {
-          if (path.includes('/containers/') && query.name === 'traefik') {
-            return [{ name: 'traefik', host: { id: query.host_id }, network_settings: [{ network: { name: `public-${query.host_id}` } }] }];
+          if (path.includes('/containers/') && !Array.isArray(query.host_id)) {
+            return [{ name: 'integration-traefik', labels: [{ key: 'com.docker.compose.service', value: 'traefik' }], host: { id: query.host_id }, network_settings: [{ network: { name: `public-${query.host_id}` } }] }];
           }
           return [];
         }
@@ -103,7 +103,7 @@ describe("api create helpers", () => {
       ensureImageOnHost,
       PaaShupClient: class {
         async list(path, query) {
-          return path.includes('/containers/') && query.name === 'traefik'
+          return path.includes('/containers/') && !Array.isArray(query.host_id)
             ? [{ name: 'traefik', host: 'host-a', network_settings: networks.map((name) => ({ network: { name } })) }]
             : [];
         }

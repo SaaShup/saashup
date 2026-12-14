@@ -865,6 +865,19 @@ test('deletion is blocked while another operation holds the customer guard', asy
   expect(response.statusCode).toBe(409);
 });
 
+test.each([true, false])('releases customer guard when creation fails before requesting a container (wait=%s)', async (wait) => {
+  const release = vi.fn();
+  const { routes, asyncOperations } = createRoutes({
+    paymentGuard: { acquire: async () => release },
+    waitForRequest: () => wait,
+    createInstance: async req => { req.paymentGuardNoContainer = true; throw new Error('network selection failed'); },
+  });
+  const response = mockResponse();
+  await routes['/create']({ paymentIdentity: { issuer: 'issuer', subject: 'buyer', email: 'buyer@example.test' }, body: { order_request: true } }, response);
+  await Promise.allSettled(asyncOperations);
+  expect(release).toHaveBeenCalledOnce();
+});
+
 test('restart and delete fail safely when instance lookup is unavailable', async () => {
   const authorization = { isProtectedAdmin: () => false, trustedProfile: () => ({}), ownsContainer: () => true };
   const unavailable = createRoutes({ authorization, PaaShupClient: class { async list() { throw Object.assign(new Error('inventory offline'), { statusCode: 503 }); } } });
@@ -874,6 +887,14 @@ test('restart and delete fail safely when instance lookup is unavailable', async
   const notFound = mockResponse(); await noHosts.routes['/restart']({ body: { restart_mode: 'instance', instance: 'app' } }, notFound); expect(notFound.statusCode).toBe(404);
   const invalid = mockResponse(); await noHosts.routes['/restart']({ body: { restart_mode: 'instance', instance: 'app', wait: 'true', operate_action: 'stop' } }, invalid); expect(invalid.statusCode).toBe(400);
   const deletion = mockResponse(); await noHosts.routes['/delete']({ body: { instance: 'app' } }, deletion); expect(deletion.statusCode).toBe(404);
+});
+
+test('waiting for deletion reports when no container was found', async () => {
+  const { routes } = createRoutes({ waitForRequest: () => true });
+  const response = mockResponse();
+  await routes['/delete']({ body: { instance: 'missing.example.com' } }, response);
+  expect(response.statusCode).toBe(404);
+  expect(response.body.detail).toContain('expected 1 container got 0');
 });
 
 test('owned instance operations give useful errors for failures without messages', async () => {

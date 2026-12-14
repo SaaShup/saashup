@@ -104,12 +104,16 @@ function createCreateHelpers({
 
   async function traefikNetworkForHost(client, host) {
     const containers = await client.list("/api/plugins/docker/containers/", {
-      host_id: host.id, name: "traefik", limit: 1000,
+      host_id: host.id, limit: 200,
     });
     const matches = containers.filter((container) => {
       const owner = container?.host?.id ?? container?.host;
       const name = String(container?.name || container?.display || "").replace(/^\//, "");
-      return name === "traefik" && (owner == null || String(owner) === String(host.id));
+      const labels = Array.isArray(container?.labels) ? container.labels : [];
+      const composeService = labels.find((label) => label?.key === "com.docker.compose.service")?.value;
+      const image = String(container?.image?.name || "").split("/").pop().split(":")[0];
+      return (name === "traefik" || composeService === "traefik" || image === "traefik")
+        && (owner == null || String(owner) === String(host.id));
     });
     const networks = matches.length === 1
       ? [...new Set(containerNetworkNames(matches[0]).map((name) => String(name).trim()).filter(Boolean))]
@@ -123,6 +127,7 @@ function createCreateHelpers({
   }
 
   async function createInstance(req, data, context) {
+    req.paymentGuardNoContainer = true;
     data = normalizedSaashupLabelConfig(data);
     const progressKeys = [data.dns_name, data.instance].filter(Boolean);
     setCreationProgress(progressKeys, 1, "Selecting host");
@@ -199,6 +204,7 @@ function createCreateHelpers({
         ...containerCreatePayloadFromForm(data, image.id),
         ...containerCreateConfig,
       };
+      req.paymentGuardNoContainer = false;
       const { payload } = await client.request("POST", "/api/plugins/docker/containers/", { body: containerPayload, expected: [200, 201, 202] });
       const container = Array.isArray(payload) ? payload[0] : payload;
       logLine(`CREATE : container ${containerPayload.name} created on ${hostName(selectedHost)}`);
