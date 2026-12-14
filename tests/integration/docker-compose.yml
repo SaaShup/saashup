@@ -96,7 +96,7 @@ services:
       OIDC_REDIRECT_URI: http://127.0.0.1:${INTEGRATION_APP_PORT:-3000}/oidc/callback
       OIDC_BEARER_AUDIENCE: saashup-api
       SESSION_SECRET: integration-only
-      PUBLIC_IMAGE: true
+      PUBLIC_IMAGE: false
       BRANDING_LIMIT: 5
       NODE_TLS_REJECT_UNAUTHORIZED: 0
     depends_on:

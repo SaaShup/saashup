@@ -60,18 +60,18 @@ test('buyer can choose a default card, remove a card, and save billing details',
   for (const name of ['name', 'email', 'line1', 'city', 'postal_code', 'country']) await expect(page.locator(`#payment-billing [name="${name}"]`)).toHaveAttribute('required', '');
 });
 
-test('buyer sees current and historical peak estimates and missing checks', async ({ page }) => {
+test('buyer sees current monthly price and historical estimates', async ({ page }) => {
   await mockPayments(page);
   await page.goto('/payment-methods');
-  await expect(page.locator('#upcoming-bill')).toContainText('Recorded peak for 2026-12: €30.00');
-  await expect(page.locator('#upcoming-bill')).toContainText('Tile (prod): peak 3 × €10.00 = €30.00');
-  await expect(page.locator('#upcoming-bill')).toContainText('1 daily check(s) are missing');
-  await expect(page.locator('#upcoming-bill')).toContainText('no invoice has been scheduled');
+  await expect(page.locator('#upcoming-bill-title')).toHaveText('Current price for the month');
+  await expect(page.locator('#upcoming-bill')).toHaveText('€30.00');
+  const title = await page.locator('#upcoming-bill-title').boundingBox();
+  const amount = await page.locator('#upcoming-bill').boundingBox();
+  expect(amount.x).toBeGreaterThan(title.x + title.width);
   await page.getByText('2026-11: estimated €10.00').click();
   await expect(page.locator('#billing-history')).toContainText('Tile (prod): peak 1 × €10.00 = €10.00');
   await page.getByText('2026-10: estimate unavailable').click();
   await expect(page.locator('#billing-history')).toContainText('This month requires review.');
-  await expect(page.locator('#billing-history')).toContainText('not invoices or payments');
 });
 
 test('Stripe return is verified with the server and removed from the address', async ({ page }) => {
@@ -97,10 +97,10 @@ test('adding a card starts checkout and a cancelled return is reported', async (
   await expect(page).toHaveURL(/\/payment-methods$/);
 });
 
-test('empty estimates explain that no checks or past usage have been recorded', async ({ page }) => {
+test('zero monthly price and empty history are displayed when no usage is recorded', async ({ page }) => {
   await mockPayments(page, { upcoming: { snapshot_dates: [], next_billing_date: '2027-01-01' }, history: { periods: [] } });
   await page.goto('/payment-methods');
-  await expect(page.locator('#upcoming-bill')).toContainText('No daily usage checks have been recorded');
+  await expect(page.locator('#upcoming-bill')).toHaveText('€0.00');
   await expect(page.locator('#billing-history')).toContainText('No past monthly usage recorded yet.');
 });
 

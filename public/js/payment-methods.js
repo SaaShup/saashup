@@ -16,41 +16,13 @@
   async function loadUpcoming() {
     try {
       const data = await api('/payment/upcoming');
-      upcoming.replaceChildren();
-      if (!data.snapshot_dates.length) {
-        upcoming.textContent = `No daily usage checks have been recorded for this month. The next billing period starts ${data.next_billing_date} (UTC). Automatic billing is not yet enabled; no invoice has been scheduled.`;
-        return;
-      }
-      const summary = document.createElement('p');
-      summary.textContent = `Recorded peak for ${data.month}: ${new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR' }).format(data.total_cents / 100)}`;
-      upcoming.append(summary);
-      const method = document.createElement('p');
-      method.textContent = 'The estimate uses each template’s highest daily running count for the month. Checks use UTC.';
-      upcoming.append(method);
-      if (data.lines.length) {
-        const list = document.createElement('ul');
-        for (const line of data.lines) {
-          const item = document.createElement('li');
-          item.textContent = `${line.template} (${line.profile}): peak ${line.count} × ${new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR' }).format(line.monthly_price_cents / 100)} = ${new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR' }).format(line.amount_cents / 100)}`;
-          list.append(item);
-        }
-        upcoming.append(list);
-      }
-      const note = document.createElement('p');
-      note.textContent = data.missing_dates.length ? `Incomplete: ${data.missing_dates.length} daily check(s) are missing. The peak and amount may be higher.` : 'Based on the highest daily checks this month; the amount may increase.';
-      upcoming.append(note);
-      const billing = document.createElement('p');
-      billing.textContent = `Period ends ${data.next_billing_date} (UTC). Automatic billing is not yet enabled; no invoice has been scheduled.`;
-      upcoming.append(billing);
+      upcoming.textContent = new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR' }).format((data.snapshot_dates.length ? data.total_cents : 0) / 100);
     } catch (error) { upcoming.textContent = error.message || 'Recorded usage is unavailable.'; }
   }
   async function loadBillingHistory() {
     try {
       const data = await api('/payment/history');
       historyPanel.replaceChildren();
-      const note = document.createElement('p');
-      note.textContent = 'Past monthly usage estimates based on recorded daily peaks. These are not invoices or payments.';
-      historyPanel.append(note);
       if (!data.periods.length) {
         const empty = document.createElement('p'); empty.textContent = 'No past monthly usage recorded yet.'; historyPanel.append(empty);
       }

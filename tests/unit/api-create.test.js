@@ -61,6 +61,13 @@ function createHelpers(overrides = {}) {
 }
 
 describe("api create helpers", () => {
+  test("records the customer's billing peak before paid creation finishes", async () => {
+    const recordBillingCreation = vi.fn(async () => {});
+    const { helpers } = createHelpers({ recordBillingCreation });
+    const data = { instance: 'app', netbox: 'http://paashup', traefik: false };
+    await expect(helpers.createInstance({}, data, { isOrderRequest: true, isEnrollRequest: false, orderProfile: 'prod', authUser: { email: 'buyer@example.test' }, billingRequired: true })).resolves.toBe(true);
+    expect(recordBillingCreation).toHaveBeenCalledWith('buyer@example.test', 'container-app', expect.objectContaining({ netbox: 'http://paashup' }));
+  });
   test("resolves the selected host's Traefik network when enrollment omits one", async () => {
     const configs = [];
     const { helpers } = createHelpers({

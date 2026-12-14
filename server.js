@@ -1482,6 +1482,7 @@ async function deleteContainerVolumes(client, container) {
 }
 
 const { createInstance } = createCreateHelpers({
+  recordBillingCreation: billingSnapshotJob.recordCreation,
   authRedirectPayloadFromForm,
   authRedirectRequestedFromForm,
   containerConfigPayloadFromForm,

@@ -5958,7 +5958,7 @@ async function applyOrderTemplate({ reveal = true } = {}) {
       submitBtn.textContent = "Yes";
       hideOrderActions();
       await refreshOrderInstanceStatuses();
-      if (!orderInstanceCards.length) setOrderBlockedStatus("No instances found", "template-unavailable");
+      if (!orderInstanceCards.length) setOrderActionStatus("No instances found", "neutral", "template-unavailable");
       return false;
     }
     submitBtn.disabled = true;

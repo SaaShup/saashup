@@ -1097,6 +1097,12 @@ body.order-page .order-status.hidden {
   display: none;
 }
 
+body.order-page .order-status.neutral {
+  color: var(--muted);
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+}
+
 body.order-page .order-instances,
 body.enroll-page .order-instances {
   width: min(760px, 100%);

@@ -145,6 +145,7 @@ function registerOperationRoutes(app, {
     const isOrderRequest = req.body.order_request === "true" || req.body.order_request === true;
     const isEnrollRequest = req.body.enroll_request === "true" || req.body.enroll_request === true;
     if (isOrderRequest && isEnrollRequest) return res.status(400).json({ code: 'invalid_creation_mode', detail: 'Choose either order or enrollment' });
+    let billingRequired = false;
     if (isOrderRequest) {
       if (hasMounts(req.body)) return res.status(400).json({ code: 'mount_not_allowed', detail: 'Mounts are not allowed for orders' });
       const entry = await validateOrderTemplate(req, res, orderProfile);
@@ -155,6 +156,7 @@ function registerOperationRoutes(app, {
       const profile = String(req.body.profile || req.body.config_profile || '');
       const trustedProfile = selectedProfileConfig(profile ? { profile, config_profile: profile } : {});
       if (trustedProfile.payment_required === true) {
+        billingRequired = true;
         try {
           if (!buyerPayments || !await buyerPayments.readyForOrder(req.paymentIdentity)) {
             return res.status(402).json({ code: 'payment_setup_required', detail: 'Add a verified card and complete your billing details before ordering.', payment_url: '/payment-methods' });
@@ -211,7 +213,7 @@ function registerOperationRoutes(app, {
       }
     }
 
-    const operationContext = { isOrderRequest, isEnrollRequest, orderProfile, authUser };
+    const operationContext = { isOrderRequest, isEnrollRequest, orderProfile, authUser, billingRequired };
     if (waitForRequest(data)) {
       try {
         req.paymentGuardStarted = true;
@@ -331,7 +333,7 @@ function registerOperationRoutes(app, {
     });
   });
 
-  app.post("/delete", authorization.requireProtectedLogin, async (req, res) => {
+  async function deleteHandler(req, res) {
     if (!authorization.isProtectedAdmin(req)) {
       if (!req.body.instance || (req.body.delete_mode && req.body.delete_mode !== "instance")) return res.status(403).json({ detail: "Only deleting an owned instance is permitted" });
       try {
@@ -351,7 +353,10 @@ function registerOperationRoutes(app, {
           await deleteOwned();
           return res.json({ status: "finished" });
         }
-        return asyncOperation(res, deleteOwned);
+        req.deletionGuardDeferred = Boolean(req.releaseDeletionGuard);
+        return asyncOperation(res, async () => {
+          try { await deleteOwned(); } finally { if (req.releaseDeletionGuard) await req.releaseDeletionGuard(); }
+        });
       } catch (error) {
         return res.status(error.statusCode || 502).json({ detail: error.message || "Instance deletion failed" });
       }
@@ -366,7 +371,19 @@ function registerOperationRoutes(app, {
         return res.status(error.statusCode || 502).json({ detail: error.message || "operation failed", payload: error.payload });
       }
     }
-    asyncOperation(res, () => runDeleteOperation(req, data));
+    req.deletionGuardDeferred = Boolean(req.releaseDeletionGuard);
+    asyncOperation(res, async () => {
+      try { await runDeleteOperation(req, data); } finally { if (req.releaseDeletionGuard) await req.releaseDeletionGuard(); }
+    });
+  }
+
+  app.post("/delete", authorization.requireProtectedLogin, async (req, res) => {
+    if (paymentGuard && req.paymentIdentity) {
+      try { req.releaseDeletionGuard = await paymentGuard.acquire(req.paymentIdentity, "delete-instance"); }
+      catch (error) { return res.status(error.status || 503).json({ code: "payment_operation_in_progress", detail: error.status ? error.message : "Unable to coordinate instance deletion." }); }
+    }
+    try { return await deleteHandler(req, res); }
+    finally { if (req.releaseDeletionGuard && !req.deletionGuardDeferred) await req.releaseDeletionGuard(); }
   });
 
   app.post("/refresh-hosts", authorization.requireProtectedAdmin, (req, res) => {

@@ -1543,11 +1543,19 @@ test.describe('Stripe sandbox payment integration', () => {
       const users = await (await admin.get('/admin/users')).json();
       expect(users.payment_statuses[buyerEmail]).toBe('ready');
 
+      const beforeOrder = await buyerApi.get('/payment/upcoming');
+      await expectOk(beforeOrder, 'read monthly price before ordering');
+      expect((await beforeOrder.json()).total_cents).toBe(0);
       instanceRequested = true;
       const ordered = await postForm(buyerApi, '/create', fields);
       await expectOk(ordered, 'create paid instance');
       expect(await ordered.json()).toMatchObject({ status: 'finished' });
       await expectPaaShupContainerListed(admin, instanceName, true);
+      const afterOrder = await buyerApi.get('/payment/upcoming');
+      await expectOk(afterOrder, 'read monthly price after ordering');
+      expect(await afterOrder.json()).toMatchObject({ total_cents: 1000, lines: [{ profile, template: templateName, count: 1, monthly_price_cents: 1000, amount_cents: 1000 }] });
+      await buyer.reload();
+      await expect(buyer.locator('#upcoming-bill')).toHaveText('€10.00');
       const denied = await buyerApi.post('/payment/cards/remove', { data: { id: cards.cards[0].id } });
       expect(denied.status()).toBe(409);
       await deleteInstance(buyerApi, instanceName);
@@ -1558,7 +1566,9 @@ test.describe('Stripe sandbox payment integration', () => {
       expect((await (await buyerApi.get('/payment/cards')).json()).cards).toEqual([]);
       const upcoming = await buyerApi.get('/payment/upcoming');
       await expectOk(upcoming, 'read upcoming usage');
-      expect((await upcoming.json()).scheduled).toBe(false);
+      expect(await upcoming.json()).toMatchObject({ scheduled: false, total_cents: 1000, lines: [{ profile, template: templateName, count: 1, amount_cents: 1000 }] });
+      await buyer.reload();
+      await expect(buyer.locator('#upcoming-bill')).toHaveText('€10.00');
     } catch (error) {
       mainError = error;
       if (buyer.url().startsWith('https://checkout.stripe.com/')) {

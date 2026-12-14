@@ -18,6 +18,7 @@ function createCreateHelpers({
   PaaShupClient,
   normalizedSaashupLabelConfig,
   registerAuthRedirects,
+  recordBillingCreation,
   requestContainerOperation,
   sendOrderReadyEmail,
   templateNameFromEnrollmentData,
@@ -136,7 +137,7 @@ function createCreateHelpers({
     }
   }
 
-  async function createInstanceSteps(req, data, { isOrderRequest, isEnrollRequest, orderProfile, authUser }, progressKeys) {
+  async function createInstanceSteps(req, data, { isOrderRequest, isEnrollRequest, orderProfile, authUser, billingRequired }, progressKeys) {
     const enrollTemplateName = isEnrollRequest ? templateNameFromEnrollmentData(data) : "";
     const client = new PaaShupClient(data);
     const hosts = await dockerHosts(client, data.tag);
@@ -210,6 +211,7 @@ function createCreateHelpers({
       await waitForContainerConfigured(client, container.id, `${hostName(container)}/${valueText(container.display || container.name)}`);
       setCreationProgress(progressKeys, 5, "Starting");
       const ready = await requestContainerOperation(client, container, "recreate", "CREATE");
+      if (ready && billingRequired) await recordBillingCreation(authUser.email, container.id, data);
       if (ready) readyCount += 1;
     }
 

@@ -127,3 +127,22 @@ test('concurrent snapshots for different days are both retained in the monthly c
     expect(await store.read('2026-12')).toEqual({ '2026-12-10': first, '2026-12-11': second });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('creation samples persist alongside the daily snapshot', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'billing-event-'));
+  let context;
+  class Client {
+    async list() { return context ? [structuredClone(context)] : []; }
+    async request(_method, _url, { body }) { context = { id: 1, ...structuredClone(body) }; }
+  }
+  try {
+    const store = createBillingSnapshotStore({ dataPath: dir, selectedProfileConfig: () => ({ netbox: 'http://paashup', token: 'token' }), PaaShupClient: Client });
+    const records = [{ instance_id: 'a', owner: 'a@example.test', profile: 'prod', template: 'app', monthly_price_cents: 500 }];
+    await store.saveEvent({ sampled_at: '2026-12-11T12:00:00Z', records });
+    await store.save({ date: '2026-12-11', sampled_at: '2026-12-11T13:00:00Z', records: [] });
+    const days = await store.read('2026-12');
+    const { calculateMonthlyPeak } = require('../../lib/billing-peak');
+    expect(calculateMonthlyPeak({ month: '2026-12', snapshots: days, owner: 'a@example.test' }).total_cents).toBe(500);
+    expect(calculateMonthlyPeak({ month: '2026-12', snapshots: days, owner: 'b@example.test' }).total_cents).toBe(0);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

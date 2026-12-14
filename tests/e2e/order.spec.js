@@ -1,5 +1,13 @@
 const { test, expect, fs, openAdmin, appVersion } = require("./fixtures");
 
+test("an empty instance list uses a neutral message", async ({ page }) => {
+  await page.route("**/order/limit**", route => route.fulfill({ json: { instances: [], max: 1, remaining: 1, reached: false, used: 0 } }));
+  await openAdmin(page, { profile: "test", profiles: JSON.stringify({ test: {} }) }, {}, [], undefined, "/order");
+  await expect(page.locator("#orderStatus")).toHaveText("No instances found");
+  await expect(page.locator("#orderStatus")).toHaveClass(/neutral/);
+  await expect(page.locator("#orderStatus")).not.toHaveClass(/error/);
+});
+
 test("order page creates an instance from the requested template", async ({ page }) => {
   let createBody = "";
   let deleteBody = "";

@@ -56,8 +56,9 @@ existing buyer association (and either no configured Stripe account or the same
 sandbox account), and
 the usual PaaShup token and Docker prerequisites. It signs in as the local test
 buyer, completes Stripe's hosted Checkout with a test card, verifies billing
-and ordering with an Nginx customer instance, and checks last-card removal
-before and after instance deletion. The full-flow tests also use Nginx by
+and ordering with an Nginx customer instance. It checks that the buyer's monthly
+price increases on creation and retains its peak after deletion, as well as
+last-card removal before and after instance deletion. The full-flow tests also use Nginx by
 default, verifying the image version in PaaShup and the HTTP server header.
 
 The test restores its template catalog and profile and attempts to remove its

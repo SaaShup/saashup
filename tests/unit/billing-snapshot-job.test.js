@@ -136,3 +136,15 @@ test('a zero-price paid template is valid but negative and fractional prices fai
     await expect(fixture({ templates: template(price) }).job.collect()).rejects.toThrow('owner or price');
   }
 });
+
+test('creation records only its owner and requires the new instance in inventory', async () => {
+  const saved = vi.fn();
+  class Client { async request(_method, path) { return { payload: path.includes('config-contexts') ? [{ id: 1 }] : [
+    { id: 1, state: 'running', labels: { name: 'Tile', owner: 'buyer@example.test' } },
+    { id: 2, state: 'running', labels: { name: 'Tile', owner: 'other@example.test' } },
+  ] }; } }
+  const job = createBillingSnapshotJob({ readState: () => ({ config: { profiles: { prod: { payment_required: true } } } }), parseProfiles: x => x, selectedProfileConfig: () => ({ netbox: 'http://paashup', token: 'token' }), PaaShupClient: Client, hostMatchesTag: () => true, labelMapFromContainer: c => c.labels, templateLabelValue: (l, k) => l[k], containerEnvValue: () => '', ownerEnvVarName: () => 'OWNER', templateEntriesFromConfigContext: () => [{ name: 'Tile', template: { config_profile: 'prod', monthly_price_cents: 1000 } }], templateCatalogScope: () => ({}), store: { saveEvent: saved }, now: () => new Date('2026-12-11T12:00:00Z') });
+  await job.recordCreation('buyer@example.test', 1, { netbox: 'http://paashup' });
+  expect(saved).toHaveBeenCalledOnce();
+  expect(saved.mock.calls[0][0].records).toMatchObject([{ owner: 'buyer@example.test' }]);
+});

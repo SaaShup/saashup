@@ -856,6 +856,15 @@ test('creation retains the guard when inventory verification fails and releases 
   expect(bad.statusCode).toBe(400); expect(release).toHaveBeenCalledOnce();
 });
 
+test('deletion is blocked while another operation holds the customer guard', async () => {
+  const identity = { issuer: 'issuer', subject: 'buyer', email: 'buyer@example.test' };
+  const guard = { acquire: async () => { throw Object.assign(new Error('operation in progress'), { status: 409 }); } };
+  const { routes } = createRoutes({ paymentGuard: guard });
+  const response = mockResponse();
+  await routes['/delete']({ paymentIdentity: identity, body: { instance: 'app' } }, response);
+  expect(response.statusCode).toBe(409);
+});
+
 test('restart and delete fail safely when instance lookup is unavailable', async () => {
   const authorization = { isProtectedAdmin: () => false, trustedProfile: () => ({}), ownsContainer: () => true };
   const unavailable = createRoutes({ authorization, PaaShupClient: class { async list() { throw Object.assign(new Error('inventory offline'), { statusCode: 503 }); } } });
