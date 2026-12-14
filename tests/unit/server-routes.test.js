@@ -284,6 +284,7 @@ function setupMultiProfilePaaShup(fetchMock, { contexts = [], hosts = [], contai
     }
     if (pathname === "/api/plugins/docker/hosts/") return jsonResponse({ results: hosts });
     if (pathname === "/api/plugins/docker/containers/") {
+      if (parsed.searchParams.get("name") === "traefik") return jsonResponse({ results: [{ name: "traefik", host: { id: Number(parsed.searchParams.get("host_id") || 1) }, network_settings: [{ network: { name: "traefik-public" } }] }] });
       const hostIds = parsed.searchParams.getAll("host_id");
       return jsonResponse({ results: containers.filter((container) => !hostIds.length || hostIds.includes(String(container.host.id))) });
     }
@@ -490,6 +491,7 @@ function setupPaaShupFetch(fetchMock, {
     if (pathname === "/api/plugins/docker/containers/70/" && method === "DELETE") return jsonResponse({}, 204);
 
     if (pathname === "/api/plugins/docker/containers/" && method === "GET") {
+      if (parsed.searchParams.get("name") === "traefik") return jsonResponse({ results: [{ name: "traefik", host: { id: Number(parsed.searchParams.get("host_id") || 1) }, network_settings: [{ network: { name: "traefik-public" } }] }] });
       if (parsed.searchParams.get("limit") === "1") return jsonResponse({ results: [{ id: 30 }] });
       if (parsed.searchParams.get("image_id") === "99") {
         return jsonResponse({
@@ -765,6 +767,7 @@ function setupOrderWorkflowPaaShupFetch(fetchMock) {
     }
 
     if (parsed.pathname === "/api/plugins/docker/containers/" && method === "GET") {
+      if (parsed.searchParams.get("name") === "traefik") return jsonResponse({ results: [{ name: "traefik", host: { id: Number(parsed.searchParams.get("host_id") || 1) }, network_settings: [{ network: { name: "traefik-public" } }] }] });
       if (parsed.searchParams.get("name") === "tiles-order") {
         return jsonResponse({
           count: 1,

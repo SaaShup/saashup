@@ -1,5 +1,6 @@
 const { selectImageAwareHost } = require("../lib/host-selection");
 const { setCreationProgress, clearCreationProgress, markCreationFailed } = require("../lib/creation-progress");
+const { containerNetworkNames } = require("../lib/docker");
 
 function createCreateHelpers({
   authRedirectPayloadFromForm,
@@ -100,6 +101,26 @@ function createCreateHelpers({
     return selection.selected;
   }
 
+  async function traefikNetworkForHost(client, host) {
+    const containers = await client.list("/api/plugins/docker/containers/", {
+      host_id: host.id, name: "traefik", limit: 1000,
+    });
+    const matches = containers.filter((container) => {
+      const owner = container?.host?.id ?? container?.host;
+      const name = String(container?.name || container?.display || "").replace(/^\//, "");
+      return name === "traefik" && (owner == null || String(owner) === String(host.id));
+    });
+    const networks = matches.length === 1
+      ? [...new Set(containerNetworkNames(matches[0]).map((name) => String(name).trim()).filter(Boolean))]
+      : [];
+    if (matches.length !== 1 || networks.length !== 1) {
+      const error = new Error(`Cannot select a Traefik network on ${hostName(host)}: expected one Traefik container attached to exactly one network. Specify a network in the template.`);
+      error.statusCode = 400;
+      throw error;
+    }
+    return networks[0];
+  }
+
   async function createInstance(req, data, context) {
     data = normalizedSaashupLabelConfig(data);
     const progressKeys = [data.dns_name, data.instance].filter(Boolean);
@@ -132,6 +153,15 @@ function createCreateHelpers({
       const selected = await selectCreateHost(client, hosts, existingContainers, data);
       targetHosts = [selected].filter(Boolean);
     }
+    // Resolve each host before creating images, DNS records, or containers.
+    // A template without an explicit network can be used on hosts whose
+    // Traefik network names differ.
+    const networkByHost = new Map();
+    if (!String(data.network || "").trim() && traefikEnabled(data)) {
+      for (const host of targetHosts) {
+        networkByHost.set(String(host.id), await traefikNetworkForHost(client, host));
+      }
+    }
     setCreationProgress(progressKeys, 2, "Preparing image");
     let readyCount = 0;
 
@@ -149,6 +179,7 @@ function createCreateHelpers({
 
     for (const [index, selectedHost] of targetHosts.entries()) {
       data.host_id = selectedHost.id;
+      if (networkByHost.size) data.network = networkByHost.get(String(selectedHost.id));
       const image = await ensureImageOnHost(client, selectedHost, data.image, data.version, "CREATE");
       if (traefikEnabled(data) && index === 0) await createDnsRecord(client, data, selectedHost);
       const volumes = volumePayloadsFromForm(data);

@@ -1047,23 +1047,6 @@ async function refreshCreateNetworkFromInstances(requestId) {
   }
 }
 
-async function defaultEnrollNetwork() {
-  const query = credentialsQuery({ includeTag: true });
-  if (!query) return "";
-
-  try {
-    const data = await loadInstances(query, { force: true });
-    const networks = Array.from(new Set((Array.isArray(data) ? data : [])
-      .flatMap((item) => networkNamesFromItem(item))
-      .filter(isTraefikNetwork)))
-      .sort((a, b) => a.localeCompare(b));
-
-    return networks[0] || "";
-  } catch {
-    return "";
-  }
-}
-
 function syncCreateNetwork() {
   if (isOrderPage) return;
 
@@ -6283,10 +6266,6 @@ async function applyDockerRunCommand() {
     setFieldValue("network", currentNetwork || "");
   }
 
-  if (!fieldValue("network") && isEnrollPage) {
-    const fallbackNetwork = await defaultEnrollNetwork();
-    if (fallbackNetwork) setFieldValue("network", fallbackNetwork);
-  }
   if (parsed.traefik !== undefined) setFieldValue("traefik", parsed.traefik);
   if (parsed.instance) setFieldValue("instance", parsed.instance);
   syncCreateDnsName({ force: true });
@@ -7716,7 +7695,7 @@ form?.addEventListener("submit", async (event) => {
     return;
   }
 
-  if (currentAction === "create" && !isOrderPage && !(fieldValue("network") || selectedCreateTemplate?.template?.network)) {
+  if (currentAction === "create" && !isOrderPage && !isEnrollPage && !(fieldValue("network") || selectedCreateTemplate?.template?.network)) {
     setSubmitValidationError("Network is required");
     return;
   }

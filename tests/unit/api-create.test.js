@@ -42,7 +42,7 @@ function createHelpers(overrides = {}) {
         return { payload: {} };
       }
     },
-    normalizedSaashupLabelConfig: (data) => data,
+    normalizedSaashupLabelConfig: (data) => ({ network: "existing-network", ...data }),
     requestContainerOperation: async (_client, container, operation, prefix) => {
       calls.operations.push({ container, operation, prefix });
       return true;
@@ -61,6 +61,52 @@ function createHelpers(overrides = {}) {
 }
 
 describe("api create helpers", () => {
+  test("resolves the selected host's Traefik network when enrollment omits one", async () => {
+    const configs = [];
+    const { helpers } = createHelpers({
+      normalizedSaashupLabelConfig: (data) => data,
+      containerConfigPayloadFromForm: (data) => {
+        configs.push({ host: data.host_id, network: data.network });
+        return { env: [], labels: [], mounts: [] };
+      },
+      dockerHosts: async () => [{ id: "host-a" }, { id: "host-b" }],
+      PaaShupClient: class {
+        async list(path, query) {
+          if (path.includes('/containers/') && query.name === 'traefik') {
+            return [{ name: 'traefik', host: { id: query.host_id }, network_settings: [{ network: { name: `public-${query.host_id}` } }] }];
+          }
+          return [];
+        }
+        async request(method, path, options = {}) {
+          if (method === 'POST' && path.includes('/containers/')) return { payload: { id: options.body.image } };
+          return { payload: {} };
+        }
+      },
+    });
+    await expect(helpers.createInstance({}, { instance: 'app', all_hosts: true }, {
+      isEnrollRequest: true, isOrderRequest: false, orderProfile: 'prod', authUser: {},
+    })).resolves.toBe(true);
+    expect(configs).toEqual([{ host: 'host-a', network: 'public-host-a' }, { host: 'host-b', network: 'public-host-b' }]);
+  });
+
+  test.each([[[]], [['one', 'two']]])('rejects missing or ambiguous Traefik networks before creating anything: %j', async (networks) => {
+    const ensureImageOnHost = vi.fn();
+    const { helpers } = createHelpers({
+      normalizedSaashupLabelConfig: (data) => data,
+      ensureImageOnHost,
+      PaaShupClient: class {
+        async list(path, query) {
+          return path.includes('/containers/') && query.name === 'traefik'
+            ? [{ name: 'traefik', host: 'host-a', network_settings: networks.map((name) => ({ network: { name } })) }]
+            : [];
+        }
+      },
+    });
+    await expect(helpers.createInstance({}, { instance: 'app' }, {
+      isEnrollRequest: true, isOrderRequest: false, orderProfile: 'prod', authUser: {},
+    })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('host-a') });
+    expect(ensureImageOnHost).not.toHaveBeenCalled();
+  });
   test('reports the requested host tag when no matching hosts are available', async () => {
     const { calls, helpers } = createHelpers({ dockerHosts: async () => [] });
     const result = await helpers.createInstance({}, { instance: 'tile', tag: 'eu-west' }, {

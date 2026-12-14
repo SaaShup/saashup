@@ -143,7 +143,7 @@ test("enroll page imports docker run and submits creation", async ({ page }) => 
   expect(createBody).toContain("version=v1.2.3");
   expect(createBody).toContain("instance=guide-app");
   expect(createBody).toContain("dns_name=guide-app.example.com");
-  expect(createBody).toContain("network=traefik-net");
+  expect(new URLSearchParams(createBody).get("network")).toBe("");
   expect(createBody).toContain("var_env_key=APP_ENV");
   expect(createBody).toContain("var_env_value=production");
   expect(createBody).toContain("port_value=3000");
