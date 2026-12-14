@@ -1393,6 +1393,12 @@ body.order-page .order-question {
   text-align: center;
 }
 
+body.order-page #orderPrice {
+  grid-column: 1 / -1;
+  margin: 0 0 6px;
+  text-align: center;
+}
+
 body.order-page #submitBtn {
   min-width: 160px;
   min-height: 52px;

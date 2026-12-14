@@ -638,6 +638,9 @@ test('paid template shows its monthly price and links to payment setup when orde
     { templates: { demo: { config_profile: 'paid', payment_required: true, monthly_price_cents: 3950 } }, workflows: {} }, [], undefined, '/order?template=demo');
   await expect(page.locator('#orderLoading')).toBeHidden();
   await expect(page.locator('body')).toContainText('€39.50');
+  const yes = await page.locator('#submitBtn').boundingBox();
+  const no = await page.locator('#orderCancelBtn').boundingBox();
+  expect(yes.y).toBe(no.y);
   await page.locator('#submitBtn').click();
   await expect(page.locator('#orderStatus')).toContainText('Add a verified card');
   await expect(page.locator('#orderStatus').getByRole('link', { name: 'Manage payment methods' })).toHaveAttribute('href', '/payment-methods');
