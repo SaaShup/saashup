@@ -14,12 +14,10 @@ async function waitForReady(request, url, options = {}) {
 }
 
 test('local monitoring and Forge services are ready and connected', async ({ request }) => {
-  const cadvisor = local('INTEGRATION_CADVISOR_PORT', '8084');
   const prometheus = local('INTEGRATION_PROMETHEUS_PORT', '9090');
   const grafana = local('INTEGRATION_GRAFANA_PORT', '3002');
   const forge = local('INTEGRATION_FORGE_PORT', '3003');
   const basic = (user, password) => ({ Authorization: `Basic ${Buffer.from(`${user}:${password}`).toString('base64')}` });
-  await waitForReady(request, `${cadvisor}/healthz`);
   await waitForReady(request, `${prometheus}/-/ready`);
   await waitForReady(request, `${grafana}/api/health`);
   await waitForReady(request, `${forge}/api/healthz`);
@@ -40,7 +38,7 @@ test('local monitoring and Forge services are ready and connected', async ({ req
     const response = await request.get(`${prometheus}/api/v1/query`, { params: { query: 'up{job="docker"}' } });
     const payload = await response.json();
     return Object.fromEntries(payload.data.result.map(item => [item.metric.container, item.value[1]]));
-  }, { timeout: 90_000, intervals: [3000] }).toMatchObject({ 'integration-cadvisor': '1', 'integration-forgejo': '1', 'integration-grafana': '1' });
+  }, { timeout: 90_000, intervals: [3000] }).toMatchObject({ 'integration-forgejo': '1', 'integration-grafana': '1' });
 });
 
 test('Grafana and Forgejo accept Keycloak single sign-on', async ({ page }) => {

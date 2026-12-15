@@ -36,22 +36,6 @@ services:
     volumes:
       - ./smtp-out:/mail
 
-  cadvisor:
-    image: ghcr.io/saashup/cadvisor:${INTEGRATION_CADVISOR_IMAGE_TAG:-v1.0.1}
-    pull_policy: always
-    container_name: integration-cadvisor
-    privileged: true
-    labels:
-      prometheus_scrape: "true"
-      prometheus_address: integration-cadvisor:8080
-    ports:
-      - "127.0.0.1:${INTEGRATION_CADVISOR_PORT:-8084}:8080"
-    volumes:
-      - /:/rootfs:ro
-      - /var/run:/var/run:rw
-      - /sys:/sys:ro
-      - /var/lib/docker:/var/lib/docker:ro
-
   prometheus:
     image: ghcr.io/saashup/prometheus:${INTEGRATION_PROMETHEUS_IMAGE_TAG:-1.1.0}
     pull_policy: always

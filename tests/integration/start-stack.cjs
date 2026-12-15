@@ -5,7 +5,6 @@ const images = [
   { variable: 'INTEGRATION_PAASHUP_IMAGE_TAG', registry: 'ghcr.io', repository: 'saashup/paashup' },
   { variable: 'INTEGRATION_TRAEFIK_IMAGE_TAG', registry: 'registry-1.docker.io', repository: 'saashup/traefik' },
   { variable: 'INTEGRATION_KEYCLOAK_IMAGE_TAG', registry: 'ghcr.io', repository: 'saashup/keycloak' },
-  { variable: 'INTEGRATION_CADVISOR_IMAGE_TAG', registry: 'ghcr.io', repository: 'saashup/cadvisor' },
   { variable: 'INTEGRATION_PROMETHEUS_IMAGE_TAG', registry: 'ghcr.io', repository: 'saashup/prometheus' },
   { variable: 'INTEGRATION_GRAFANA_IMAGE_TAG', registry: 'ghcr.io', repository: 'saashup/grafana' },
   { variable: 'INTEGRATION_FORGE_IMAGE_TAG', registry: 'ghcr.io', repository: 'saashup/forge' },
