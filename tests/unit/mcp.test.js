@@ -22,7 +22,7 @@ describe('MCP endpoint', () => {
     app.get('/templates', (req, res) => res.json({ query: req.query }));
     app.post('/schema-fixture', (req, res) => res.json(req.body));
     app.put('/enroll/template/:name', (req, res) => res.json({ name: req.params.name, body: req.body }));
-    registerMcpRoutes(app, { oidcAuth: auth, adminAllowedEmails: ['admin@example.com'], isAdminAllowed: (req) => req.authUser?.email === 'admin@example.com' });
+    registerMcpRoutes(app, { oidcAuth: auth, adminAllowedEmails: ['admin@example.com'], isAdminAllowed: (req) => req.authUser?.email === 'admin@example.com', publisherSecret: 'test-secret' });
   });
   afterAll(() => setOidcFetchForTests());
   async function token(email = 'admin@example.com', verified = true) {
@@ -40,6 +40,7 @@ describe('MCP endpoint', () => {
     expect(names).toContain('post_restart');
     expect(names).toContain('post_delete');
     expect(names).not.toContain('get_admin_config');
+    expect(names).not.toContain('publish_project');
     const denied = await send(rpc('tools/call', { name: 'post_recreate', arguments: {} })).set('Authorization', `Bearer ${await token('user@example.com')}`).expect(200);
     expect(denied.body.error || denied.body.result?.isError).toBeTruthy();
     await send(rpc('tools/list')).set('Authorization', `Bearer ${await token('admin@example.com', false)}`).expect(403);
@@ -54,6 +55,10 @@ describe('MCP endpoint', () => {
     const auth = `Bearer ${await token()}`;
     const list = await send(rpc('tools/list')).set('Authorization', auth).expect(200);
     expect(list.body.result.tools.map((tool) => tool.name)).toContain('post_create');
+    expect(list.body.result.tools.map((tool) => tool.name)).toContain('publish_project');
+    const publisher = list.body.result.tools.find((tool) => tool.name === 'publish_project');
+    expect(publisher.inputSchema.required || []).not.toContain('version');
+    expect(publisher.description).toMatch(/increment the minor version/i);
     const call = await send(rpc('tools/call', { name: 'get_version', arguments: {} })).set('Authorization', auth).expect(200);
     expect(JSON.parse(JSON.parse(call.body.result.content[0].text).body).authorization).toBe(auth);
   });
@@ -72,6 +77,12 @@ describe('MCP endpoint', () => {
     expect(JSON.parse(spec.body.result.contents[0].text).paths['/instances']).toBeDefined();
     const denied = await send(rpc('resources/read', { uri: 'saashup://docs/management' })).set('Authorization', owner).expect(200);
     expect(denied.body.error).toBeTruthy();
+    const deploy = await send(rpc('prompts/get', { name: 'deploy_to_saashup' })).set('Authorization', admin).expect(200);
+    expect(deploy.body.result.messages[0].content.text).toContain('saashup://docs/local-deploy');
+    const publisher = await send(rpc('resources/read', { uri: 'saashup://scripts/local-forge-publish.cjs' })).set('Authorization', admin).expect(200);
+    expect(publisher.body.result.contents[0].text).toContain('FORGEJO_TOKEN');
+    const ownerPrompt = await send(rpc('prompts/get', { name: 'deploy_to_saashup' })).set('Authorization', owner).expect(200);
+    expect(ownerPrompt.body.error).toBeTruthy();
   });
   it('describes extensible OpenAPI body types when new API operations are added', async () => {
     const spec = require('../../api/openapi');

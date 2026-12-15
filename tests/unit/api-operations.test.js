@@ -97,6 +97,22 @@ test("create blocks public enrollment but allows orders when disabled for non-ad
 });
 
 describe("api operation routes", () => {
+  test('waited recreation reports completion, incomplete work and errors', async () => {
+    const recreateContainers = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('pull failed'));
+    const { routes } = createRoutes({ recreateContainers, waitForRequest: (data) => data.wait === true });
+    const body = { image: '127.0.0.1:3003/admin/app', version: 'v1', profile: 'local', wait: true };
+    for (const [status, payload] of [[200, { status: 'finished' }], [422, { status: 'failed' }], [502, { status: 'failed', detail: 'pull failed' }]]) {
+      const res = mockResponse();
+      await routes['/recreate']({ body }, res);
+      expect(res.statusCode).toBe(status);
+      expect(res.body).toEqual(payload);
+    }
+    const invalid = mockResponse();
+    await routes['/recreate']({ body: { wait: true } }, invalid);
+    expect(invalid.statusCode).toBe(400);
+    expect(recreateContainers).toHaveBeenCalledTimes(3);
+  });
+
   test("waited instance restart reports verified completion and timeout", async () => {
     const requestContainerOperation = vi.fn()
       .mockImplementationOnce(async (_client, _container, _operation, _prefix, progress) => { progress('requested'); progress('ready'); return true; })

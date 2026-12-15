@@ -7,3 +7,4 @@ test-results/
 tests/
 docs/*
 !docs/mcp-management.md
+!docs/local-deploy.md

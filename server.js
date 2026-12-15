@@ -1555,7 +1555,7 @@ registerOperationRoutes(app, {
   waitForRequest,
 });
 
-require("./api/mcp").registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl, issuerUrl: oidc.issuerUrl, bearerAudience: oidc.bearerAudience });
+require("./api/mcp").registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl, issuerUrl: oidc.issuerUrl, bearerAudience: oidc.bearerAudience, publisherSecret: process.env.INTEGRATION_PUBLISHER_SECRET || '' });
 
 
 app.get("/openapi.json", (req, res) => res.json(require("./api/openapi-config").openapiForOidc({

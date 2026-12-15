@@ -8,6 +8,7 @@ This suite runs the app against a local Docker integration stack:
 - `integration-keycloak`: one Keycloak instance and realm for Saashup authentication and Paashup plugin tests.
 - `integration-prometheus` and `integration-grafana`: local service metrics and a provisioned Prometheus data source.
 - `integration-forgejo`: a local Forgejo registry and repository server.
+- `integration-publisher`: the administrator-only local build and Forgejo publishing service used by `publish_project` over MCP.
 
 It is intentionally separate from the normal unit/e2e/CI tests because it pulls
 real images and creates real Docker containers on the local machine.

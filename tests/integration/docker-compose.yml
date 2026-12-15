@@ -130,6 +130,7 @@ services:
     network_mode: service:keycloak
     environment:
       KEYCLOAK_PORT: ${INTEGRATION_KEYCLOAK_PORT:-8083}
+      FORGEJO_PUBLISHER_PASSWORD: ${INTEGRATION_FORGE_PUBLISHER_PASSWORD:-integration-only}
     entrypoint:
       - /bin/sh
       - -ec
@@ -143,6 +144,9 @@ services:
         if ! su-exec git forgejo --config /data/gitea/conf/app.ini admin user list | awk 'NR > 1 {print $$2}' | grep -Fxq integration-admin; then
           su-exec git forgejo --config /data/gitea/conf/app.ini admin user create --username integration-admin --password integration-only --email integration-admin@example.test --admin --must-change-password=false
         fi
+        if ! su-exec git forgejo --config /data/gitea/conf/app.ini admin user list | awk 'NR > 1 {print $$2}' | grep -Fxq integration-publisher; then
+          su-exec git forgejo --config /data/gitea/conf/app.ini admin user create --username integration-publisher --password "$$FORGEJO_PUBLISHER_PASSWORD" --email integration-publisher@example.test --must-change-password=false
+        fi
         source_id=$$(su-exec git forgejo --config /data/gitea/conf/app.ini admin auth list --vertical-bars | awk '{gsub(/[|]/," "); if ($$1 ~ /^[0-9]+$$/ && $$2=="keycloak") print $$1}')
         if [ -n "$$source_id" ]; then
           set -- update-oauth --id "$$source_id"
@@ -154,6 +158,23 @@ services:
       - forgejo
     volumes:
       - integration-forge-data:/data
+
+  publisher:
+    build:
+      context: ../..
+      dockerfile: scripts/integration-publisher.Dockerfile
+    image: saashup/integration-publisher:integration
+    container_name: integration-publisher
+    network_mode: service:keycloak
+    environment:
+      PUBLISHER_SHARED_SECRET: ${INTEGRATION_PUBLISHER_SECRET:-integration-only-publisher}
+      FORGEJO_PUBLISHER_PASSWORD: ${INTEGRATION_FORGE_PUBLISHER_PASSWORD:-integration-only}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - integration-publisher-data:/publisher-data
+    depends_on:
+      forge-bootstrap:
+        condition: service_completed_successfully
 
   traefik:
     image: saashup/traefik:${INTEGRATION_TRAEFIK_IMAGE_TAG:-v3.8.0}
@@ -237,6 +258,7 @@ services:
       OIDC_BEARER_AUDIENCE: saashup-api
       SESSION_SECRET: integration-only
       PUBLIC_IMAGE: false
+      INTEGRATION_PUBLISHER_SECRET: ${INTEGRATION_PUBLISHER_SECRET:-integration-only-publisher}
       BRANDING_LIMIT: 5
       NODE_TLS_REJECT_UNAUTHORIZED: 0
     depends_on:
@@ -251,3 +273,4 @@ volumes:
   integration-prometheus-data:
   integration-grafana-data:
   integration-forge-data:
+  integration-publisher-data:

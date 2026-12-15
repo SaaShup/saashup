@@ -270,8 +270,20 @@ function registerOperationRoutes(app, {
     }
   });
 
-  app.post("/recreate", authorization.requireProtectedAdmin, (req, res) => {
+  app.post("/recreate", authorization.requireProtectedAdmin, async (req, res) => {
     const data = selectedProfileConfig(req.body);
+    if (waitForRequest(req.body)) {
+      if (!String(data.image || '').trim() || !String(data.version || '').trim()) {
+        return res.status(400).json({ detail: 'Image and version are required' });
+      }
+      try {
+        const ready = await recreateContainers(data);
+        return res.status(ready ? 200 : 422).json({ status: ready ? 'finished' : 'failed' });
+      } catch (error) {
+        logLine(`RECREATE : failed ${error.message || 'operation failed'}`);
+        return res.status(error.statusCode || 502).json({ status: 'failed', detail: error.message || 'operation failed' });
+      }
+    }
     asyncOperation(res, () => recreateContainers(data));
   });
 

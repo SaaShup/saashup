@@ -17,3 +17,7 @@ The external `/mcp` endpoint uses the caller's bearer token and the same authori
 Some operations return HTTP 202 when work has been accepted, not completed. Check the returned status and use `get_instances` or `get_logs` to investigate progress as appropriate. For recreation, the application checks for the versioned image on each host and requests it when missing before proceeding.
 
 The full API reference is available at `saashup://docs/openapi`. The tools cover the API operations permitted by the caller; browser pages, login routes, public APIs, and registry webhook receivers are not MCP tools. MCP does not itself build container images or provide a general Docker shell.
+
+## Deploy a local project
+
+Administrators can use the `deploy_to_saashup` MCP prompt and `saashup://docs/local-deploy` for the local integration Forgejo workflow. When configured, `publish_project` accepts complete text-file projects and builds on the integration Docker host. SaaShup performs enrollment and upgrades.

@@ -41,8 +41,10 @@ function bodySchema(schema) {
   return schema?.description ? result.describe(schema.description) : result;
 }
 
-function createMcpServer(callApi, { admin = true, allowedTools, sanitizeResult } = {}) {
-  const server = new McpServer({ name: 'saashup', version });
+function createMcpServer(callApi, { admin = true, allowedTools, sanitizeResult, publishProject } = {}) {
+  const server = new McpServer({ name: 'saashup', version }, admin && !allowedTools ? {
+    instructions: 'For requests to deploy a project to the local integration stack, use the publish_project tool when available, then follow saashup://docs/local-deploy for enrollment or upgrades. Never run project tests or CI unless requested.',
+  } : undefined);
   for (const { path, method, op, name } of operations()) {
     if (!admin && !ownerTools.has(name)) continue;
     if (allowedTools && !allowedTools.has(name)) continue;
@@ -78,6 +80,18 @@ function createMcpServer(callApi, { admin = true, allowedTools, sanitizeResult }
     });
   }
   if (admin && !allowedTools) {
+    if (publishProject) server.registerTool('publish_project', {
+      description: 'Build and publish a complete text-file project to the local integration Forgejo. Supply every project file, including Dockerfile and .dockerignore. Reuse the same repository for updates. Omit version to use v1.0.0 initially and increment the minor version for subsequent releases. Creates a private repository and release; no tests or CI run. Afterwards use the SaaShup create or recreate tools to deploy the returned image.',
+      inputSchema: { repository: z.string().min(1).max(100), version: z.string().min(1).max(128).optional().describe('Optional explicit version; otherwise automatically selected.'), files: z.array(z.object({ path: z.string(), content: z.string() })).min(1).max(200) },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    }, async (args) => {
+      try {
+        const result = await publishProject(args);
+        return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: result.status >= 400 };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `Publishing failed: ${error.message}` }], isError: true };
+      }
+    });
     server.registerResource('management-guide', 'saashup://docs/management', {
       title: 'SaaShup image and container management',
       description: 'Administrator guide to inventory, templates, container operations, and API limitations.',
@@ -88,6 +102,20 @@ function createMcpServer(callApi, { admin = true, allowedTools, sanitizeResult }
       description: 'Full API reference, including schemas and authentication requirements.',
       mimeType: 'application/json',
     }, async (uri) => ({ contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(spec) }] }));
+    server.registerResource('local-deploy-guide', 'saashup://docs/local-deploy', {
+      title: 'Deploy from a local project to the integration stack',
+      description: 'Administrator workflow for local Forgejo publishing and SaaShup deployment.',
+      mimeType: 'text/markdown',
+    }, async (uri) => ({ contents: [{ uri: uri.href, mimeType: 'text/markdown', text: fs.readFileSync(pathModule.join(__dirname, '../docs/local-deploy.md'), 'utf8') }] }));
+    server.registerResource('local-forge-publisher', 'saashup://scripts/local-forge-publish.cjs', {
+      title: 'Local Forgejo publisher',
+      description: 'Node.js script run by the developer on their own machine; it builds and publishes a committed project to the integration Forgejo.',
+      mimeType: 'text/javascript',
+    }, async (uri) => ({ contents: [{ uri: uri.href, mimeType: 'text/javascript', text: fs.readFileSync(pathModule.join(__dirname, '../scripts/local-forge-publish.cjs'), 'utf8') }] }));
+    server.registerPrompt('deploy_to_saashup', {
+      title: 'Deploy a local project to SaaShup',
+      description: 'Publish a committed local project to the integration Forgejo, then enroll or upgrade it through SaaShup.',
+    }, async () => ({ messages: [{ role: 'user', content: { type: 'text', text: 'Deploy this project to the local integration stack. If publish_project is available, send it all project text files, including Dockerfile and .dockerignore, and follow saashup://docs/local-deploy for enrollment or upgrade. Otherwise explain that the integration publisher is unavailable. Do not run project tests or CI. Report each completed or failed stage and never report an accepted operation as complete.' } }] }));
   }
   return server;
 }
@@ -123,7 +151,7 @@ function sanitizeAssistantResult(name, result) {
   return response;
 }
 
-function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl = '', issuerUrl = '', bearerAudience = '' }) {
+function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl = '', issuerUrl = '', bearerAudience = '', publisherSecret = '' }) {
   const resource = publicBaseUrl ? `${publicBaseUrl}/mcp` : '';
   const metadataUrl = publicBaseUrl ? `${publicBaseUrl}/.well-known/oauth-protected-resource/mcp` : '';
   app.get('/.well-known/oauth-protected-resource/mcp', (req, res) => {
@@ -154,10 +182,13 @@ function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, 
         headers: { ...(browser ? { cookie: req.headers.cookie || '' } : { authorization: req.headers.authorization }), accept: 'application/json', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         redirect: 'manual',
-        signal: AbortSignal.timeout(browser && target.startsWith('/restart') ? 900000 : 120000),
+        signal: AbortSignal.timeout(['/restart', '/create', '/recreate'].some((path) => target.split('?')[0] === path) ? 900000 : 120000),
       });
       return { status: response.status, contentType: response.headers.get('content-type'), body: await response.text() };
-    }, { admin, ...(browser && { allowedTools: assistantTools, sanitizeResult: sanitizeAssistantResult }) });
+    }, { admin, ...(browser && { allowedTools: assistantTools, sanitizeResult: sanitizeAssistantResult }), ...(!browser && admin && publisherSecret && { publishProject: async (body) => {
+      const response = await fetch('http://127.0.0.1:18888/publish', { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(900000) });
+      return { status: response.status, body: await response.json() };
+    } }) });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => { void transport.close(); void server.close(); });
     await server.connect(transport);

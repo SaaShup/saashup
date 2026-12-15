@@ -93,6 +93,9 @@ paths['/delete'].post.description += '\n\nFor owner requests, instance must exac
 paths['/delete'].post.responses['404'] = { description: 'Instance not found, ambiguous, or not owned by the caller', content: json(ref('Error')) };
 paths['/restart'].post.responses['404'] = { description: 'Instance not found, ambiguous, or not owned by the caller', content: json(ref('Error')) };
 paths['/create'].post.responses['422'] = { description: 'Instance creation failed', content: json(operationResponse) };
+paths['/recreate'].post.description += '\n\nSet wait to true to wait for all matching instances to become ready. A completed upgrade returns 200; no matching instances or an incomplete upgrade returns 422. Image and version are required when waiting.';
+paths['/recreate'].post.responses['200'] = { description: 'All matching instances are ready', content: json(operationResponse) };
+paths['/recreate'].post.responses['422'] = { description: 'No matching instances or upgrade incomplete', content: json(operationResponse) };
 for (const path of ['/registry-webhook/{profile}', '/registry-webhook/{profile}/{secret}', '/registry-webhook/{profile}/{template}/{secret}']) route('post', path, 'Accept a registry event', { tag: 'Registry webhooks', params: [...query(...['secret', 'template', 'images_to_keep'].filter((name) => !path.includes(`{${name}}`))), { name: 'X-Saashup-Webhook-Secret', in: 'header', schema: string }], body: object, status: '202', response: operationResponse, description: 'Event accepted for asynchronous processing', errors: ['403'], note: 'Authenticate with the configured webhook secret in the path, query string, or X-Saashup-Webhook-Secret header. Processing happens after the response.' });
 
 module.exports = {
