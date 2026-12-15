@@ -16,6 +16,7 @@ const test = base.extend({
 });
 // Request traces can include the sandbox key and Checkout session URLs.
 test.use({ trace: process.env.STRIPE_INTEGRATION_TEST_KEY ? 'off' : 'on-first-retry' });
+if (process.env.STRIPE_CAPTCHA_INTERACTIVE === '1') test.use({ headless: false });
 
 const crypto = require("crypto");
 const dns = require("dns").promises;
@@ -1443,10 +1444,17 @@ test.describe("branding", () => {
 
 test.describe('Stripe sandbox payment integration', () => {
   test.skip(!process.env.STRIPE_INTEGRATION_TEST_KEY, 'Set STRIPE_INTEGRATION_TEST_KEY to run the real Stripe sandbox payment test.');
+  if (process.env.STRIPE_CAPTCHA_INTERACTIVE === '1') {
+    test.skip(Boolean(process.env.CI), 'Interactive CAPTCHA verification requires a human and cannot run in CI.');
+  }
   test('buyer sets up a card and orders a paid instance', async ({ browser, page }) => {
     const key = String(process.env.STRIPE_INTEGRATION_TEST_KEY || '').trim();
-    test.setTimeout(300_000);
+    const captchaInteractive = process.env.STRIPE_CAPTCHA_INTERACTIVE === '1';
+    const cardNumber = captchaInteractive ? '4000000000001208' : '4242424242424242';
+    const last4 = cardNumber.slice(-4);
+    test.setTimeout(captchaInteractive ? 480_000 : 300_000);
     if (!/^(sk|rk)_test_[A-Za-z0-9]+$/.test(key)) throw new Error('STRIPE_INTEGRATION_TEST_KEY must be a Stripe test-mode secret or restricted key.');
+    if (captchaInteractive && process.env.CI) throw new Error('STRIPE_CAPTCHA_INTERACTIVE requires a human and a headed browser; do not run it in CI.');
     const admin = page.request;
     const stripeStatus = await admin.get('/admin/payment-settings');
     await expectOk(stripeStatus, 'read Stripe settings');
@@ -1533,15 +1541,19 @@ test.describe('Stripe sandbox payment integration', () => {
       }, { timeout: 30_000, message: 'Stripe Checkout should display the card form' }).toBe(true);
       const checkoutEmail = cardFrame.locator('input[autocomplete="email"]');
       if (await checkoutEmail.isVisible()) await checkoutEmail.fill(buyerEmail);
-      await cardFrame.locator('input[autocomplete="cc-number"]').fill('4242424242424242');
+      await cardFrame.locator('input[autocomplete="cc-number"]').fill(cardNumber);
       await cardFrame.locator('input[autocomplete="cc-exp"]').fill('1234');
       await cardFrame.locator('input[autocomplete="cc-csc"]').fill('123');
       const name = cardFrame.locator('input[autocomplete="cc-name"]');
       if (await name.isVisible()) await name.fill('Integration Buyer');
       await cardFrame.getByTestId('payment-form-submit-button').click();
+      if (captchaInteractive) {
+        console.log('Complete the Stripe CAPTCHA in the headed browser, then resume the test in the Playwright Inspector. Stop the test if no CAPTCHA appears.');
+        await buyer.pause();
+      }
       await expect(buyer).toHaveURL(new RegExp(`^${integrationAppUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/payment-methods`), { timeout: 90_000 });
       await expect(buyer.locator('#payment-message')).toHaveText('Card verified and saved.');
-      await expect(buyer.locator('#payment-cards')).toContainText('4242');
+      await expect(buyer.locator('#payment-cards')).toContainText(last4);
 
       for (const [field, value] of Object.entries({ name: 'Integration Buyer', email: buyerEmail, line1: 'Test Street 1', city: 'Brussels', postal_code: '1000', country: 'BE' })) {
         await buyer.locator(`#payment-billing [name="${field}"]`).fill(value);
@@ -1550,7 +1562,7 @@ test.describe('Stripe sandbox payment integration', () => {
       await expect(buyer.locator('#payment-message')).toHaveText('Billing details saved.');
       const cards = await (await buyerApi.get('/payment/cards')).json();
       expect(cards.cards).toHaveLength(1);
-      expect(cards.cards[0]).toMatchObject({ last4: '4242', default: true });
+      expect(cards.cards[0]).toMatchObject({ last4, default: true });
       const users = await (await admin.get('/admin/users')).json();
       expect(users.payment_statuses[buyerEmail]).toBe('ready');
 

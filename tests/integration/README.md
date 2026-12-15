@@ -61,6 +61,23 @@ npm run integration:full
 unset STRIPE_INTEGRATION_TEST_KEY
 ```
 
+To try Stripe's documented CAPTCHA test card, run the full-flow spec with a
+headed browser and a human present:
+
+```sh
+STRIPE_CAPTCHA_INTERACTIVE=1 npx playwright test -c tests/integration/playwright.config.js tests/integration/full-flow.spec.js --headed --workers=1
+```
+
+Set `STRIPE_INTEGRATION_TEST_KEY` and the usual integration settings first.
+The card-setup step uses Stripe test card `4000 0000 0000 1208`, pauses in the
+Playwright Inspector after submission, and asks the operator to complete the
+CAPTCHA in the browser and resume. Stop the run if no CAPTCHA appears: the test
+does not automatically detect or solve it. Stripe documents this card for
+payment CAPTCHA simulation; its behavior in a hosted Checkout **setup-mode**
+session must be verified with the actual Stripe sandbox. The ordinary automated
+test continues to use `4242 4242 4242 4242`. Interactive CAPTCHA mode is skipped
+in CI. This test card does not force CAPTCHA for live customers.
+
 The key must start with `sk_test_` or `rk_test_` and have permission to read
 the Stripe account and manage customers, Checkout setup sessions and payment
 methods. Live keys are rejected. The test requires internet access from both
