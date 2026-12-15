@@ -64,6 +64,20 @@ enrolls a real image, creates a real instance, then checks the catalog and order
 pages through Playwright. Keep this suite local unless the CI runner has a Docker
 socket and an isolated environment suitable for creating containers.
 
+With a Stripe test-mode key already configured in the local integration stack,
+the hosted invoice browser flow can be run with:
+
+```sh
+STRIPE_USE_LOCAL_STACK=1 npx playwright test -c tests/integration/playwright.config.js tests/integration/stripe-invoice-browser.spec.js
+```
+
+The test creates a temporary buyer and test invoice, follows the hosted invoice
+link, pays with a Stripe test card, and checks the updated status. It removes its
+temporary buyer association, Stripe customer and Keycloak user afterward. Stripe
+can present a CAPTCHA in test mode; if a human must complete it, run in a graphical
+environment with `STRIPE_CAPTCHA_INTERACTIVE=1` as well, complete the challenge,
+and resume the test in the Playwright Inspector. Never use a live Stripe key.
+
 ## Release Confidence Checklist
 
 Before a release or risky change:

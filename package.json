@@ -25,7 +25,7 @@
         "integration:down": "sudo docker ps -a --format '{{.Names}}' | grep -E '^it-(enroll|order|template)-' | xargs -r sudo docker rm -f && sudo docker compose -f tests/integration/docker-compose.yml down --volumes --remove-orphans && sh tests/integration/remove-nginx-images.sh && sudo docker ps -a --format '{{.Names}}' || true",
         "integration:logs": "sudo docker compose -f tests/integration/docker-compose.yml logs -f",
         "test:integration": "playwright test -c tests/integration/playwright.config.js",
-        "integration:full": "npm run integration:down && npm run integration:up && sleep 5 && npm run test:integration"
+        "integration:full": "node tests/integration/check-stripe-key.cjs && npm run integration:down && npm run integration:up && sleep 5 && STRIPE_USE_LOCAL_STACK=1 INTEGRATION_FRESH_STACK=1 npm run test:integration -- --workers=1"
     },
     "license": "BSD-3-Clause",
     "dependencies": {

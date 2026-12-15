@@ -35,3 +35,16 @@ test('does not release a lock that has been replaced', async () => {
   customerStore.state.payment_locks[guard.identityKey(identity)].token = 'another-operation';
   await expect(release()).rejects.toThrow('lock has changed');
 });
+
+test('global billing excludes buyer operations across guard instances', async () => {
+  const shared = store();
+  const guard = createPaymentGuard(shared);
+  const buyer = await guard.acquire(identity, 'create-instance');
+  await expect(createPaymentGuard(shared).acquireGlobal('monthly-invoices')).rejects.toMatchObject({ status: 409 });
+  await buyer();
+  const monthly = await guard.acquireGlobal('monthly-invoices');
+  await expect(createPaymentGuard(shared).acquire(identity, 'remove-card')).rejects.toMatchObject({ status: 409 });
+  await monthly();
+  const next = await guard.acquire(identity, 'remove-card');
+  await next();
+});

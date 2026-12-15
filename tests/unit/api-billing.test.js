@@ -1,6 +1,64 @@
 const { registerBillingRoutes } = require('../../api/billing');
 const { associationKey } = require('../../api/payment-customers');
 
+test('pay now requires verified identity and complete records and uses the signed-in customer', async () => {
+  const express = require('express'); const request = require('supertest');
+  const app = express(); app.use(express.json());
+  const identity = { issuer: 'issuer', subject: 'buyer', email: 'buyer@example.test' };
+  app.use((req, _res, next) => { if (req.get('x-user') === 'yes') req.paymentIdentity = identity; next(); });
+  const account = { accountId: 'acct_1', mode: 'test' };
+  let valid = false;
+  let hasInstances = false;
+  let inventoryAvailable = true;
+  const record = { instance_id: 'a', owner: identity.email, profile: 'prod', template: 'App', monthly_price_cents: 500 };
+  const drafts = { summary: vi.fn(async () => ({ uninvoiced_cents: 0, invoice_outstanding_cents: 0, total_cents: 0 })), payNow: vi.fn(async ({ customerKey, loadLines, checkEligibility }) => { expect(customerKey).toBe(associationKey(identity, account)); expect(await loadLines()).toMatchObject([{ count: 1 }]); await checkEligibility(); return { url: 'https://invoice.stripe.com/i/test' }; }) };
+  const inventory = { hasInstances: async () => { if (!inventoryAvailable) throw new Error('offline'); return hasInstances; } };
+  registerBillingRoutes(app, { authorization: { requireProtectedLogin: (_req, _res, next) => next() }, store: { months: async () => [], read: async () => ({ '2026-12-01': { date: '2026-12-01', instance_policy: valid ? 'owned' : undefined, records: [record] } }) }, customerStore: { read: async () => ({ stripe_customers: {} }) }, stripeSettings: { read: () => account }, drafts, inventory, now: () => new Date('2026-12-01T10:00:00Z') });
+  await request(app).post('/payment/pay-now').send({}).expect(403);
+  await request(app).post('/payment/pay-now').set('x-user', 'yes').set('Origin', 'https://evil.example').send({}).expect(403);
+  await request(app).post('/payment/pay-now').set('x-user', 'yes').send({}).expect(409);
+  valid = true;
+  hasInstances = true;
+  expect((await request(app).post('/payment/pay-now').set('x-user', 'yes').send({}).expect(409)).body.detail).toContain('stopped instances');
+  hasInstances = false;
+  inventoryAvailable = false;
+  await request(app).post('/payment/pay-now').set('x-user', 'yes').send({}).expect(503);
+  inventoryAvailable = true;
+  expect((await request(app).post('/payment/pay-now').set('x-user', 'yes').send({ customer: 'cus_other' }).expect(200)).body.url).toBe('https://invoice.stripe.com/i/test');
+});
+test('invoice history requires an identity and looks up only its Stripe association', async () => {
+  const express = require('express'); const request = require('supertest');
+  const app = express(); const account = { accountId: 'acct_1', mode: 'test' };
+  const identity = { issuer: 'issuer', subject: 'buyer', email: 'buyer@example.test' };
+  app.use((req, _res, next) => { if (req.get('x-user')) req.paymentIdentity = identity; next(); });
+  const listInvoices = vi.fn(async () => [{ id: 'in_1', status: 'paid' }]);
+  registerBillingRoutes(app, { authorization: { requireProtectedLogin: (_req, _res, next) => next() }, stripeSettings: { read: () => account }, drafts: { listInvoices } });
+  await request(app).get('/payment/invoices').expect(403);
+  const response = await request(app).get('/payment/invoices?customer=cus_other').set('x-user', 'yes').expect(200);
+  expect(listInvoices).toHaveBeenCalledWith(associationKey(identity, account));
+  expect(response.body.invoices).toEqual([{ id: 'in_1', status: 'paid' }]);
+  expect(response.headers['cache-control']).toBe('no-store');
+  listInvoices.mockRejectedValueOnce(new Error('private Stripe details'));
+  const failed = await request(app).get('/payment/invoices').set('x-user', 'yes').expect(503);
+  expect(JSON.stringify(failed.body)).not.toContain('private');
+});
+test('billing obligations include usage and invoices and fail closed for incomplete snapshots', async () => {
+  const identity = { issuer: 'issuer', subject: 'buyer', email: 'buyer@example.test' };
+  const account = { accountId: 'acct_1', mode: 'test' };
+  const key = associationKey(identity, account);
+  let total = 100; let outstanding = false; let complete = true;
+  const drafts = { summary: async () => ({ total_cents: total, uninvoiced_cents: total }), hasOutstandingInvoices: async () => outstanding };
+  const app = { get() {}, post() {} };
+  const billing = registerBillingRoutes(app, { authorization: {}, store: { months: async () => [], read: async () => complete ? { '2026-12-01': { date: '2026-12-01', instance_policy: 'owned', records: [] } } : {} }, customerStore: { read: async () => ({ stripe_customers: { [key]: { customer_id: 'cus_1', account_id: account.accountId, mode: account.mode, email: identity.email } } }) }, stripeSettings: { read: () => account }, drafts, now: () => new Date('2026-12-01T10:00:00Z') });
+  expect(await billing.hasUnpaidObligations(identity)).toBe(true);
+  total = 0; outstanding = true;
+  expect(await billing.hasUnpaidObligations(identity)).toBe(true);
+  outstanding = false;
+  expect(await billing.hasUnpaidObligations(identity)).toBe(false);
+  complete = false;
+  await expect(billing.hasUnpaidObligations(identity)).rejects.toThrow('incomplete');
+});
+
 test('upcoming billing shows only the verified customer’s records and marks missing days', async () => {
   let handler; const app = { get: (path, ...handlers) => { if (path === '/payment/upcoming') handler = handlers.at(-1); } };
   const identity = { issuer: 'https://id.test', subject: 'a', email: 'new@example.test' };

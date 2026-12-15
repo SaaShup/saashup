@@ -21,6 +21,23 @@ test('serializes context updates and reads the saved data', async () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('preserves a global billing lock across unrelated customer data updates', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'customer-billing-lock-'));
+  let context;
+  class Client {
+    async list() { return context ? [structuredClone(context)] : []; }
+    async request(_method, _url, { body }) { context = { id: 1, ...structuredClone(body) }; }
+  }
+  try {
+    const store = createCustomerStore({ dataPath: dir, selectedProfileConfig: () => ({ netbox: 'http://example.test', token: 'token' }), PaaShupClient: Client });
+    await store.update(s => { s.payment_global_lock = { purpose: 'monthly-invoices', token: 'operation' }; });
+    await store.update(s => { s.users.a = {}; });
+    expect((await store.read()).payment_global_lock).toEqual({ purpose: 'monthly-invoices', token: 'operation' });
+    await store.update(s => { delete s.payment_global_lock; });
+    expect((await store.read()).payment_global_lock).toBeUndefined();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('preserves the write lock when PaaShup may have accepted an update', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'customer-context-uncertain-'));
   class Client { async list() { return []; } async request() { throw new Error('connection lost'); } }

@@ -37,7 +37,9 @@ route('get', '/payment/order-readiness', 'Check whether payment details are read
 for (const [path, summary] of [['/payment/setup', 'Start card setup'], ['/payment/setup/confirm', 'Confirm card setup'], ['/payment/cards/default', 'Choose default card'], ['/payment/cards/remove', 'Remove card'], ['/payment/billing', 'Update billing details']]) route('post', path, summary, { tag: 'Payments', session: true, body: object });
 route('get', '/payment/customer', 'Get the signed-in buyer’s Stripe association', { tag: 'Payments', session: true, note: 'Requires a browser session with a verified email and stable OIDC identity.' });
 route('get', '/payment/upcoming', 'Get the current month’s recorded peak usage', { tag: 'Payments', session: true, note: 'An incomplete estimate based on UTC daily snapshots; this is not a Stripe invoice.' });
+route('post', '/payment/pay-now', 'Open a Stripe invoice for payment after all owned instances are deleted', { tag: 'Payments', session: true, body: object });
 route('get', '/payment/history', 'Get past monthly recorded peak usage', { tag: 'Payments', session: true, note: 'Estimates based on UTC daily snapshots, not Stripe invoices or payments.' });
+route('get', '/payment/invoices', 'List the signed-in buyer’s Stripe invoices', { tag: 'Payments', session: true });
 route('post', '/payment/customer', 'Create the signed-in buyer’s Stripe association', { tag: 'Payments', session: true, body: object, note: 'Creates a Stripe customer only if no association exists for this identity and Stripe account.' });
 route('get', '/version', 'Get application version', { tag: 'System', response: { type: 'object', properties: { name: string, version: string } } });
 route('get', '/session/user', 'Get the current user and permissions', { tag: 'System', response: { type: 'object', properties: { email: string, user: string, name: string, admin: { type: 'boolean' }, public_image: { type: 'boolean' } }, additionalProperties: true } });

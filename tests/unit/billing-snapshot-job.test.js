@@ -1,6 +1,6 @@
 const { createBillingSnapshotJob } = require('../../lib/billing-snapshot-job');
 
-test('captures running paid instances and never resamples a recorded day', async () => {
+test('captures running and stopped paid instances and never resamples a recorded day', async () => {
   const days = {}; let calls = 0;
   class Client {
     async request(_method, path) {
@@ -12,8 +12,8 @@ test('captures running paid instances and never resamples a recorded day', async
   }
   const job = createBillingSnapshotJob({ readState: () => ({ config: { profiles: { prod: { payment_required: true } } } }), parseProfiles: x => x, selectedProfileConfig: () => ({ netbox: 'http://paashup', token: 'token' }), PaaShupClient: Client, hostMatchesTag: () => true, labelMapFromContainer: c => c.labels, templateLabelValue: (l, k) => l[k], containerEnvValue: () => '', ownerEnvVarName: () => 'OWNER', templateEntriesFromConfigContext: () => [{ name: 'Tile', template: { config_profile: 'prod', monthly_price_cents: 1000 } }], templateCatalogScope: () => ({}), store: { read: async () => days, save: async snapshot => { days[snapshot.date] = snapshot; return true; } }, now: () => new Date('2026-12-11T00:01:00Z') });
   expect(await job.run()).toBe(true);
-  expect(days['2026-12-11'].records).toMatchObject([{ profile: 'prod', template: 'Tile', owner: 'a@example.test', monthly_price_cents: 1000 }]);
-  expect(days['2026-12-11'].records).toHaveLength(1);
+  expect(days['2026-12-11'].records).toHaveLength(2);
+  for (const record of days['2026-12-11'].records) expect(record).toMatchObject({ profile: 'prod', template: 'Tile', owner: 'a@example.test', monthly_price_cents: 1000 });
   const previous = calls;
   expect(await job.run()).toBe(false);
   expect(calls).toBe(previous);
@@ -52,7 +52,8 @@ test('snapshot filters paid profiles, tagged hosts and infrastructure; owner can
     { id: 3, state: 'stopped', labels: { name: 'Tile' } },
   ] });
   expect(await f.job.run()).toBe(true);
-  expect(f.days['2026-12-11'].records).toMatchObject([{ owner: 'buyer@example.test', template: 'Tile' }]);
+  expect(f.days['2026-12-11'].records).toHaveLength(2);
+  for (const record of f.days['2026-12-11'].records) expect(record).toMatchObject({ owner: 'buyer@example.test', template: 'Tile' });
   expect(f.requests.find(r => r.path.includes('containers')).query.host_id).toEqual([7]);
   expect(await fixture({ profiles: { prod: { payment_required: false } } }).job.run()).toBe(false);
   expect(await fixture({ config: { netbox: 'http://paashup', token: 'token', tag: 'prod' }, hosts: [{ id: 8 }] }).job.collect()).toEqual([]);

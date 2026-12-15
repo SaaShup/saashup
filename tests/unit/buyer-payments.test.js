@@ -7,7 +7,7 @@ function setup(options = {}) {
   let state = { stripe_customers: { [key]: { customer_id: 'cus_123', email: identity.email, account_id: account.accountId, mode: account.mode, verified_cards: [] } } };
   let sessionCustomer = 'cus_123'; let intentStatus = 'succeeded'; let billingAddress = {}; let methods = [{ id: 'pm_123', customer: 'cus_123', type: 'card', card: { brand: 'visa', last4: '4242', exp_month: 12, exp_year: 2030 } }];
   const calls = [];
-  const service = createBuyerPayments({ customers: { get: () => ({ linked: options.linked !== false, customer_id: 'cus_123' }), ensure: async () => ({ customer_id: 'cus_123' }) }, stripeSettings: { read: () => options.account || account }, readState: () => state, writeState: fn => { state = fn(state); }, inventory: options.inventory || { hasInstances: async () => false }, paymentGuard: options.paymentGuard || { acquire: () => () => {} }, publicBaseUrl: options.publicBaseUrl === undefined ? 'http://localhost:3000' : options.publicBaseUrl, fetchImpl: async (url, requestOptions) => {
+  const service = createBuyerPayments({ customers: { get: () => ({ linked: options.linked !== false, customer_id: 'cus_123' }), ensure: async () => ({ customer_id: 'cus_123' }) }, stripeSettings: { read: () => options.account || account }, readState: () => state, writeState: fn => { state = fn(state); }, inventory: options.inventory || { hasInstances: async () => false }, paymentGuard: options.paymentGuard || { acquire: () => () => {} }, billingObligations: Object.hasOwn(options, 'billingObligations') ? options.billingObligations : async () => false, publicBaseUrl: options.publicBaseUrl === undefined ? 'http://localhost:3000' : options.publicBaseUrl, fetchImpl: async (url, requestOptions) => {
     calls.push({ url, options: requestOptions }); const parsed = new URL(url); if (options.failDetach && parsed.pathname.endsWith('/detach')) throw new Error('timeout'); let result;
     if (options.respond) { const override = options.respond(parsed, requestOptions); if (override) return override; }
     if (parsed.pathname === '/v1/checkout/sessions' && requestOptions.method === 'POST') result = { url: 'https://checkout.stripe.com/c/pay/cs_test_123' };
@@ -24,11 +24,67 @@ function setup(options = {}) {
 test('setup uses Stripe Checkout and verifies the session, intent, card and customer', async () => {
   const f = setup(); expect((await f.service.begin(identity)).url).toContain('checkout.stripe.com');
   expect(f.calls[0].options.headers['Stripe-Version']).toBe('2025-03-31.basil');
+  expect(new URLSearchParams(f.calls[0].options.body).get('billing_address_collection')).toBe('required');
   f.setCustomer('cus_other'); await expect(f.service.confirm(identity, 'cs_test_123')).rejects.toThrow('not completed');
   f.setCustomer('cus_123'); f.setStatus('requires_action'); await expect(f.service.confirm(identity, 'cs_test_123')).rejects.toThrow('not completed');
   f.setStatus('succeeded'); expect(await f.service.confirm(identity, 'cs_test_123')).toEqual({ verified: true });
   expect((await f.service.list(identity)).cards).toMatchObject([{ id: 'pm_123', last4: '4242', default: true }]);
   expect(await f.service.remove(identity, 'pm_123')).toEqual({ removed: true });
+});
+test('checkout card billing details fill an empty customer invoice address', async () => {
+  const address = { line1: 'Test Street 1', line2: 'Floor 2', city: 'Brussels', postal_code: '1000', country: 'BE' };
+  const f = setup({ respond: (path, options) => {
+    if (path.pathname === '/v1/payment_methods/pm_123') return { ok: true, json: async () => ({ id: 'pm_123', customer: 'cus_123', type: 'card', billing_details: { name: 'Checkout Buyer', email: 'billing@example.test', address } }) };
+    if (path.pathname === '/v1/customers/cus_123' && options.method === 'GET') return { ok: true, json: async () => ({ invoice_settings: {}, address: null }) };
+    return null;
+  } });
+  await f.service.confirm(identity, 'cs_test_123');
+  const update = f.calls.find(call => call.options.method === 'POST' && call.url.endsWith('/customers/cus_123'));
+  expect(Object.fromEntries(new URLSearchParams(update.options.body))).toEqual({
+    'invoice_settings[default_payment_method]': 'pm_123', name: 'Checkout Buyer', email: 'billing@example.test',
+    'address[line1]': 'Test Street 1', 'address[line2]': 'Floor 2', 'address[city]': 'Brussels', 'address[postal_code]': '1000', 'address[country]': 'BE',
+  });
+});
+test('card listing includes only the verified cards and their own billing details', async () => {
+  const f = setup();
+  await f.service.confirm(identity, 'cs_test_123');
+  f.setMethods([
+    { id: 'pm_123', customer: 'cus_123', type: 'card', card: { brand: 'visa', last4: '4242', exp_month: 12, exp_year: 2030 }, billing_details: { name: 'Card Buyer', email: 'card@example.test', address: { line1: 'Card Street', city: 'Paris', postal_code: '75001', country: 'FR' } } },
+    { id: 'pm_unverified', customer: 'cus_123', type: 'card', card: { brand: 'visa', last4: '0000' }, billing_details: { name: 'Hidden' } },
+  ]);
+  const result = await f.service.list(identity);
+  expect(result.cards).toHaveLength(1);
+  expect(result.cards[0].billing).toMatchObject({ name: 'Card Buyer', email: 'card@example.test', address: { line1: 'Card Street', city: 'Paris', postal_code: '75001', country: 'FR' } });
+});
+
+test('a second card does not replace existing customer invoice details', async () => {
+  const f = setup({ respond: (path, options) => {
+    if (path.pathname === '/v1/payment_methods/pm_123') return { ok: true, json: async () => ({ id: 'pm_123', customer: 'cus_123', type: 'card', billing_details: { name: 'Other Cardholder', email: 'other@example.test', address: { line1: 'Other Street', city: 'Paris', postal_code: '75001', country: 'FR' } } }) };
+    if (path.pathname === '/v1/customers/cus_123' && options.method === 'GET') return { ok: true, json: async () => ({ name: 'Invoice Buyer', email: 'invoice@example.test', address: { line1: 'Main Street', city: 'Brussels', postal_code: '1000', country: 'BE' }, invoice_settings: { default_payment_method: 'pm_existing' } }) };
+    return null;
+  } });
+  await f.service.confirm(identity, 'cs_test_123');
+  expect(f.calls.some(call => call.options.method === 'POST' && call.url.endsWith('/customers/cus_123'))).toBe(false);
+});
+
+test('does not replace a partial invoice address or copy an incomplete card address', async () => {
+  const f = setup({ respond: (path, options) => {
+    if (path.pathname === '/v1/payment_methods/pm_123') return { ok: true, json: async () => ({ id: 'pm_123', customer: 'cus_123', type: 'card', billing_details: { address: { line1: 'Other Street', city: 'Paris', postal_code: '75001', country: 'FR' } } }) };
+    if (path.pathname === '/v1/customers/cus_123' && options.method === 'GET') return { ok: true, json: async () => ({ name: 'Buyer', email: 'user@example.test', address: { country: 'BE' }, invoice_settings: { default_payment_method: 'pm_123' } }) };
+    return null;
+  } });
+  await f.service.confirm(identity, 'cs_test_123');
+  expect(f.calls.some(call => call.options.method === 'POST' && call.url.endsWith('/customers/cus_123'))).toBe(false);
+});
+test('checkout completes a matching partial invoice address without replacing it', async () => {
+  const f = setup({ respond: (path, options) => {
+    if (path.pathname === '/v1/payment_methods/pm_123') return { ok: true, json: async () => ({ id: 'pm_123', customer: 'cus_123', type: 'card', billing_details: { address: { line1: 'Test Street', city: 'Brussels', postal_code: '1000', country: 'BE' } } }) };
+    if (path.pathname === '/v1/customers/cus_123' && options.method === 'GET') return { ok: true, json: async () => ({ name: 'Buyer', email: 'user@example.test', address: { country: 'BE' }, invoice_settings: { default_payment_method: 'pm_123' } }) };
+    return null;
+  } });
+  await f.service.confirm(identity, 'cs_test_123');
+  const update = f.calls.find(call => call.options.method === 'POST' && call.url.endsWith('/customers/cus_123'));
+  expect(Object.fromEntries(new URLSearchParams(update.options.body))).toEqual({ 'address[line1]': 'Test Street', 'address[city]': 'Brussels', 'address[postal_code]': '1000' });
 });
 test('rejects foreign cards and validates billing details', async () => {
   const f = setup(); await f.service.confirm(identity, 'cs_test_123');
@@ -80,6 +136,40 @@ test('last-card removal refuses existing instances and unavailable inventory', a
     await expect(f.service.remove(identity, 'pm_123')).rejects.toThrow();
     expect(f.calls.some((item) => item.url.endsWith('/detach'))).toBe(false);
   }
+});
+test('last card is kept while usage or invoices are unpaid, and when billing cannot be checked', async () => {
+  for (const [check, status] of [[async () => true, 409], [async () => { throw new Error('Stripe unavailable'); }, 503], [undefined, 503]]) {
+    const f = setup({ billingObligations: check });
+    await f.service.confirm(identity, 'cs_test_123');
+    await expect(f.service.remove(identity, 'pm_123')).rejects.toMatchObject({ status });
+    expect(f.calls.some(call => call.url.endsWith('/detach'))).toBe(false);
+  }
+  const settled = setup({ billingObligations: async () => false });
+  await settled.service.confirm(identity, 'cs_test_123');
+  expect(await settled.service.remove(identity, 'pm_123')).toEqual({ removed: true });
+});
+test('a buyer with two cards can remove one despite an outstanding bill', async () => {
+  const check = vi.fn(async () => true);
+  const f = setup({ billingObligations: check });
+  await f.service.confirm(identity, 'cs_test_123');
+  f.state().stripe_customers[associationKey(identity, account)].verified_cards.push('pm_456');
+  f.setMethods([
+    { id: 'pm_123', customer: 'cus_123', card: { brand: 'visa', last4: '4242', exp_month: 12, exp_year: 2030 } },
+    { id: 'pm_456', customer: 'cus_123', card: { brand: 'visa', last4: '4444', exp_month: 12, exp_year: 2030 } },
+  ]);
+  expect(await f.service.remove(identity, 'pm_123')).toEqual({ removed: true });
+  expect(check).not.toHaveBeenCalled();
+});
+test('an expired second card does not allow removal of the last usable card with an outstanding bill', async () => {
+  const f = setup({ billingObligations: async () => true });
+  await f.service.confirm(identity, 'cs_test_123');
+  f.state().stripe_customers[associationKey(identity, account)].verified_cards.push('pm_expired');
+  f.setMethods([
+    { id: 'pm_123', customer: 'cus_123', card: { brand: 'visa', last4: '4242', exp_month: 12, exp_year: 2099 } },
+    { id: 'pm_expired', customer: 'cus_123', card: { brand: 'visa', last4: '4444', exp_month: 1, exp_year: 2000 } },
+  ]);
+  await expect(f.service.remove(identity, 'pm_123')).rejects.toMatchObject({ status: 409 });
+  expect(f.calls.some(call => call.url.endsWith('/detach'))).toBe(false);
 });
 
 test('a stopped owned container prevents removal of the final card until it is deleted', async () => {

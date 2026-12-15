@@ -1,5 +1,22 @@
-const { calculateMonthlyPeak } = require('../../lib/billing-peak');
+const { calculateMonthlyPeak, subtractInvoicedUsage } = require('../../lib/billing-peak');
 const record = (id, template, price, owner = 'a@example.test') => ({ instance_id: id, profile: 'prod', template, monthly_price_cents: price, owner });
+test('only bills the increase above the quantities already invoiced this month', () => {
+  const snapshots = { '2026-12-01': { date: '2026-12-01', records: [record('1', 'A', 200), record('2', 'A', 200)] } };
+  const billed = [{ profile: 'prod', template: 'A', count: 2, monthly_price_cents: 200 }];
+  expect(subtractInvoicedUsage(calculateMonthlyPeak({ month: '2026-12', snapshots, owner: 'a@example.test' }), billed).total_cents).toBe(0);
+  snapshots['2026-12-02'] = { date: '2026-12-02', records: [record('1', 'A', 200), record('2', 'A', 200), record('3', 'A', 200)] };
+  expect(subtractInvoicedUsage(calculateMonthlyPeak({ month: '2026-12', snapshots, owner: 'a@example.test' }), billed)).toMatchObject({ total_cents: 200, lines: [{ count: 1 }] });
+  expect(() => subtractInvoicedUsage(calculateMonthlyPeak({ month: '2026-12', snapshots, owner: 'a@example.test' }), [{ ...billed[0], monthly_price_cents: 300 }])).toThrow('price changed');
+});
+test('subtracts invoices per profile and template without accepting invalid usage', () => {
+  const peak = { month: '2026-12', lines: [
+    { profile: 'prod', template: 'A', count: 3, monthly_price_cents: 200, amount_cents: 600 },
+    { profile: 'other', template: 'A', count: 1, monthly_price_cents: 300, amount_cents: 300 },
+  ], total_cents: 900 };
+  const line = { profile: 'prod', template: 'A', count: 1, monthly_price_cents: 200 };
+  expect(subtractInvoicedUsage(peak, [line, line])).toMatchObject({ total_cents: 500, lines: [{ count: 1, amount_cents: 200 }, { count: 1, amount_cents: 300 }] });
+  expect(() => subtractInvoicedUsage(peak, [{ ...line, count: -1 }])).toThrow('Invalid invoiced usage');
+});
 test('adds each template’s full monthly price at its highest daily count', () => {
   const snapshots = {
     '2026-12-01': { date: '2026-12-01', records: [record('1', 'A', 1000), record('2', 'A', 1000)] },

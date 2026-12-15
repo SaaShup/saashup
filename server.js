@@ -1063,6 +1063,7 @@ const {
   maxInstancesValue,
   PaaShupClient,
   orderInstanceCountForTemplate,
+  orderTemplateEnabled,
   ownerEnvVarName,
   plainJsonObject,
   plainObject,
@@ -1084,6 +1085,8 @@ const customerStore = require("./lib/customer-store").createCustomerStore({ sele
 const billingSnapshotStore = require("./lib/billing-snapshot-store").createBillingSnapshotStore({ selectedProfileConfig: sharedStorageConfig, PaaShupClient, dataPath });
 const billingSnapshotJob = require("./lib/billing-snapshot-job").createBillingSnapshotJob({ readState, parseProfiles, selectedProfileConfig, PaaShupClient, hostMatchesTag, labelMapFromContainer, templateLabelValue, containerEnvValue, ownerEnvVarName, templateEntriesFromConfigContext, templateCatalogScope, store: billingSnapshotStore });
 const paymentGuard = require("./lib/payment-guard").createPaymentGuard(customerStore);
+const billingDrafts = require("./lib/billing-drafts").createBillingDrafts({ customerStore, stripeSettings, paymentGuard });
+const billingMonthlyJob = require("./lib/billing-monthly-job").createBillingMonthlyJob({ store: billingSnapshotStore, customerStore, stripeSettings, drafts: billingDrafts });
 const paymentCustomers = require("./api/payment-customers").registerPaymentCustomerRoutes(app, { authorization, stripeSettings, readState: customerStore.read, writeState: customerStore.update });
 const readPaymentInventoryState = () => {
   const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
@@ -1093,8 +1096,8 @@ const readPaymentInventoryState = () => {
   return state;
 };
 const paymentInventory = require("./lib/payment-inventory").createPaymentInventory({ readState: readPaymentInventoryState, parseProfiles, selectedProfileConfig, PaaShupClient, labelMapFromContainer, templateLabelValue, containerEnvValue, ownerEnvVarName });
-const buyerPayments = require("./api/buyer-payments").registerBuyerPaymentRoutes(app, { authorization, customers: paymentCustomers, stripeSettings, readState: customerStore.read, writeState: customerStore.update, inventory: paymentInventory, paymentGuard, publicBaseUrl });
-require("./api/billing").registerBillingRoutes(app, { authorization, store: billingSnapshotStore, customerStore, stripeSettings });
+const billing = require("./api/billing").registerBillingRoutes(app, { authorization, store: billingSnapshotStore, customerStore, stripeSettings, drafts: billingDrafts, inventory: paymentInventory });
+const buyerPayments = require("./api/buyer-payments").registerBuyerPaymentRoutes(app, { authorization, customers: paymentCustomers, stripeSettings, readState: customerStore.read, writeState: customerStore.update, inventory: paymentInventory, paymentGuard, billingObligations: billing.hasUnpaidObligations, publicBaseUrl });
 app.get("/payment-methods", authorization.requireProtectedLogin, (_req, res) => res.sendFile(path.join(publicPath, "payment-methods.html")));
 
 registerConfigRoutes(app, {
@@ -1596,6 +1599,19 @@ function startBillingSnapshots(job) {
   return setInterval(sampleBilling, 60 * 60 * 1000).unref();
 }
 
+function startMonthlyBilling(job) {
+  let running = false;
+  const createDrafts = async () => {
+    if (running) return;
+    running = true;
+    try { const result = await job.run(); if (result.created) console.log(`Created ${result.created} billing draft(s) for ${result.month}.`); }
+    catch (error) { console.error(`Monthly billing requires review: ${error.message}`); }
+    finally { running = false; }
+  };
+  void createDrafts();
+  return setInterval(createDrafts, 60 * 60 * 1000).unref();
+}
+
 /* v8 ignore next 6 */
 if (require.main === module) {
   const { runStartupMigrations } = require("./lib/startup-migrations");
@@ -1603,6 +1619,7 @@ if (require.main === module) {
     .then(() => app.listen(env.port, () => {
       console.log(`${packageJson.name} listening on ${env.port}`);
       startBillingSnapshots(billingSnapshotJob);
+      startMonthlyBilling(billingMonthlyJob);
     }))
     .catch((error) => { console.error(`Shared storage initialization or migration failed: ${error.message}`); process.exitCode = 1; });
 }

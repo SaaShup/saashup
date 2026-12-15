@@ -221,6 +221,8 @@ let enrollmentCards = [];
 let enrollmentLimit = { max: 0, used: 0, reached: false };
 let catalogCards = [];
 let catalogLimit = {};
+let catalogInstallChecks = new Map();
+let catalogCheckSequence = 0;
 let enrollSubmitInProgress = false;
 const orderDeletingInstances = new Set();
 let currentAuthUser = null;
@@ -3583,7 +3585,7 @@ function syncOrderStatusPolling() {
 }
 
 async function refreshEnrollmentInstanceStatuses() {
-  if (!isEnrollPage || !enrollInstances) return;
+  if (!isEnrollPage || !enrollInstances || enrollSubmitInProgress) return;
 
   try {
     await refreshEnrollLimit({ showLoading: false, updateNotice: false });
@@ -3803,6 +3805,38 @@ function sortedCatalogItems(items) {
   });
 }
 
+function catalogInstallKey(item) {
+  return JSON.stringify([catalogItemProfile(item, catalogLimit.profile), String(item?.instance || "")]);
+}
+
+async function refreshCatalogInstallChecks() {
+  if (!isCatalogPage || !catalogCards.length) return;
+  const sequence = ++catalogCheckSequence;
+  const items = [...catalogCards];
+  catalogInstallChecks = new Map();
+  renderCatalogItems();
+  const payment = items.some(item => item.payment_required) ? fetch('/payment/order-readiness', { headers: { Accept: 'application/json' }, cache: 'no-store' })
+    .then(async response => response.ok ? ((await response.json()).ready === true ? 'ready' : 'required') : 'unavailable').catch(() => 'unavailable') : Promise.resolve('ready');
+  const results = await Promise.all(items.map(async (item) => {
+    if (!item.instance || !item.image || !item.version || item.saashup_enabled === false || normalizedOrderInstanceStatus(item) !== 'ready') return [catalogInstallKey(item), 'Image is not available for installation.'];
+    try {
+      const query = new URLSearchParams({ profile: catalogItemProfile(item, catalogLimit.profile), template: item.instance });
+      const response = await fetch(`/order/limit?${query}`, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+      if (!response.ok) return [catalogInstallKey(item), 'Unable to check the instance limit.'];
+      const usage = await response.json();
+      if (typeof usage.reached !== 'boolean') return [catalogInstallKey(item), 'Unable to check the instance limit.'];
+      if (usage.reached) return [catalogInstallKey(item), 'Instance limit reached.'];
+      const paymentStatus = item.payment_required ? await payment : 'ready';
+      if (paymentStatus === 'required') return [catalogInstallKey(item), 'Add a verified card and complete billing details.'];
+      if (paymentStatus === 'unavailable') return [catalogInstallKey(item), 'Unable to check payment details.'];
+      return [catalogInstallKey(item), ''];
+    } catch { return [catalogInstallKey(item), 'Unable to check installation requirements.']; }
+  }));
+  if (sequence !== catalogCheckSequence) return;
+  catalogInstallChecks = new Map(results);
+  renderCatalogItems();
+}
+
 function renderCatalogItems(items = catalogCards, limit = catalogLimit) {
   if (!catalogList) return;
 
@@ -3830,13 +3864,11 @@ function renderCatalogItems(items = catalogCards, limit = catalogLimit) {
         const name = String(item?.instance || "").trim() || "SaaShup template";
         const href = catalogTemplateUrl(item);
         const profile = catalogItemProfile(item, fallbackProfile);
-        const title = href
-          ? `<a href="${escapeHtml(href)}">${escapeHtml(name)}</a>`
-          : `<strong>${escapeHtml(name)}</strong>`;
+        const reason = catalogInstallChecks.has(catalogInstallKey(item)) ? catalogInstallChecks.get(catalogInstallKey(item)) : 'Checking installation requirements…';
         return `
           <article class="catalog-card">
             <div>
-              <p class="catalog-card-title">${title}</p>
+              <p class="catalog-card-title"><strong>${escapeHtml(name)}</strong></p>
               <p class="catalog-card-image">${escapeHtml(catalogImageVersion(item))}</p>
               ${item.payment_required && Number.isSafeInteger(item.monthly_price_cents) && item.monthly_price_cents > 0 ? `<p class="catalog-card-price">${escapeHtml(monthlyPriceText(item.monthly_price_cents))}</p>` : ""}
               <p class="catalog-card-detail">
@@ -3847,6 +3879,8 @@ function renderCatalogItems(items = catalogCards, limit = catalogLimit) {
             <div class="catalog-card-meta">
               ${catalogStatusBadge(item)}
               <span>${Number(item?.instance_count || 0)} instance${Number(item?.instance_count || 0) === 1 ? "" : "s"}</span>
+              <button type="button" class="btn btn-primary catalog-install" data-catalog-install="${escapeHtml(href)}" aria-label="Install ${escapeHtml(name)}" ${reason || !href ? 'disabled' : ''}>Install</button>
+              ${reason ? `<small class="catalog-install-reason">${escapeHtml(reason)}${item.payment_required && reason === 'Add a verified card and complete billing details.' ? ' <a href="/payment-methods">Manage payment methods</a>' : ''}</small>` : ''}
             </div>
           </article>
         `;
@@ -3861,7 +3895,9 @@ async function refreshCatalog() {
   catalogList.innerHTML = '<div class="catalog-empty">Loading catalog...</div>';
   try {
     const limit = await enrollLimitForProfile("", { ownerOnly: false });
+    catalogInstallChecks = new Map();
     renderCatalogItems(limit.instances, limit);
+    await refreshCatalogInstallChecks();
   } catch {
     catalogList.innerHTML = '<div class="catalog-empty catalog-empty-error">Catalog unavailable.</div>';
   }
@@ -4216,6 +4252,68 @@ function hideEnrollLoading() {
   if (!isEnrollPage) return;
   document.body?.classList.remove("enroll-loading-active");
   orderLoading?.classList.add("hidden");
+  setOrderLoadingText("Loading images");
+  updateOrderProgress(null);
+}
+
+function savePendingEnrollment(pending) {
+  try {
+    if (pending) sessionStorage.setItem("saashup_pending_enrollment", JSON.stringify(pending));
+    else sessionStorage.removeItem("saashup_pending_enrollment");
+  } catch {}
+}
+
+function restorePendingEnrollment() {
+  try {
+    const pending = JSON.parse(sessionStorage.getItem("saashup_pending_enrollment") || "null");
+    if (!pending) return null;
+    const valid = typeof pending.target === "string" && pending.target && typeof pending.template === "string" && pending.template
+      && typeof pending.image === "string" && pending.image && Number.isFinite(pending.since)
+      && pending.since <= Date.now() && Date.now() - pending.since < 10 * 60 * 1000
+      && pending.profile === selectedProfileCredentials().profile && pending.email === (cachedAuthUser()?.email || "");
+    if (valid) return pending;
+  } catch {}
+  savePendingEnrollment(null);
+  return null;
+}
+
+async function waitForEnrollment(templateName, target, since) {
+  const deadline = since + 10 * 60 * 1000;
+  while (Date.now() < deadline) {
+    const query = new URLSearchParams({ pending: target });
+    try {
+      const [progressResponse, limit] = await Promise.all([
+        fetch(`/order/limit?${query}`, { headers: { Accept: "application/json" } }),
+        enrollLimitForProfile(selectedProfileCredentials().profile),
+      ]);
+      let progress = null;
+      if (progressResponse.ok) {
+        progress = (await progressResponse.json()).pending_progress;
+        if (progress?.failed) return { status: "failed" };
+        if (progress) updateOrderProgress(progress);
+      }
+      const item = (limit.instances || []).find((entry) =>
+        isEnrollmentTemplateCard(entry) && String(entry.instance || "").toLowerCase() === templateName.toLowerCase());
+      if (item && isEnrollmentTemplateTerminal(item)) return { status: normalizedOrderInstanceStatus(item) };
+      if (!item && progressResponse.ok && !progress && Date.now() - since > 60 * 1000) return { status: "unknown" };
+    } catch {
+      // Retry transient failures while the server is working.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
+  return { status: "timeout" };
+}
+
+async function finishPendingEnrollment(pending, completed = false) {
+  const result = completed ? { status: "ready" } : await waitForEnrollment(pending.template, pending.target, pending.since);
+  savePendingEnrollment(null);
+  await refreshEnrollLimit({ showLoading: false });
+  setEnrollSubmitInProgress(false);
+  updateEnrollSubmitState({ notify: false });
+  if (result.status === "ready") setNotice(`Enrollment completed for ${pending.target}.`, "success");
+  else if (result.status === "failed") setNotice("Image enrollment failed. Check the image status and try again.", "error");
+  else if (result.status === "unknown") setNotice("Could not find the enrollment request. Check your images before trying again.", "error");
+  else setNotice("Image enrollment is taking longer than expected. Check its status in your images.", "error");
 }
 
 function setLogsExpanded(expanded) {
@@ -7121,8 +7219,15 @@ async function submitAction(config, submitter) {
   }
 
   const endpoint = request.method === "GET" ? `${config.endpoint}?${body.toString()}` : config.endpoint;
+  let pendingEnrollment = null;
   if (isOrderPage || isEnrollPage) submitBtn.disabled = true;
-  if (isEnrollPage) form?.classList.add("hidden");
+  if (isEnrollPage) {
+    pendingEnrollment = { template: body.get("template_name"), target: createdInstanceFqdn, image: body.get("image"), profile: credentials.profile, email: cachedAuthUser()?.email || "", since: Date.now() };
+    savePendingEnrollment(pendingEnrollment);
+    showEnrollLoading();
+    setOrderLoadingText(`Enrolling ${body.get("image")}…`);
+    updateOrderProgress({ step: 1, total: 5, label: "Submitting enrollment" });
+  }
 
   const response = await fetch(endpoint, request);
   if (isOrderPage) {
@@ -7171,9 +7276,9 @@ async function submitAction(config, submitter) {
 
   if (isEnrollPage) {
     if (response.status === 200 || response.status === 202) {
-      await refreshEnrollLimit({ showLoading: false });
-      setNotice(`Enrollment recorded for ${createdInstanceFqdn || fieldValue("instance")}.`, "success");
+      await finishPendingEnrollment(pendingEnrollment, response.status === 200);
     } else {
+      savePendingEnrollment(null);
       const text = await response.text();
       let detail = "";
 
@@ -7186,8 +7291,8 @@ async function submitAction(config, submitter) {
       }
 
       submitBtn.disabled = false;
-      form?.classList.remove("hidden");
       setEnrollSubmitInProgress(false);
+      await refreshEnrollLimit({ showLoading: false, updateNotice: false });
       setNotice(detail || `Creation request failed (${response.status})`, "error");
     }
     return;
@@ -7770,13 +7875,14 @@ form?.addEventListener("submit", async (event) => {
     }
   }
 
-  submitAction(config, event.submitter).catch(() => {
+  submitAction(config, event.submitter).catch(async () => {
     if (isOrderPage || isEnrollPage) {
       submitBtn.disabled = false;
       if (isOrderPage) setOrderStatus("Installation request failed", "error");
       else {
-        form?.classList.remove("hidden");
+        savePendingEnrollment(null);
         setEnrollSubmitInProgress(false);
+        await refreshEnrollLimit({ showLoading: false, updateNotice: false });
         setNotice("Creation request failed", "error");
       }
       return;
@@ -7992,6 +8098,11 @@ dockerRunInput?.addEventListener("input", handleDockerRunInput);
 dockerComposeInput?.addEventListener("input", updateEnrollSubmitState);
 catalogSearch?.addEventListener("input", () => renderCatalogItems());
 catalogSort?.addEventListener("change", () => renderCatalogItems());
+catalogList?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-catalog-install]");
+  if (button && !button.disabled && button.dataset.catalogInstall) window.location.assign(button.dataset.catalogInstall);
+});
+window.addEventListener("focus", () => { if (isCatalogPage) refreshCatalogInstallChecks(); });
 templateExportFile?.addEventListener("change", updateTemplateExportFileName);
 importTabButtons.forEach((button) => {
   button.addEventListener("click", () => setImportTab(button.dataset.importTab));
@@ -8199,7 +8310,20 @@ async function initializePage() {
       if (canEnroll) {
         setImportTab("run");
         await loadRegistryDefaultSecret();
-        await refreshEnrollLimit();
+        const pending = restorePendingEnrollment();
+        if (pending) {
+          setEnrollSubmitInProgress(true);
+          showEnrollLoading();
+          setOrderLoadingText(`Enrolling ${pending.image}…`);
+          updateOrderProgress({ step: 1, total: 5, label: "Checking enrollment" });
+          finishPendingEnrollment(pending).catch(() => {
+            savePendingEnrollment(null);
+            setEnrollSubmitInProgress(false);
+            hideEnrollLoading();
+            refreshEnrollLimit({ showLoading: false, updateNotice: false });
+            setNotice("Could not check the enrollment. Check your images before trying again.", "error");
+          });
+        } else await refreshEnrollLimit();
         if (submitBtn) {
           submitBtn.textContent = "Enroll image";
           updateEnrollSubmitState({ notify: false });

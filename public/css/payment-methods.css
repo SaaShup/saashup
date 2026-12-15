@@ -6,8 +6,22 @@ body.order-page .payment-main{max-width:1100px;margin:0 auto;padding:110px 24px 
 .current-price{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
 .current-price h2{margin:0}
 .current-price #upcoming-bill{margin-left:auto;font-size:2rem;font-weight:700;text-align:right;overflow-wrap:anywhere}
+.current-price #payment-billing-warning{flex-basis:100%;margin:0}
+.payment-invoice{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid var(--border,#d9e2ef)}
+.past-usage{margin-top:20px}
+.payment-invoice-view{display:grid;place-items:center;flex:0 0 42px;width:42px;height:42px;border-radius:10px}
+.payment-invoice-view svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .payment-card{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:14px 0;border-bottom:1px solid var(--border,#d9e2ef)}
+.payment-card-details{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.payment-card-info{min-width:0}
+.payment-card-billing{display:grid;gap:3px;margin-top:8px;color:var(--muted);font-size:.82rem;overflow-wrap:anywhere}
+.payment-card-billing strong{font-size:.75rem;color:var(--text)}
+.payment-default-badge{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border:1px solid rgba(var(--primary-rgb),.25);border-radius:999px;background:rgba(var(--primary-rgb),.12);color:var(--primary);font-size:.75rem;font-weight:700;line-height:1.2;white-space:nowrap}
+.payment-default-badge::before{content:'✓';font-weight:800}
 .payment-card-actions{display:flex;gap:8px;flex-wrap:wrap}
+#payment-add{margin-top:16px}
+.payment-card-remove{display:grid;place-items:center;flex:0 0 42px;width:42px;height:42px;border-radius:10px}
+.payment-card-remove svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .billing-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .billing-grid label{display:flex;flex-direction:column;gap:5px;min-width:0}
 .billing-grid input{min-width:0;width:100%;padding:10px;border:1px solid var(--border,#c5d0df);border-radius:8px;background:transparent;color:inherit}

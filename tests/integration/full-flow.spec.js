@@ -1493,6 +1493,10 @@ test.describe('Stripe sandbox payment integration', () => {
     let catalog; let customerCreated = false; let instanceRequested = false; let mainError;
     try {
       await saveIntegrationConfig(admin, { payment_required: true });
+      if (process.env.INTEGRATION_FRESH_STACK === '1') {
+        const { execFileSync } = require('node:child_process');
+        execFileSync('docker', ['compose', '-f', 'tests/integration/docker-compose.yml', 'exec', '-T', 'saashup', 'node', '-'], { input: fs.readFileSync(path.join(__dirname, 'seed-billing-snapshots.cjs')), stdio: ['pipe', 'inherit', 'inherit'], timeout: 120_000 });
+      }
       const catalogResponse = await admin.get('/templates', { params: { profile, include_workflows: 'true' } });
       await expectOk(catalogResponse, 'read integration template catalog');
       catalog = await catalogResponse.json();
@@ -1519,6 +1523,33 @@ test.describe('Stripe sandbox payment integration', () => {
       expect((await blocked.json()).code).toBe('payment_setup_required');
 
       await buyer.goto('/payment-methods');
+      if (process.env.INTEGRATION_FRESH_STACK === '1' && !captchaInteractive) {
+        // Set up a real sandbox card through Stripe's API; hosted Checkout is
+        // covered separately because its CAPTCHA can require human input.
+        const linked = await buyerApi.post('/payment/customer', { data: {} });
+        await expectOk(linked, 'create sandbox customer');
+        const customer = (await linked.json()).customer_id;
+        customerCreated = true;
+        const setup = await fetch('https://api.stripe.com/v1/setup_intents', {
+          method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/x-www-form-urlencoded', 'Stripe-Version': '2025-03-31.basil' },
+          body: new URLSearchParams({ customer, payment_method: 'pm_card_visa', confirm: 'true', 'payment_method_types[0]': 'card' }), signal: AbortSignal.timeout(20000),
+        });
+        expect(setup.ok, 'create and confirm a Stripe test SetupIntent').toBe(true);
+        const intent = await setup.json();
+        expect(intent).toMatchObject({ customer, status: 'succeeded', livemode: false });
+        const cardId = intent.payment_method;
+        expect(cardId).toMatch(/^pm_[A-Za-z0-9]+$/);
+        const defaultCard = await fetch(`https://api.stripe.com/v1/customers/${encodeURIComponent(customer)}`, {
+          method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ 'invoice_settings[default_payment_method]': cardId }), signal: AbortSignal.timeout(20000),
+        });
+        expect(defaultCard.ok, 'set sandbox default card').toBe(true);
+        const fixture = `const fs=require('fs');const scope=JSON.parse(fs.readFileSync('/data/shared-storage-scope.json'));const state=JSON.parse(fs.readFileSync('/data/app-state.json'));let profiles=state.config.profiles;if(typeof profiles==='string')profiles=JSON.parse(profiles);const config={...profiles[scope.profile],...scope};const {createCustomerStore}=require('./lib/customer-store');const {PaaShupClient}=require('./lib/paashup');const store=createCustomerStore({selectedProfileConfig:()=>config,PaaShupClient,dataPath:'/data'});store.update(s=>{const entries=Object.values(s.stripe_customers||{}).filter(v=>v.customer_id===process.argv[1]&&v.email===process.argv[2]&&v.mode==='test');if(entries.length!==1)throw Error('Sandbox customer association not unique');entries[0].verified_cards=[...new Set([...(entries[0].verified_cards||[]),process.argv[3]])]}).catch(()=>{process.exitCode=1});`;
+        const { execFileSync } = require('node:child_process');
+        execFileSync('docker', ['compose', '-f', 'tests/integration/docker-compose.yml', 'exec', '-T', 'saashup', 'node', '-e', fixture, customer, buyerEmail, cardId], { stdio: 'ignore', timeout: 30000 });
+        await buyer.reload();
+        await expect(buyer.locator('#payment-cards')).toContainText(last4);
+      } else {
       const addCard = buyer.getByRole('button', { name: 'Add a card' });
       await expect(addCard).toBeEnabled({ timeout: 25_000 });
       customerCreated = true;
@@ -1540,12 +1571,17 @@ test.describe('Stripe sandbox payment integration', () => {
         return false;
       }, { timeout: 30_000, message: 'Stripe Checkout should display the card form' }).toBe(true);
       const checkoutEmail = cardFrame.locator('input[autocomplete="email"]');
-      if (await checkoutEmail.isVisible()) await checkoutEmail.fill(buyerEmail);
+      if (await checkoutEmail.isVisible() && await checkoutEmail.isEditable()) await checkoutEmail.fill(buyerEmail);
       await cardFrame.locator('input[autocomplete="cc-number"]').fill(cardNumber);
       await cardFrame.locator('input[autocomplete="cc-exp"]').fill('1234');
       await cardFrame.locator('input[autocomplete="cc-csc"]').fill('123');
       const name = cardFrame.locator('input[autocomplete="cc-name"]');
       if (await name.isVisible()) await name.fill('Integration Buyer');
+      await cardFrame.locator('[autocomplete="billing name"]').fill('Integration Buyer');
+      await cardFrame.locator('select[autocomplete="billing country"]').selectOption('BE');
+      await cardFrame.locator('[autocomplete="billing address-line1"]').fill('Test Street 1');
+      await cardFrame.locator('[autocomplete="billing postal-code"]').fill('1000');
+      await cardFrame.locator('[autocomplete="billing address-level2"]').fill('Brussels');
       await cardFrame.getByTestId('payment-form-submit-button').click();
       if (captchaInteractive) {
         console.log('Complete the Stripe CAPTCHA in the headed browser, then resume the test in the Playwright Inspector. Stop the test if no CAPTCHA appears.');
@@ -1554,6 +1590,10 @@ test.describe('Stripe sandbox payment integration', () => {
       await expect(buyer).toHaveURL(new RegExp(`^${integrationAppUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/payment-methods`), { timeout: 90_000 });
       await expect(buyer.locator('#payment-message')).toHaveText('Card verified and saved.');
       await expect(buyer.locator('#payment-cards')).toContainText(last4);
+      await expect(buyer.locator('#payment-billing [name="line1"]')).toHaveValue('Test Street 1');
+      await expect(buyer.locator('#payment-billing [name="city"]')).toHaveValue('Brussels');
+      await expect(buyer.locator('#payment-billing [name="country"]')).toHaveValue('BE');
+      }
 
       for (const [field, value] of Object.entries({ name: 'Integration Buyer', email: buyerEmail, line1: 'Test Street 1', city: 'Brussels', postal_code: '1000', country: 'BE' })) {
         await buyer.locator(`#payment-billing [name="${field}"]`).fill(value);
@@ -1579,19 +1619,46 @@ test.describe('Stripe sandbox payment integration', () => {
       expect(await afterOrder.json()).toMatchObject({ total_cents: 1000, lines: [{ profile, template: templateName, count: 1, monthly_price_cents: 1000, amount_cents: 1000 }] });
       await buyer.reload();
       await expect(buyer.locator('#upcoming-bill')).toHaveText('€10.00');
+      await expect(buyer.getByRole('button', { name: 'Pay now' })).toBeDisabled();
+      await expect(buyer.locator('#payment-billing-warning')).toContainText('Delete all your instances');
+      await buyerApi.post('/payment/pay-now', { data: {} }).then(response => expect(response.status()).toBe(409));
       const denied = await buyerApi.post('/payment/cards/remove', { data: { id: cards.cards[0].id } });
       expect(denied.status()).toBe(409);
       await deleteInstance(buyerApi, instanceName, { headers: {} });
       await expectPaaShupContainerListed(admin, instanceName, false);
       instanceRequested = false;
       const removed = await buyerApi.post('/payment/cards/remove', { data: { id: cards.cards[0].id } });
-      await expectOk(removed, 'remove final card after instance deletion');
-      expect((await (await buyerApi.get('/payment/cards')).json()).cards).toEqual([]);
+      expect(removed.status(), 'keep final card for unpaid usage after instance deletion').toBe(409);
+      expect((await (await buyerApi.get('/payment/cards')).json()).cards).toHaveLength(1);
       const upcoming = await buyerApi.get('/payment/upcoming');
       await expectOk(upcoming, 'read upcoming usage');
-      expect(await upcoming.json()).toMatchObject({ scheduled: false, total_cents: 1000, lines: [{ profile, template: templateName, count: 1, amount_cents: 1000 }] });
+      const upcomingData = await upcoming.json();
+      expect(upcomingData).toMatchObject({ scheduled: false, total_cents: 1000, lines: [{ profile, template: templateName, count: 1, amount_cents: 1000 }] });
+      expect(upcomingData.review_required, `Billing snapshots require review; missing dates: ${(upcomingData.missing_dates || []).join(', ')}`).toBe(false);
       await buyer.reload();
       await expect(buyer.locator('#upcoming-bill')).toHaveText('€10.00');
+      await expect(buyer.getByRole('button', { name: 'Pay now' })).toBeEnabled();
+      const payNowResponse = buyer.waitForResponse(response => response.url().endsWith('/payment/pay-now') && response.request().method() === 'POST');
+      await buyer.getByRole('button', { name: 'Pay now' }).click();
+      const payNow = await payNowResponse;
+      await expectOk(payNow, 'create the Pay now invoice');
+      await expect(buyer).toHaveURL(/^https:\/\/invoice\.stripe\.com\//, { timeout: 60_000 });
+      const invoiceList = await buyerApi.get('/payment/invoices');
+      await expectOk(invoiceList, 'list the Pay now invoice');
+      const invoice = (await invoiceList.json()).invoices.find(item => item.status === 'open' && item.total === 1000);
+      expect(invoice, 'Pay now created an open invoice for the monthly peak').toBeTruthy();
+      const paid = await fetch(`https://api.stripe.com/v1/invoices/${encodeURIComponent(invoice.id)}/pay`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/x-www-form-urlencoded', 'Stripe-Version': '2025-03-31.basil' },
+        body: new URLSearchParams({ payment_method: cards.cards[0].id }),
+        signal: AbortSignal.timeout(20000),
+      });
+      expect(paid.ok, 'pay the sandbox invoice with the saved test card').toBe(true);
+      expect((await paid.json()).status).toBe('paid');
+      await buyer.goto('/payment-methods');
+      await expect(buyer.locator('#upcoming-bill')).toHaveText('€0.00');
+      const released = await buyerApi.post('/payment/cards/remove', { data: { id: cards.cards[0].id } });
+      await expectOk(released, 'remove final card after the invoice is paid');
     } catch (error) {
       mainError = error;
       if (buyer.url().startsWith('https://checkout.stripe.com/')) {

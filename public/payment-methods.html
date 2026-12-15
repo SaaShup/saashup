@@ -41,14 +41,17 @@
   <section class="payment-panel upcoming-bill current-price" aria-labelledby="upcoming-bill-title">
     <h2 id="upcoming-bill-title">Current price for the month</h2>
     <div id="upcoming-bill" role="status" aria-live="polite">Loading…</div>
+    <button type="button" id="payment-pay-now" class="btn btn-primary" disabled>Pay now</button>
+    <p id="payment-billing-warning" role="status" hidden></p>
   </section>
   <section class="payment-panel upcoming-bill" aria-labelledby="billing-history-title">
     <h2 id="billing-history-title">Billing history</h2>
-    <div id="billing-history" role="status" aria-live="polite">Loading billing history…</div>
+    <div id="billing-history" role="status" aria-live="polite">Loading invoices…</div>
+    <details class="past-usage"><summary>Past usage estimates</summary><div id="usage-history" role="status" aria-live="polite">Loading usage estimates…</div></details>
   </section>
   <div class="payment-panels">
-  <section class="payment-panel"><h2>Cards</h2><div id="payment-cards">Loading…</div><button type="button" id="payment-add" class="btn btn-primary" disabled>Add a card</button><p>Card details are securely collected by Stripe.</p></section>
-  <section class="payment-panel"><h2>Billing details</h2>
+  <section class="payment-panel"><h2>Cards</h2><div id="payment-cards">Loading…</div><p id="payment-remove-warning" role="status" hidden></p><button type="button" id="payment-add" class="btn btn-primary" disabled>Add a card</button></section>
+  <section class="payment-panel"><h2>Invoice billing details</h2>
     <p>Fields marked <span class="required-mark">*</span> are required.</p>
     <form id="payment-billing" class="billing-grid">
       <label><span>Name <span class="required-mark" aria-hidden="true">*</span></span><input name="name" autocomplete="name" required></label>

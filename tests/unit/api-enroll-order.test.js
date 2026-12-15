@@ -91,6 +91,16 @@ describe("api/enroll helpers", () => {
     ]));
     expect(usage.instances.find(item => item.instance === 'Invalid')).not.toHaveProperty('monthly_price_cents');
   });
+  test('catalog reports whether each template is enabled for orders', async () => {
+    const helpers = createEnroll({
+      readState: () => ({ templates: { enabled: { image: 'example/enabled' }, disabled: { image: 'example/disabled', saashup_enabled: false } } }),
+    });
+    const usage = await helpers.currentEnrollmentUsage({}, 'prod', { ownerOnly: false });
+    expect(usage.instances).toEqual(expect.arrayContaining([
+      expect.objectContaining({ instance: 'enabled', saashup_enabled: true }),
+      expect.objectContaining({ instance: 'disabled', saashup_enabled: false }),
+    ]));
+  });
   test("validateEnrollmentTemplate rejects missing version, latest, and duplicate entries", async () => {
     const helpers = createEnroll({
       readState: () => ({

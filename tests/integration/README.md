@@ -48,9 +48,12 @@ group as seen inside the container when the default group cannot access it.
 
 ## Stripe sandbox payment test
 
-The serial full-flow suite includes an opt-in test using a real Stripe sandbox.
-It runs as part of `npm run integration:full` when `STRIPE_INTEGRATION_TEST_KEY`
-is set; otherwise Playwright reports it as skipped. Supply a sandbox secret or
+The full suite tests Pay now against a real Stripe sandbox, including invoice
+creation, payment, and last-card protection. On a freshly reset full run it
+creates and confirms a Stripe test SetupIntent through the API and records the
+result as a verified card fixture. This does not exercise hosted card setup.
+`npm run integration:full` requires a test key
+and checks it before resetting the integration stack. Supply a sandbox secret or
 restricted key via the ignored `tests/integration/.env.integration` file, or
 via the environment, without committing it to the repository:
 
@@ -60,6 +63,18 @@ export STRIPE_INTEGRATION_TEST_KEY
 npm run integration:full
 unset STRIPE_INTEGRATION_TEST_KEY
 ```
+
+The full command removes the integration stack's volumes, then recreates the
+stack and runs the tests with one worker. This lets the full-flow test configure
+Stripe before the hosted-invoice test. The Stripe full-flow test creates empty
+daily billing fixtures for missing dates in the current month on this fresh
+stack, before it creates its buyer's instance. It never replaces existing daily
+snapshots; these fixtures are only appropriate for a newly reset test stack.
+The separate hosted-invoice browser test is skipped by default in the full run
+because Stripe can show a CAPTCHA. Run it separately as described in
+`TESTING.md`, or set `STRIPE_HOSTED_BROWSER_TEST=1` to include it in the full
+run. A direct
+`npm run test:integration` still skips Stripe tests when no key is configured.
 
 To try Stripe's documented CAPTCHA test card, run the full-flow spec with a
 headed browser and a human present:
@@ -85,8 +100,9 @@ the SaaShup container and Playwright's browser, an integration stack with no
 existing buyer association (and either no configured Stripe account or the same
 sandbox account), and
 the usual PaaShup token and Docker prerequisites. It signs in as the local test
-buyer, completes Stripe's hosted Checkout with a test card, verifies billing
-and ordering with an Nginx customer instance. It checks that the buyer's monthly
+buyer, sets up a sandbox test card, and verifies billing and ordering with an
+Nginx customer instance. Direct or interactive runs can exercise hosted Checkout.
+It checks that the buyer's monthly
 price increases on creation and retains its peak after deletion, as well as
 last-card removal before and after instance deletion. The full-flow tests also use Nginx by
 default, verifying the image version in PaaShup and the HTTP server header.

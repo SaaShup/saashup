@@ -1,6 +1,6 @@
 const { associationKey } = require('./payment-customers');
 
-function createBuyerPayments({ customers, stripeSettings, readState, writeState, inventory, paymentGuard, publicBaseUrl, fetchImpl = globalThis.fetch }) {
+function createBuyerPayments({ customers, stripeSettings, readState, writeState, inventory, paymentGuard, billingObligations, publicBaseUrl, fetchImpl = globalThis.fetch }) {
   const pending = new Map();
   const fail = (message, status = 400) => Object.assign(new Error(message), { status });
   async function context(identity) {
@@ -46,7 +46,9 @@ function createBuyerPayments({ customers, stripeSettings, readState, writeState,
       if (!Array.isArray(page.data)) throw fail('Stripe returned an invalid card list.', 502);
       for (const card of page.data) {
         if (card.customer !== ctx.customer || !verified.has(card.id) || !card.card) continue;
-        cards.push({ id: card.id, brand: card.card.brand, last4: card.card.last4, exp_month: card.card.exp_month, exp_year: card.card.exp_year, default: customer.invoice_settings?.default_payment_method === card.id });
+        const details = card.billing_details || {};
+        const address = details.address || {};
+        cards.push({ id: card.id, brand: card.card.brand, last4: card.card.last4, exp_month: card.card.exp_month, exp_year: card.card.exp_year, default: customer.invoice_settings?.default_payment_method === card.id, billing: { name: details.name || '', email: details.email || '', address: Object.fromEntries(['line1', 'line2', 'city', 'state', 'postal_code', 'country'].map(field => [field, address[field] || ''])) } });
       }
       if (page.has_more && !page.data.length) throw fail('Stripe returned an incomplete card list.', 502);
       cursor = page.has_more ? page.data.at(-1).id : '';
@@ -62,10 +64,13 @@ function createBuyerPayments({ customers, stripeSettings, readState, writeState,
   }
   function isReady(data) {
     const now = new Date();
-    const validCard = data.cards.some((card) => card.default && Number.isInteger(card.exp_month) && card.exp_month >= 1 && card.exp_month <= 12 && Number.isInteger(card.exp_year) && (card.exp_year > now.getUTCFullYear() || (card.exp_year === now.getUTCFullYear() && card.exp_month >= now.getUTCMonth() + 1)));
+    const validCard = data.cards.some((card) => card.default && cardNotExpired(card, now));
     const details = data.billing || {};
     const address = details.address || {};
     return Boolean(validCard && details.name && details.email && address.line1 && address.city && address.postal_code && /^[A-Z]{2}$/.test(String(address.country || '')));
+  }
+  function cardNotExpired(card, now = new Date()) {
+    return Number.isInteger(card.exp_month) && card.exp_month >= 1 && card.exp_month <= 12 && Number.isInteger(card.exp_year) && (card.exp_year > now.getUTCFullYear() || (card.exp_year === now.getUTCFullYear() && card.exp_month >= now.getUTCMonth() + 1));
   }
   async function customerPaymentStatuses(state) {
     const account = stripeSettings.read();
@@ -90,6 +95,7 @@ function createBuyerPayments({ customers, stripeSettings, readState, writeState,
     if (!/^https?:\/\//.test(publicBaseUrl || '')) throw fail('Payment return URL is not configured.', 503);
     const result = await stripe(ctx.account, 'POST', '/checkout/sessions', {
       mode: 'setup', customer: ctx.customer, 'payment_method_types[0]': 'card',
+      billing_address_collection: 'required',
       success_url: `${publicBaseUrl}/payment-methods?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${publicBaseUrl}/payment-methods?cancelled=1`,
     });
@@ -114,7 +120,22 @@ function createBuyerPayments({ customers, stripeSettings, readState, writeState,
       return state;
     });
     const customer = await stripe(ctx.account, 'GET', `/customers/${ctx.customer}`);
-    if (!customer.invoice_settings?.default_payment_method) await stripe(ctx.account, 'POST', `/customers/${ctx.customer}`, { 'invoice_settings[default_payment_method]': card.id });
+    if (customer.deleted) throw fail('Stripe customer is unavailable.', 409);
+    const details = card.billing_details || {};
+    const collectedAddress = details.address || {};
+    const existingAddress = customer.address || {};
+    const values = {};
+    if (!customer.invoice_settings?.default_payment_method) values['invoice_settings[default_payment_method]'] = card.id;
+    if (!customer.name && details.name) values.name = details.name;
+    if (!customer.email && (details.email || session.customer_details?.email || identity.email)) values.email = details.email || session.customer_details?.email || identity.email;
+    // Keep an existing invoice address intact when another card has a different
+    // billing address. Fill missing fields only when all existing fields agree.
+    const addressFields = ['line1', 'line2', 'city', 'state', 'postal_code', 'country'];
+    const compatible = addressFields.every(field => !existingAddress[field] || !collectedAddress[field] || String(existingAddress[field]).trim().toLowerCase() === String(collectedAddress[field]).trim().toLowerCase());
+    if (compatible && collectedAddress.line1 && collectedAddress.city && collectedAddress.postal_code && /^[A-Z]{2}$/.test(String(collectedAddress.country || ''))) {
+      for (const field of addressFields) if (!existingAddress[field] && collectedAddress[field]) values[`address[${field}]`] = collectedAddress[field];
+    }
+    if (Object.keys(values).length) await stripe(ctx.account, 'POST', `/customers/${ctx.customer}`, values);
     return { verified: true };
   }
   async function defaultCard(identity, id) {
@@ -138,14 +159,20 @@ function createBuyerPayments({ customers, stripeSettings, readState, writeState,
         const data = await list(identity);
         const card = data.cards.find((item) => item.id === id);
         if (!card) throw fail('Card not found.', 404);
-        if (data.cards.length === 1) {
+        if (!data.cards.some((item) => item.id !== id && cardNotExpired(item))) {
           let hasInstances;
           try { const stored = await record(ctx); hasInstances = await inventory.hasInstances([identity.email, ...(stored.emails || []), stored.email]); }
           catch { throw fail('Could not check your instances. Please try again later.', 503); }
           if (hasInstances) throw fail('Keep at least one card while you have instances, including stopped instances.', 409);
+          let owes;
+          try {
+            if (typeof billingObligations !== 'function') throw new Error('Billing verification is unavailable.');
+            owes = await billingObligations(identity);
+          } catch { throw fail('Could not verify outstanding billing. Please try again later.', 503); }
+          if (owes) throw fail('Keep at least one card until your outstanding usage and invoices are paid.', 409);
         }
         if (card.default) {
-          const replacement = data.cards.find((item) => item.id !== id);
+          const replacement = data.cards.find((item) => item.id !== id && cardNotExpired(item)) || data.cards.find((item) => item.id !== id);
           await stripe(ctx.account, 'POST', `/customers/${ctx.customer}`, { 'invoice_settings[default_payment_method]': replacement?.id || '' });
         }
         detachStarted = true;
