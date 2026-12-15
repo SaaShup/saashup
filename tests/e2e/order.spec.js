@@ -640,6 +640,8 @@ test("redacted order template selects its owning profile before submitting", asy
 });
 
 test('paid template shows its monthly price and links to payment setup when ordering is blocked', async ({ page }) => {
+  let ready = false;
+  await page.route('**/payment/order-readiness', route => route.fulfill({ json: { ready } }));
   await page.route('**/order/limit*', route => route.fulfill({ json: { instances: [], max: 1, remaining: 1, reached: false, used: 0 } }));
   await page.route('**/create', route => route.fulfill({ status: 402, json: { code: 'payment_setup_required', detail: 'Add a verified card and complete your billing details before ordering.' } }));
   await openAdmin(page, { profile: 'paid', profiles: JSON.stringify({ paid: { tag: 'paid', payment_required: true } }) },
@@ -651,7 +653,12 @@ test('paid template shows its monthly price and links to payment setup when orde
   expect(yes.y).toBe(no.y);
   await page.locator('#submitBtn').click();
   await expect(page.locator('#orderStatus')).toContainText('Add a verified card');
-  await expect(page.locator('#orderStatus').getByRole('link', { name: 'Manage payment methods' })).toHaveAttribute('href', '/payment-methods');
+  await expect(page.locator('#submitBtn')).toBeDisabled();
+  await expect(page.locator('#orderStatus').getByRole('link', { name: 'Complete payment setup' })).toHaveAttribute('href', '/payment-methods');
+  ready = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.locator('#submitBtn')).toBeEnabled();
+  await expect(page.locator('#orderStatus')).toBeHidden();
 });
 
 test("order page uses the server default profile for bare template links", async ({ page }) => {

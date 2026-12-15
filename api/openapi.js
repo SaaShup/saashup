@@ -33,6 +33,7 @@ route('post', '/admin/payment-settings', 'Save Stripe configuration', { tag: 'Pa
 route('post', '/admin/payment-settings/test', 'Test Stripe connection', { tag: 'Payments', admin: true, body: object });
 route('get', '/payment-methods', 'Open payment methods', { tag: 'Pages', session: true, content: text() });
 route('get', '/payment/cards', 'List buyer cards and billing details', { tag: 'Payments', session: true });
+route('get', '/payment/order-readiness', 'Check whether payment details are ready for ordering', { tag: 'Payments', session: true });
 for (const [path, summary] of [['/payment/setup', 'Start card setup'], ['/payment/setup/confirm', 'Confirm card setup'], ['/payment/cards/default', 'Choose default card'], ['/payment/cards/remove', 'Remove card'], ['/payment/billing', 'Update billing details']]) route('post', path, summary, { tag: 'Payments', session: true, body: object });
 route('get', '/payment/customer', 'Get the signed-in buyer’s Stripe association', { tag: 'Payments', session: true, note: 'Requires a browser session with a verified email and stable OIDC identity.' });
 route('get', '/payment/upcoming', 'Get the current month’s recorded peak usage', { tag: 'Payments', session: true, note: 'An incomplete estimate based on UTC daily snapshots; this is not a Stripe invoice.' });

@@ -725,6 +725,24 @@ test('payment-enabled orders require a verified payment setup using the stored p
   expect(createInstance).toHaveBeenCalledOnce();
 });
 
+test('orders cannot use a different profile to bypass the template payment requirement', async () => {
+  const createInstance = vi.fn().mockResolvedValue(true);
+  const buyerPayments = { readyForOrder: vi.fn(async () => false) };
+  const { routes } = createRoutes({
+    selectedProfileConfig: ({ profile }) => ({ profile: profile || 'paid', payment_required: (profile || 'paid') === 'paid' }),
+    validateOrderTemplate: async () => ({ name: 'demo', template: { config_profile: 'paid', image: 'demo', version: 'v1' } }),
+    buyerPayments, createInstance, waitForRequest: () => true,
+  });
+  const mismatch = mockResponse();
+  await routes['/create']({ body: { order_request: 'true', profile: 'free' } }, mismatch);
+  expect(mismatch.statusCode).toBe(403);
+  expect(mismatch.body.code).toBe('template_profile_mismatch');
+  const missing = mockResponse();
+  await routes['/create']({ body: { order_request: 'true', profile: 'paid' } }, missing);
+  expect(missing.statusCode).toBe(402);
+  expect(createInstance).not.toHaveBeenCalled();
+});
+
 test('creation holds the shared payment guard through asynchronous provisioning', async () => {
   const fs = require('fs'); const os = require('os'); const path = require('path');
   const { createPaymentGuard } = require('../../lib/payment-guard');

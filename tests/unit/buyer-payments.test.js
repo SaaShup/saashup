@@ -308,6 +308,10 @@ test('payment routes require trusted identity, JSON and a same-origin request', 
   registerBuyerPaymentRoutes(app, { authorization: { requireProtectedLogin: auth }, customers: { get: async () => ({ linked: false }), ensure: async () => {} }, stripeSettings: { read: () => account }, readState: () => ({}), writeState: () => {}, inventory: {}, paymentGuard: {}, publicBaseUrl: 'http://localhost' });
   await request(app).get('/payment/cards').expect(403);
   await request(app).get('/payment/cards').set('x-identity', 'yes').expect(409);
+  await request(app).get('/payment/order-readiness').expect(403);
+  const readiness = await request(app).get('/payment/order-readiness').set('x-identity', 'yes').expect(200);
+  expect(readiness.body).toEqual({ ready: false });
+  expect(readiness.headers['cache-control']).toBe('no-store');
   for (const endpoint of ['/payment/setup', '/payment/setup/confirm', '/payment/cards/default', '/payment/cards/remove', '/payment/billing']) {
     await request(app).post(endpoint).send({}).expect(403);
     await request(app).post(endpoint).set('x-identity', 'yes').type('text').send('invalid').expect(415);

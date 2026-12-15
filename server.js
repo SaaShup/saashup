@@ -488,14 +488,16 @@ async function templateEntriesForRequest(req, profile = "", options = {}) {
   const ownerOnly = options.ownerOnly === true;
 
   (await paashupTemplateEntriesForUser(req, profile, state, creator, { ownerOnly }))
-    .forEach((entry) => merged.set(entry.name.toLowerCase(), { name: entry.name, template: plainObject(entry.template) }));
+    .forEach((entry) => merged.set(entry.name.toLowerCase(), { name: entry.name, template: { ...plainObject(entry.template), config_profile: entry.template.config_profile || entry.template.profile || profile } }));
 
   if (!usePaaShup) {
     Object.entries(plainObject(state.templates))
       .filter(([, template]) => !ownerOnly || String(plainObject(template).creator_email || "").trim().toLowerCase() === creator)
       .forEach(([name, template]) => {
         const key = name.toLowerCase();
-        if (!merged.has(key)) merged.set(key, { name, template: plainObject(template) });
+        const value = plainObject(template);
+        const defaultProfile = selectedProfileConfig({});
+        if (!merged.has(key)) merged.set(key, { name, template: { ...value, config_profile: value.config_profile || value.profile || defaultProfile.profile || defaultProfile.config_profile || '' } });
       });
   }
 
@@ -617,8 +619,9 @@ async function templateEntryForRequest(req, profile, name) {
   const state = readState();
   const creator = String(authUserFromRequest(req).email || authUserFromRequest(req).user || "").trim().toLowerCase();
 
-  return (await paashupTemplateEntriesForUser(req, profile, state, creator))
-    .find((entry) => entry.name.toLowerCase() === requestedName.toLowerCase()) || null;
+  const entry = (await paashupTemplateEntriesForUser(req, profile, state, creator))
+    .find((item) => item.name.toLowerCase() === requestedName.toLowerCase());
+  return entry ? { ...entry, template: { ...entry.template, config_profile: entry.template.config_profile || entry.template.profile || profile } } : null;
 }
 
 function exactContainerNameMatches(containers, name) {

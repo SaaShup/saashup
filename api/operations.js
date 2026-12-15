@@ -145,7 +145,7 @@ function registerOperationRoutes(app, {
     const authUser = authUserFromRequest(req);
     const requesterEmail = String(authUser.email || authUser.user || "").trim().toLowerCase();
     data.saashup_owner = authUser.email || "";
-    const orderProfile = data.profile || data.config_profile || "";
+    let orderProfile = data.profile || data.config_profile || "";
     const isOrderRequest = req.body.order_request === "true" || req.body.order_request === true;
     const isEnrollRequest = req.body.enroll_request === "true" || req.body.enroll_request === true;
     if (isOrderRequest && isEnrollRequest) return res.status(400).json({ code: 'invalid_creation_mode', detail: 'Choose either order or enrollment' });
@@ -154,10 +154,17 @@ function registerOperationRoutes(app, {
       if (hasMounts(req.body)) return res.status(400).json({ code: 'mount_not_allowed', detail: 'Mounts are not allowed for orders' });
       const entry = await validateOrderTemplate(req, res, orderProfile);
       if (!entry) return;
+      const defaultProfile = selectedProfileConfig({});
+      const templateProfile = String(entry.template.config_profile || entry.template.profile || defaultProfile.profile || defaultProfile.config_profile || '').trim();
+      const requestedProfile = String(req.body.profile || req.body.config_profile || '').trim();
+      if (templateProfile && requestedProfile && templateProfile !== requestedProfile) {
+        return res.status(403).json({ code: 'template_profile_mismatch', detail: 'The selected profile does not match the order template.' });
+      }
+      orderProfile = templateProfile || orderProfile;
       if ((req.body.image && req.body.image !== entry.template.image) || (req.body.version && req.body.version !== entry.template.version)) {
         return res.status(403).json({ code: 'template_image_mismatch', detail: 'The image and version must match the order template' });
       }
-      const profile = String(req.body.profile || req.body.config_profile || '');
+      const profile = orderProfile;
       const trustedProfile = selectedProfileConfig(profile ? { profile, config_profile: profile } : {});
       if (trustedProfile.payment_required === true) {
         billingRequired = true;

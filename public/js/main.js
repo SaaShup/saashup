@@ -4013,6 +4013,21 @@ function showOrderActions() {
   orderActions?.classList.remove("hidden");
 }
 
+let orderPaymentBlocked = false;
+async function refreshOrderPaymentReadiness() {
+  if (!orderPaymentBlocked) return;
+  try {
+    const response = await fetch('/payment/order-readiness', { headers: { Accept: 'application/json' }, cache: 'no-store' });
+    if (!response.ok || !(await response.json()).ready) return;
+    orderPaymentBlocked = false;
+    if (submitBtn) submitBtn.disabled = false;
+    clearOrderStatus('payment-setup-required');
+  } catch { /* Keep ordering blocked until readiness can be verified. */ }
+}
+window.addEventListener('focus', refreshOrderPaymentReadiness);
+window.addEventListener('pageshow', refreshOrderPaymentReadiness);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshOrderPaymentReadiness(); });
+
 function hidePublicImageForm(message = publicImageDisabledMessage()) {
   form?.classList.add("hidden");
   if (submitBtn) {
@@ -7139,12 +7154,15 @@ async function submitAction(config, submitter) {
         detail = text;
       }
 
-      submitBtn.disabled = false;
-      setOrderStatus(detail || `Installation request failed (${response.status})`, "error");
+      submitBtn.disabled = paymentRequired;
+      orderPaymentBlocked = paymentRequired;
+      setOrderStatus(detail || `Installation request failed (${response.status})`, "error", paymentRequired ? 'payment-setup-required' : '');
       if (paymentRequired && orderStatus) {
         const link = document.createElement("a");
         link.href = "/payment-methods";
-        link.textContent = " Manage payment methods";
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.textContent = " Complete payment setup";
         orderStatus.appendChild(link);
       }
     }

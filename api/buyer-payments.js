@@ -189,6 +189,7 @@ function registerBuyerPaymentRoutes(app, deps) {
     try { res.json(await handler(req)); } catch (error) { res.status(error.status || 500).json({ detail: error.status ? error.message : 'Unable to manage payments.' }); }
   };
   app.get('/payment/cards', auth, identity, route((req) => service.list(req.paymentIdentity)));
+  app.get('/payment/order-readiness', auth, identity, route(async (req) => ({ ready: await service.readyForOrder(req.paymentIdentity) })));
   app.post('/payment/setup', auth, identity, json, route((req) => service.begin(req.paymentIdentity)));
   app.post('/payment/setup/confirm', auth, identity, json, route((req) => service.confirm(req.paymentIdentity, req.body?.session_id)));
   app.post('/payment/cards/default', auth, identity, json, route((req) => service.defaultCard(req.paymentIdentity, req.body?.id)));
