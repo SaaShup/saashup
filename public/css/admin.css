@@ -712,6 +712,72 @@ h2 {
   padding: 0;
 }
 
+.mcp-install-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  margin: 0 0 16px;
+}
+
+.mcp-install-card summary {
+  cursor: pointer;
+  padding: 16px 20px;
+  background: var(--button-soft);
+  color: var(--text);
+}
+
+.mcp-install-card summary span {
+  display: inline-flex;
+  flex-direction: column;
+  vertical-align: middle;
+  gap: 4px;
+}
+
+.mcp-install-card summary small {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.mcp-install-body {
+  border-top: 1px solid var(--border);
+  padding: 22px 20px 8px;
+}
+
+.mcp-steps {
+  counter-reset: mcp-step;
+  list-style: none;
+  padding: 0;
+  margin: 0 0 16px;
+}
+
+.doc-panel .mcp-steps li {
+  counter-increment: mcp-step;
+  position: relative;
+  padding-left: 32px;
+  margin-bottom: 14px;
+  line-height: 1.55;
+}
+
+.mcp-steps li::before {
+  content: counter(mcp-step);
+  position: absolute;
+  left: 0;
+  top: 1px;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: #fff;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 21px;
+  text-align: center;
+}
+
+.doc-panel .mcp-install-note {
+  font-size: 0.85rem;
+}
+
 .doc-highlight {
   background: var(--primary);
   color: #ffffff;
@@ -2233,3 +2299,18 @@ input[type="checkbox"]:disabled {
   border-color: var(--danger);
   background: var(--danger-soft);
 }
+
+.stripe-connected { display: inline-flex; align-items: center; padding: 6px 12px; border-radius: 999px; background: #d8f6df; color: #17662e; font-weight: 600; }
+
+.customer-payment-badge {
+  display: table;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #d9f7e6;
+  color: #11643a;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+.customer-payment-unknown { background: #fff0c2; color: #704b00; }
+.customer-payment-incomplete { background: #f0e2e2; color: #793b3b; }

@@ -1,10 +1,10 @@
-function registerNetBoxRoutes(app, {
+function registerPaaShupRoutes(app, {
   authorization,
   oidcAuth,
   checkRegistryImageExists,
   containerNetworkNames,
   hostIdQuery,
-  NetBoxClient,
+  PaaShupClient,
   publicApiGuard,
   reportImages,
   requireAdmin,
@@ -18,7 +18,7 @@ function registerNetBoxRoutes(app, {
     try {
       const admin = authorization.isProtectedAdmin(req);
       const config = admin ? selectedProfileConfig(req.query) : authorization.trustedProfile(req.query);
-      const client = new NetBoxClient(config);
+      const client = new PaaShupClient(config);
       const hostFilter = await hostIdQuery(client, admin ? (req.query.tag || config.tag) : config.tag);
       if (hostFilter.host_id === "__none__") return res.json([]);
       const containers = await client.list("/api/plugins/docker/containers/", { limit: 1000, ...hostFilter });
@@ -32,7 +32,7 @@ function registerNetBoxRoutes(app, {
   app.get("/images", async (req, res) => {
     try {
       const config = authorization.isProtectedAdmin(req) ? selectedProfileConfig(req.query) : authorization.trustedProfile(req.query);
-      const client = new NetBoxClient(config);
+      const client = new PaaShupClient(config);
       const hostFilter = await hostIdQuery(client, req.query.tag || config.tag);
       if (hostFilter.host_id === "__none__") return res.json([]);
       const images = await client.list("/api/plugins/docker/images/", { limit: 1000, ...hostFilter });
@@ -52,7 +52,7 @@ function registerNetBoxRoutes(app, {
   app.get("/containers-count", async (req, res) => {
     try {
       const config = authorization.isProtectedAdmin(req) ? selectedProfileConfig(req.query) : authorization.trustedProfile(req.query);
-      const client = new NetBoxClient(config);
+      const client = new PaaShupClient(config);
       const hostFilter = await hostIdQuery(client, req.query.tag || config.tag);
       if (hostFilter.host_id === "__none__") return res.json({ count: 0 });
       const images = await client.list("/api/plugins/docker/images/", { limit: 1000, name: req.query.image, version: req.query.version, ...hostFilter });
@@ -101,4 +101,4 @@ function registryCheckErrorMessage(error) {
   return error?.message || "registry check failed";
 }
 
-module.exports = { registerNetBoxRoutes };
+module.exports = { registerPaaShupRoutes };

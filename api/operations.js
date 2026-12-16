@@ -1,4 +1,8 @@
 function registerOperationRoutes(app, {
+  paymentGuard,
+  paymentInventory,
+  stripeConfigured = () => false,
+  buyerPayments,
   authorization,
   asyncOperation,
   authRedirectPayloadFromContainer,
@@ -22,7 +26,7 @@ function registerOperationRoutes(app, {
   labelMapFromContainer,
   templateLabelValue,
   logLine,
-  NetBoxClient,
+  PaaShupClient,
   oidcAuth,
   recordEnrollment,
   recreateContainers,
@@ -114,18 +118,22 @@ function registerOperationRoutes(app, {
   }
 
   async function runDeleteOperation(req, data) {
-    const client = new NetBoxClient(data);
+    const client = new PaaShupClient(data);
     if (data.delete_mode === "image") {
       await deleteByImage(client, data);
       return;
     }
     const hostFilter = await hostIdQuery(client, data.tag);
     const matches = exactContainerNameMatches(await client.list("/api/plugins/docker/containers/", { name: instanceShort(data.instance), ...hostFilter }), data.instance);
-    if (matches.length !== 1) return logLine(`DELETE : cannot delete ${instanceShort(data.instance)}, expected 1 container got ${matches.length}`);
+    if (matches.length !== 1) {
+      const message = `DELETE : cannot delete ${instanceShort(data.instance)}, expected 1 container got ${matches.length}`;
+      logLine(message);
+      throw Object.assign(new Error(message), { statusCode: matches.length ? 409 : 404 });
+    }
     await deleteOneContainer(client, data, matches[0], data.instance);
   }
 
-  app.post("/create", oidcAuth.loginRequired, async (req, res) => {
+  async function createHandler(req, res) {
     if (oidcAuth.enabled && !authorization.isAdmin(req) && ![true, "true"].includes(req.body.order_request) && ![true, "true"].includes(req.body.enroll_request)) {
       return res.status(403).json({ detail: "Administrator access required" });
     }
@@ -137,18 +145,37 @@ function registerOperationRoutes(app, {
     const authUser = authUserFromRequest(req);
     const requesterEmail = String(authUser.email || authUser.user || "").trim().toLowerCase();
     data.saashup_owner = authUser.email || "";
-    const orderProfile = data.profile || data.config_profile || "";
+    let orderProfile = data.profile || data.config_profile || "";
     const isOrderRequest = req.body.order_request === "true" || req.body.order_request === true;
     const isEnrollRequest = req.body.enroll_request === "true" || req.body.enroll_request === true;
     if (isOrderRequest && isEnrollRequest) return res.status(400).json({ code: 'invalid_creation_mode', detail: 'Choose either order or enrollment' });
+    let billingRequired = false;
     if (isOrderRequest) {
       if (hasMounts(req.body)) return res.status(400).json({ code: 'mount_not_allowed', detail: 'Mounts are not allowed for orders' });
       const entry = await validateOrderTemplate(req, res, orderProfile);
       if (!entry) return;
+      const defaultProfile = selectedProfileConfig({});
+      const templateProfile = String(entry.template.config_profile || entry.template.profile || defaultProfile.profile || defaultProfile.config_profile || '').trim();
+      const requestedProfile = String(req.body.profile || req.body.config_profile || '').trim();
+      if (templateProfile && requestedProfile && templateProfile !== requestedProfile) {
+        return res.status(403).json({ code: 'template_profile_mismatch', detail: 'The selected profile does not match the order template.' });
+      }
+      orderProfile = templateProfile || orderProfile;
       if ((req.body.image && req.body.image !== entry.template.image) || (req.body.version && req.body.version !== entry.template.version)) {
         return res.status(403).json({ code: 'template_image_mismatch', detail: 'The image and version must match the order template' });
       }
-      const profile = String(req.body.profile || req.body.config_profile || '');
+      const profile = orderProfile;
+      const trustedProfile = selectedProfileConfig(profile ? { profile, config_profile: profile } : {});
+      if (trustedProfile.payment_required === true) {
+        billingRequired = true;
+        try {
+          if (!buyerPayments || !await buyerPayments.readyForOrder(req.paymentIdentity)) {
+            return res.status(402).json({ code: 'payment_setup_required', detail: 'Add a verified card and complete your billing details before ordering.', payment_url: '/payment-methods' });
+          }
+        } catch {
+          return res.status(503).json({ code: 'payment_check_unavailable', detail: 'Payment verification is unavailable. Please try again later.' });
+        }
+      }
       data = orderDataFromTemplate(req.body, entry, selectedProfileConfig(profile ? { profile, config_profile: profile } : {}), authUser.email);
     }
     const usage = await currentUsage(req, orderProfile);
@@ -197,30 +224,73 @@ function registerOperationRoutes(app, {
       }
     }
 
-    const operationContext = { isOrderRequest, isEnrollRequest, orderProfile, authUser };
+    const operationContext = { isOrderRequest, isEnrollRequest, orderProfile, authUser, billingRequired };
     if (waitForRequest(data)) {
       try {
+        req.paymentGuardStarted = true;
         const ready = await createInstance(req, data, operationContext);
+        if (!ready && req.paymentGuardNoContainer) req.paymentGuardStarted = false;
+        if (ready && req.releasePaymentGuard) {
+          try { req.paymentGuardConfirmed = await paymentInventory.hasObservedInstance([req.paymentIdentity.email], data.instance || data.dns_name); } catch { /* Keep lock if inventory is uncertain. */ }
+        }
         return res.status(ready ? 200 : 422).json({ status: ready ? "finished" : "failed" });
       } catch (error) {
+        if (req.paymentGuardNoContainer) req.paymentGuardStarted = false;
         if (isEnrollRequest) updateEnrollmentInstanceStatus(req, orderProfile, data.template_name || data.order_template || data.instance || "", "failed");
         logLine(`ERROR : ${error.message || "operation failed"} payload=${JSON.stringify(error.payload || {}).slice(0, 240)}`);
         return res.status(error.statusCode || 502).json({ detail: error.message || "operation failed", payload: error.payload });
       }
     }
 
+    req.paymentGuardDeferred = Boolean(req.releasePaymentGuard);
     asyncOperation(res, async () => {
+      req.paymentGuardStarted = true;
       try {
-        await createInstance(req, data, operationContext);
+        const ready = await createInstance(req, data, operationContext);
+        if (!ready && req.paymentGuardNoContainer) req.paymentGuardStarted = false;
+        if (ready && req.releasePaymentGuard) {
+          try { req.paymentGuardConfirmed = await paymentInventory.hasObservedInstance([req.paymentIdentity.email], data.instance || data.dns_name); } catch { /* Keep lock if inventory is uncertain. */ }
+        }
       } catch (error) {
+        if (req.paymentGuardNoContainer) req.paymentGuardStarted = false;
         if (isEnrollRequest) updateEnrollmentInstanceStatus(req, orderProfile, data.template_name || data.order_template || data.instance || "", "failed");
         throw error;
+      } finally {
+        if (req.releasePaymentGuard && (!req.paymentGuardStarted || req.paymentGuardConfirmed)) await req.releasePaymentGuard();
       }
     });
+  }
+
+  app.post("/create", oidcAuth.loginRequired, async (req, res) => {
+    if (paymentGuard && oidcAuth.enabled && !req.paymentIdentity) {
+      let configured = true;
+      try { configured = stripeConfigured(); } catch { /* Fail closed. */ }
+      if (configured) return res.status(403).json({ code: "payment_identity_required", detail: "Sign in with a verified email before creating an instance." });
+    }
+    if (paymentGuard && req.paymentIdentity) {
+      try { req.releasePaymentGuard = await paymentGuard.acquire(req.paymentIdentity, "create-instance"); }
+      catch (error) { return res.status(error.status || 503).json({ code: "payment_operation_in_progress", detail: error.status ? error.message : "Unable to coordinate instance creation." }); }
+    }
+    try { return await createHandler(req, res); }
+    finally {
+      if (req.releasePaymentGuard && !req.paymentGuardDeferred && (!req.paymentGuardStarted || req.paymentGuardConfirmed)) await req.releasePaymentGuard();
+    }
   });
 
-  app.post("/recreate", authorization.requireProtectedAdmin, (req, res) => {
+  app.post("/recreate", authorization.requireProtectedAdmin, async (req, res) => {
     const data = selectedProfileConfig(req.body);
+    if (waitForRequest(req.body)) {
+      if (!String(data.image || '').trim() || !String(data.version || '').trim()) {
+        return res.status(400).json({ detail: 'Image and version are required' });
+      }
+      try {
+        const ready = await recreateContainers(data);
+        return res.status(ready ? 200 : 422).json({ status: ready ? 'finished' : 'failed' });
+      } catch (error) {
+        logLine(`RECREATE : failed ${error.message || 'operation failed'}`);
+        return res.status(error.statusCode || 502).json({ status: 'failed', detail: error.message || 'operation failed' });
+      }
+    }
     asyncOperation(res, () => recreateContainers(data));
   });
 
@@ -245,7 +315,7 @@ function registerOperationRoutes(app, {
       if (wait && operation !== "restart") return res.status(400).json({ code: "invalid_wait_operation" });
       try {
         const data = authorization.trustedProfile(req.body);
-        const client = new NetBoxClient(data);
+        const client = new PaaShupClient(data);
         const hostFilter = await hostIdQuery(client, data.tag);
         if (hostFilter.host_id === "__none__") return res.status(404).json({ detail: "Instance not found" });
         const matches = exactContainerNameMatches(await client.list("/api/plugins/docker/containers/", { name: instanceShort(req.body.instance), ...hostFilter }), req.body.instance);
@@ -262,7 +332,7 @@ function registerOperationRoutes(app, {
         return res.status(400).json({ code: "invalid_wait_operation" });
       }
       try {
-        const client = new NetBoxClient(data);
+        const client = new PaaShupClient(data);
         const hostFilter = await hostIdQuery(client, data.tag);
         if (hostFilter.host_id === "__none__") return res.status(404).json({ code: "instance_not_found" });
         const matches = exactContainerNameMatches(await client.list("/api/plugins/docker/containers/", { name: instanceShort(data.instance), ...hostFilter }), data.instance);
@@ -275,7 +345,7 @@ function registerOperationRoutes(app, {
     asyncOperation(res, async () => {
       const operation = ["start", "stop", "restart", "kill"].includes(data.operate_action) ? data.operate_action : "restart";
       const logPrefix = operation.toUpperCase();
-      const client = new NetBoxClient(data);
+      const client = new PaaShupClient(data);
       const hostFilter = await hostIdQuery(client, data.tag);
       if (hostFilter.host_id === "__none__") return logLine(`${logPrefix} : no Docker hosts found with tag ${data.tag}`);
       let containers = [];
@@ -290,12 +360,12 @@ function registerOperationRoutes(app, {
     });
   });
 
-  app.post("/delete", authorization.requireProtectedLogin, async (req, res) => {
+  async function deleteHandler(req, res) {
     if (!authorization.isProtectedAdmin(req)) {
       if (!req.body.instance || (req.body.delete_mode && req.body.delete_mode !== "instance")) return res.status(403).json({ detail: "Only deleting an owned instance is permitted" });
       try {
         const data = authorization.trustedProfile(req.body);
-        const client = new NetBoxClient(data);
+        const client = new PaaShupClient(data);
         const hostFilter = await hostIdQuery(client, data.tag);
         if (hostFilter.host_id === "__none__") return res.status(404).json({ detail: "Instance not found" });
         const matches = exactContainerNameMatches(await client.list("/api/plugins/docker/containers/", { name: instanceShort(req.body.instance), ...hostFilter }), req.body.instance);
@@ -310,7 +380,10 @@ function registerOperationRoutes(app, {
           await deleteOwned();
           return res.json({ status: "finished" });
         }
-        return asyncOperation(res, deleteOwned);
+        req.deletionGuardDeferred = Boolean(req.releaseDeletionGuard);
+        return asyncOperation(res, async () => {
+          try { await deleteOwned(); } finally { if (req.releaseDeletionGuard) await req.releaseDeletionGuard(); }
+        });
       } catch (error) {
         return res.status(error.statusCode || 502).json({ detail: error.message || "Instance deletion failed" });
       }
@@ -325,13 +398,25 @@ function registerOperationRoutes(app, {
         return res.status(error.statusCode || 502).json({ detail: error.message || "operation failed", payload: error.payload });
       }
     }
-    asyncOperation(res, () => runDeleteOperation(req, data));
+    req.deletionGuardDeferred = Boolean(req.releaseDeletionGuard);
+    asyncOperation(res, async () => {
+      try { await runDeleteOperation(req, data); } finally { if (req.releaseDeletionGuard) await req.releaseDeletionGuard(); }
+    });
+  }
+
+  app.post("/delete", authorization.requireProtectedLogin, async (req, res) => {
+    if (paymentGuard && req.paymentIdentity) {
+      try { req.releaseDeletionGuard = await paymentGuard.acquire(req.paymentIdentity, "delete-instance"); }
+      catch (error) { return res.status(error.status || 503).json({ code: "payment_operation_in_progress", detail: error.status ? error.message : "Unable to coordinate instance deletion." }); }
+    }
+    try { return await deleteHandler(req, res); }
+    finally { if (req.releaseDeletionGuard && !req.deletionGuardDeferred) await req.releaseDeletionGuard(); }
   });
 
   app.post("/refresh-hosts", authorization.requireProtectedAdmin, (req, res) => {
     const data = selectedProfileConfig(req.body);
     asyncOperation(res, async () => {
-      const client = new NetBoxClient(data);
+      const client = new PaaShupClient(data);
       const hosts = await dockerHosts(client, data.tag);
       for (const host of hosts) {
         await client.request("PATCH", `/api/plugins/docker/hosts/${host.id}/`, { body: { operation: "refresh" } });

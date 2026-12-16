@@ -63,10 +63,12 @@ function inlinedBrandingAsset(dataPath, storedPath) {
   }
 }
 
-function resolvedBrandingAsset(publicBaseUrl, dataPath, storedPath) {
+function resolvedBrandingAsset(publicBaseUrl, dataPath, storedPath, assets = {}) {
   const stored = String(storedPath || "").trim();
   if (!stored) return "";
   if (publicBaseUrl) return `${publicBaseUrl}${stored}`;
+  const match = /^\/branding-assets\/([a-f0-9]{12}-(?:logo|bg)\.webp)(?:\?.*)?$/.exec(stored);
+  if (match && assets[match[1]]) return `data:image/webp;base64,${assets[match[1]]}`;
   return inlinedBrandingAsset(dataPath, stored);
 }
 
@@ -74,9 +76,9 @@ function renderError404Html(publicPath, dataPath, publicBaseUrl, branding) {
   const data = branding && typeof branding === "object" ? branding : {};
   const accent = hexColorValue(data.brand_primary) || "#246bfe";
   const href = httpUrlValue(data.brand_url) || "https://saashup.com";
-  const logo = resolvedBrandingAsset(publicBaseUrl, dataPath, data.brand_logo);
+  const logo = resolvedBrandingAsset(publicBaseUrl, dataPath, data.brand_logo, data._assets);
   const footer = String(data.brand_footer || "").trim();
-  const background = resolvedBrandingAsset(publicBaseUrl, dataPath, data.brand_background);
+  const background = resolvedBrandingAsset(publicBaseUrl, dataPath, data.brand_background, data._assets);
 
   const logoHtml = logo
     ? `<img src="${escapeHtml(logo)}" alt="Logo">`
@@ -106,6 +108,7 @@ function registerSystemRoutes(app, {
   requireAdmin,
   isAdminAllowed,
   canCreatePublicImage,
+  brandingStore,
 }) {
   app.use(oidcAuth.attachUser);
 
@@ -121,10 +124,10 @@ function registerSystemRoutes(app, {
   app.get("/oidc/callback", oidcAuth.callback);
   app.get("/logout", (req, res, next) => Promise.resolve(oidcAuth.logout(req, res)).catch(next));
   app.get("/version", (req, res) => res.json({ name: packageJson.name, version: packageJson.version }));
-  app.get("/api/error-pages/404", (req, res) => {
-    const state = readState();
+  app.get("/api/error-pages/404", async (req, res) => {
+    const state = brandingStore ? await brandingStore.read().catch(() => ({})) : readState();
     const brandingName = String(state.error_page_branding || "").trim();
-    const branding = brandingName ? (state.brandings || {})[brandingName] : null;
+    const branding = brandingName ? { ...(state.brandings || {})[brandingName], _assets: state.assets || {} } : null;
     res.status(404).type("html").send(renderError404Html(publicPath, dataPath, publicBaseUrl, branding));
   });
 

@@ -151,6 +151,24 @@
   ],
   "clients": [
     {
+      "clientId": "saashup-mcp-integration",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://127.0.0.1:3000/mcp-test/callback"],
+      "webOrigins": [],
+      "protocol": "openid-connect",
+      "attributes": { "pkce.code.challenge.method": "S256" },
+      "protocolMappers": [{
+        "name": "saashup audience",
+        "protocol": "openid-connect",
+        "protocolMapper": "oidc-audience-mapper",
+        "config": { "included.custom.audience": "saashup-api", "access.token.claim": "true", "id.token.claim": "false" }
+      }],
+      "defaultClientScopes": ["basic", "profile", "email"]
+    },
+    {
       "clientId": "bearer-test-client",
       "enabled": true,
       "publicClient": true,
@@ -198,6 +216,9 @@
       "redirectUris": [
         "http://127.0.0.1:3000/oidc/callback"
       ],
+      "attributes": {
+        "post.logout.redirect.uris": "http://127.0.0.1:3000/"
+      },
       "webOrigins": [],
       "protocol": "openid-connect",
       "defaultClientScopes": [

@@ -42,3 +42,15 @@ test('protected endpoints require OIDC and an explicit administrator allowlist',
   make(true, ['admin@example.com']).requireProtectedAdmin({ authUser: { email: 'admin@example.com' } }, response(), next);
   expect(next).toHaveBeenCalledOnce();
 });
+
+test('administrator middleware distinguishes anonymous, ordinary and administrator users', () => {
+  const { authorization } = setup();
+  const response = () => ({ statusCode: 200, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; return this; } });
+  const anonymous = response(); authorization.requireAdmin({}, anonymous, () => { throw new Error('unexpected'); });
+  expect(anonymous.statusCode).toBe(401);
+  const user = response(); authorization.requireAdmin({ authUser: { email: 'user@example.com' } }, user, () => { throw new Error('unexpected'); });
+  expect(user.statusCode).toBe(403);
+  const next = vi.fn(); authorization.requireAdmin({ authUser: { email: 'admin@example.com' } }, response(), next);
+  expect(next).toHaveBeenCalledOnce();
+  expect(authorization.ownsContainer({ authUser: { email: 'owner@example.com' } }, { labels: { creator: 'OWNER@example.com' } }, {})).toBe(true);
+});

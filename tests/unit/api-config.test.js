@@ -37,6 +37,7 @@ function mockResponse() {
 
 function createRoutes(overrides = {}) {
   const routes = {};
+  const middleware = [];
   let state = {
     config: {},
     templates: {},
@@ -44,6 +45,7 @@ function createRoutes(overrides = {}) {
     logs: "",
   };
   const app = {
+    use(handler) { middleware.push(handler); },
     delete(path, ...handlers) {
       routes[`DELETE ${path}`] = handlers.at(-1);
     },
@@ -82,7 +84,7 @@ function createRoutes(overrides = {}) {
     selectedProfileConfig: () => ({}),
     sendContactEmail: async () => ({}),
     sendTestEmail: async () => ({}),
-    syncTemplatesToNetBoxConfigContext: async () => null,
+    syncTemplatesToPaaShupConfigContext: async () => null,
     templatesForRequest: async () => state.templates,
     templatesWithCreatorEmails: (templates) => templates,
     verifyContactTurnstile: async () => {},
@@ -96,10 +98,187 @@ function createRoutes(overrides = {}) {
   configHelpers.registerConfigRoutes(app, { ...defaultDependencies, ...overrides });
   return {
     routes,
+    middleware,
     getState: () => state,
     setState: (nextState) => { state = nextState; },
   };
 }
+
+test('branding error handler redacts storage details and preserves validation errors', () => {
+  const { middleware } = createRoutes({ brandingStore: { read: async () => ({}), update: async () => {} } });
+  const handler = middleware.at(-1);
+  const error = mockResponse(); handler(new Error('private upstream token'), { path: '/admin/brandings' }, error, () => { throw new Error('unexpected'); });
+  expect(error.statusCode).toBe(502); expect(error.body.error).toBe('Branding storage is unavailable.');
+  const validation = mockResponse(); handler(Object.assign(new Error('Invalid image'), { status: 400 }), { path: '/admin/brandings' }, validation, () => {});
+  expect(validation.statusCode).toBe(400); expect(validation.body.error).toBe('Invalid image');
+  const next = vi.fn(); handler(new Error('unrelated'), { path: '/other' }, mockResponse(), next); expect(next).toHaveBeenCalledOnce();
+});
+
+test('PaaShup branding routes validate uploads, serve assets, and remove profile references', async () => {
+  let brandingState = { brandings: {}, assets: {}, error_page_branding: '' };
+  const brandingStore = { read: async () => brandingState, update: async fn => { fn(brandingState); } };
+  const { routes, setState, getState } = createRoutes({ brandingStore, selectedProfileConfig: () => ({ netbox: 'http://paashup', token: 'token' }) });
+  setState({ config: { profiles: { prod: { branding: 'Acme' } } } });
+  const missing = mockResponse(); await routes['POST /admin/brandings']({ body: {} }, missing); expect(missing.statusCode).toBe(400);
+  const missingDelete = mockResponse(); await routes['DELETE /admin/brandings/:name']({ params: { name: '  ' } }, missingDelete); expect(missingDelete.statusCode).toBe(400);
+  await expect(routes['POST /admin/error-page-branding']({ body: { name: 'Unknown' } }, mockResponse())).rejects.toMatchObject({ status: 400 });
+  await expect(routes['POST /admin/brandings']({ body: { name: 'Acme', logo_upload: 'not-an-image' } }, mockResponse())).rejects.toMatchObject({ status: 400 });
+  await expect(routes['POST /admin/brandings']({ body: { name: 'Acme', logo_upload: '!!!' } }, mockResponse())).rejects.toMatchObject({ status: 400, message: expect.stringContaining('invalid image encoding') });
+  for (const oversized of ['A'.repeat(Math.ceil(1024 * 1024 * 4 / 3) + 17), Buffer.alloc(1024 * 1024 + 1).toString('base64')]) {
+    await expect(routes['POST /admin/brandings']({ body: { name: 'Acme', logo_upload: oversized } }, mockResponse())).rejects.toMatchObject({ status: 400, message: expect.stringContaining('1MB') });
+  }
+  const image = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), Buffer.alloc(16)]).toString('base64');
+  const saved = mockResponse(); await routes['POST /admin/brandings']({ body: { name: 'Acme', logo_upload: image, background_upload: image } }, saved);
+  const id = saved.body.branding.id;
+  expect(brandingState.assets[`${id}-logo.webp`]).toBe(image);
+  await expect(routes['POST /admin/brandings']({ body: { name: 'Other' } }, mockResponse())).rejects.toMatchObject({ status: 409 });
+  await routes['POST /admin/error-page-branding']({ body: { name: 'Acme' } }, mockResponse());
+  const listing = mockResponse(); await routes['GET /admin/brandings']({}, listing); expect(listing.body.error_page_branding).toBe('Acme');
+  const headers = {}; const asset = { set: (k, v) => { headers[k] = v; }, type() { return this; }, send(value) { this.body = value; return this; } };
+  await routes['GET /branding-assets/:file']({ params: { file: `${id}-logo.webp` } }, asset);
+  expect(asset.body.equals(Buffer.from(image, 'base64'))).toBe(true); expect(headers['X-Content-Type-Options']).toBe('nosniff');
+  const missingAsset = { status(code) { this.statusCode = code; return this; }, end() { return this; } };
+  await routes['GET /branding-assets/:file']({ params: { file: 'bad-name' } }, missingAsset); expect(missingAsset.statusCode).toBe(404);
+  const absentAsset = { status(code) { this.statusCode = code; return this; }, end() { return this; } };
+  await routes['GET /branding-assets/:file']({ params: { file: 'abcdefabcdef-bg.webp' } }, absentAsset); expect(absentAsset.statusCode).toBe(404);
+  await routes['POST /admin/brandings']({ body: { name: 'Acme', logo_remove: true } }, mockResponse());
+  expect(brandingState.assets[`${id}-logo.webp`]).toBeUndefined();
+  expect(brandingState.brandings.Acme.brand_background).toContain(`${id}-bg.webp`);
+  await routes['DELETE /admin/brandings/:name']({ params: { name: 'Acme' } }, mockResponse());
+  expect(brandingState).toEqual({ brandings: {}, assets: {}, error_page_branding: '' });
+  expect(getState().config.profiles.prod.branding).toBeUndefined();
+});
+
+test('legacy configuration reads safely when no profile or branding asset exists', async () => {
+  const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'legacy-branding-read-'));
+  try {
+    const { routes, setState } = createRoutes({ dataPath: dir });
+    const config = mockResponse(); await routes['GET /config']({}, config);
+    expect(config.body).toEqual({});
+    const invalidUpload = mockResponse();
+    await routes['POST /admin/brandings']({ body: { name: 'Acme', logo_upload: '!!!' } }, invalidUpload);
+    expect(invalidUpload.statusCode).toBe(400);
+    expect(invalidUpload.body.error).toContain('invalid image encoding');
+    const invalidDelete = mockResponse();
+    await routes['DELETE /admin/brandings/:name']({ params: { name: '  ' } }, invalidDelete);
+    expect(invalidDelete.statusCode).toBe(400);
+    const missing = { status(code) { this.statusCode = code; return this; }, end() { this.ended = true; return this; }, set() {}, sendFile(_file, callback) { callback(new Error('file missing')); } };
+    routes['GET /branding-assets/:file']({ params: { file: 'abc123abc123-logo.webp' } }, missing);
+    expect(missing.statusCode).toBe(404);
+    expect(missing.ended).toBe(true);
+    setState({ config: {}, brandings: { Acme: { id: 'abc123abc123', brand_logo: '/branding-assets/abc123abc123-logo.webp' } } });
+    const update = mockResponse();
+    await routes['POST /admin/brandings']({ body: { name: 'Acme', brand_footer: 'Updated' } }, update);
+    expect(update.body.branding.brand_logo).toBe('/branding-assets/abc123abc123-logo.webp');
+    expect(update.body.branding.brand_footer).toBe('Updated');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('branding reads stay empty without a configured PaaShup profile', async () => {
+  const brandingStore = { read: vi.fn(), update: vi.fn() };
+  const { routes, setState } = createRoutes({ brandingStore, selectedProfileConfig: () => ({}) });
+  const empty = mockResponse(); await routes['GET /config']({}, empty); expect(empty.body).toEqual({});
+  setState({ config: { profile: 'demo' } });
+  const listing = mockResponse(); await routes['GET /admin/brandings']({}, listing);
+  expect(listing.body).toEqual({ brandings: {}, limit: 1, error_page_branding: '' });
+  expect(brandingStore.read).not.toHaveBeenCalled();
+});
+
+test('importing a payment-enabled profile requires a working Stripe connection', async () => {
+  for (const stripeConfigured of [() => false, () => { throw new Error('offline'); }]) {
+    const { routes, getState } = createRoutes({ stripeConfigured });
+    const res = mockResponse();
+    await routes['POST /portable-config']({ body: { profiles: { prod: { payment_required: true } } } }, res);
+    expect(res.statusCode).toBe(409);
+    expect(res.body.detail).toContain('Stripe');
+    expect(getState().config).toEqual({});
+  }
+});
+
+test('payment cannot be enabled when no Stripe configuration provider is supplied', async () => {
+  const { routes, getState } = createRoutes();
+  const result = mockResponse();
+  await routes['POST /portable-config']({ body: { profiles: { prod: { payment_required: true } } } }, result);
+  expect(result.statusCode).toBe(409);
+  expect(result.body.detail).toContain('Stripe');
+  expect(getState().config).toEqual({});
+});
+
+test('admin config redacts valid profile tokens when other stored profiles are malformed', async () => {
+  const { routes, setState } = createRoutes();
+  setState({ config: { profile: 'prod', profiles: { prod: { token: 'long-secret-token' }, broken: null } } });
+  const response = mockResponse();
+  await routes['GET /admin/config']({}, response);
+  expect(response.body.profiles.prod).toMatchObject({ token_configured: true, token_hint: 'oken' });
+  expect(JSON.stringify(response.body)).not.toContain('long-secret-token');
+  expect(response.body.profiles.broken).toBeNull();
+});
+
+test('short PaaShup tokens remain fully hidden in the admin configuration', async () => {
+  const { routes, setState } = createRoutes();
+  setState({ config: { profile: 'prod', profiles: { prod: { token: 'abc' } } } });
+  const response = mockResponse();
+  await routes['GET /admin/config']({}, response);
+  expect(response.body.profiles.prod).toMatchObject({ token_configured: true, token_hint: '' });
+  expect(JSON.stringify(response.body)).not.toContain('abc');
+});
+
+test('updating an owned enrollment template updates matching workflow steps', async () => {
+  let captured;
+  const { routes, setState, getState } = createRoutes({
+    authorization: { email: () => 'owner@example.test', isAdmin: () => false },
+    syncTemplatesToPaaShupConfigContext: async (_req, profile, templates, workflows) => { captured = { profile, templates, workflows }; return null; },
+  });
+  setState({ config: { profile: 'prod' }, templates: { App: { image: 'app', creator_email: 'owner@example.test', config_profile: 'prod' } }, workflows: { Deploy: { steps: ['App', { template: 'APP', template_data: { old: true } }, { template: 'Other' }] }, Untouched: { description: 'no steps' } } });
+  const res = mockResponse();
+  await routes['PUT /enroll/template/:name']({ query: { profile: 'prod' }, params: { name: 'app' }, body: { version: 'v2' } }, res);
+  expect(res.body.template.version).toBe('v2');
+  expect(captured.workflows.Deploy.steps[1].template_data).toMatchObject({ old: true, image: 'app', version: 'v2' });
+  expect(captured.workflows.Deploy.steps[0]).toBe('App');
+  expect(captured.workflows.Untouched).toEqual({ description: 'no steps' });
+  expect(getState().templates.App.version).toBe('v2');
+  const bad = mockResponse(); await routes['PUT /enroll/template/:name']({ query: { profile: 'prod' }, params: { name: 'app' }, body: { creator_email: 'attacker' } }, bad); expect(bad.statusCode).toBe(400);
+  const missing = mockResponse(); await routes['PUT /enroll/template/:name']({ query: { profile: 'other' }, params: { name: 'app' }, body: { version: 'v3' } }, missing); expect(missing.statusCode).toBe(404);
+});
+
+test('updating an enrollment template rejects unverified and non-owner callers', async () => {
+  const anonymous = createRoutes({ authorization: { email: () => '', isAdmin: () => false } });
+  const rejected = mockResponse(); await anonymous.routes['PUT /enroll/template/:name']({ query: {}, params: { name: 'app' }, body: {} }, rejected); expect(rejected.statusCode).toBe(403);
+  const other = createRoutes({ authorization: { email: () => 'other@example.test', isAdmin: () => false } });
+  other.setState({ config: { profile: 'prod' }, templates: { App: { creator_email: 'owner@example.test' } }, workflows: {} });
+  const denied = mockResponse(); await other.routes['PUT /enroll/template/:name']({ query: {}, params: { name: 'App' }, body: { version: 'v2' } }, denied); expect(denied.statusCode).toBe(404);
+  const failing = createRoutes({ templatesForRequest: async () => { throw Object.assign(new Error('offline'), { statusCode: 503 }); } });
+  const unavailable = mockResponse(); await failing.routes['PUT /enroll/template/:name']({ query: {}, params: { name: 'App' }, body: { version: 'v2' } }, unavailable); expect(unavailable.statusCode).toBe(503);
+});
+
+test('updating an older owned template assigns the selected profile', async () => {
+  const fixture = createRoutes({ authorization: { email: () => 'owner@example.test', isAdmin: () => false } });
+  fixture.setState({ config: {}, templates: { App: { creator_email: 'owner@example.test', image: 'old' } }, workflows: {} });
+  const res = mockResponse();
+  await fixture.routes['PUT /enroll/template/:name']({ query: { profile: 'prod' }, params: { name: 'App' }, body: { image: 'new' } }, res);
+  expect(res.body.template).toMatchObject({ image: 'new', config_profile: 'prod' });
+  expect(fixture.getState().templates.App.config_profile).toBe('prod');
+});
+
+test('template update reports a fallback error when the upstream failure has no message', async () => {
+  const fixture = createRoutes({ templatesForRequest: async () => { throw {}; } });
+  const res = mockResponse();
+  await fixture.routes['PUT /enroll/template/:name']({ query: {}, params: { name: 'App' }, body: { image: 'new' } }, res);
+  expect(res.statusCode).toBe(502);
+  expect(res.body.detail).toBe('Template update failed');
+});
+
+test('importing an already paid profile does not require reconnecting Stripe', async () => {
+  const stripeConfigured = vi.fn(() => false);
+  const fixture = createRoutes({ stripeConfigured });
+  fixture.setState({ config: { profiles: { paid: { payment_required: true, token: 'existing-token', tag: 'paid' } } }, templates: {}, workflows: {} });
+  const res = mockResponse();
+  await fixture.routes['POST /portable-config']({ body: { profiles: { paid: { payment_required: true, tag: 'paid' } } } }, res);
+  expect(res.statusCode).toBe(200);
+  expect(fixture.getState().config.profiles.paid).toMatchObject({ payment_required: true, token: 'existing-token' });
+  expect(stripeConfigured).not.toHaveBeenCalled();
+});
 
 describe("api config helpers", () => {
   test("branding save requires a name", async () => {
@@ -576,10 +755,19 @@ describe("api config helpers", () => {
 
     expect(sanitized).toEqual({
       customer_name: "",
+      payment_available: false,
       profile: "",
       config_profile: "",
       profiles: {},
     });
+  });
+
+  test("public payment availability includes hidden payment-enabled profiles without exposing them", () => {
+    const config = { profiles: { hidden: { payment_required: true, token: "secret" } } };
+    const result = configHelpers.publicConfigForResponse(config, () => ({}), (profiles) => profiles || {}, (profiles) => profiles, plainObject);
+    expect(result.payment_available).toBe(true);
+    expect(result.profiles).toEqual({});
+    expect(JSON.stringify(result)).not.toContain("secret");
   });
 
   test("publicConfigForResponse hides selected identity when the profile is not visible", () => {
@@ -602,6 +790,7 @@ describe("api config helpers", () => {
 
     expect(sanitized).toEqual({
       customer_name: "Acme",
+      payment_available: false,
       profile: "",
       config_profile: "",
       profiles: {},
@@ -709,6 +898,70 @@ describe("api config helpers", () => {
 });
 
 describe("api config routes", () => {
+  test("branding settings and images use the configured context store", async () => {
+    let remote = { brandings: {}, assets: {}, error_page_branding: '' };
+    const store = { read: async () => structuredClone(remote), update: async fn => { const next = structuredClone(remote); fn(next); remote = next; } };
+    const { routes, getState } = createRoutes({ brandingStore: store, selectedProfileConfig: () => ({ netbox: 'http://paashup', token: 'token' }) });
+    const webp = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), Buffer.alloc(16)]).toString('base64');
+    const saved = mockResponse();
+    await routes['POST /admin/brandings']({ body: { name: 'Acme', logo_upload: webp } }, saved);
+    expect(saved.body.branding.brand_logo).toContain('/branding-assets/');
+    expect(Object.values(remote.assets)).toEqual([webp]);
+    expect(getState().brandings).toBeUndefined();
+    await routes['POST /admin/error-page-branding']({ body: { name: 'Acme' } }, mockResponse());
+    expect(remote.error_page_branding).toBe('Acme');
+    await routes['DELETE /admin/brandings/:name']({ params: { name: 'Acme' } }, mockResponse());
+    expect(remote).toEqual({ brandings: {}, assets: {}, error_page_branding: '' });
+  });
+  test("buyers receive the monthly price for payment-enabled profiles without template secrets", async () => {
+    const { routes } = createRoutes({
+      authorization: { isProtectedAdmin: () => false },
+      selectedProfileConfig: ({ profile }) => ({ payment_required: profile === 'paid' }),
+      templatesForVisibleProfiles: async () => ({ Paid: { config_profile: 'paid', monthly_price_cents: 3950, env: [{ value: 'secret' }] }, Free: { config_profile: 'free', monthly_price_cents: 100 } }),
+    });
+    const res = mockResponse();
+    await routes['GET /templates']({ query: {} }, res);
+    expect(res.body).toEqual({ Paid: { config_profile: 'paid', payment_required: true, monthly_price_cents: 3950 }, Free: { config_profile: 'free', payment_required: false } });
+    expect(JSON.stringify(res.body)).not.toContain('secret');
+  });
+
+  test('buyers do not receive invalid paid-template prices or private fields', async () => {
+    const { routes } = createRoutes({
+      authorization: { isProtectedAdmin: () => false },
+      selectedProfileConfig: () => ({ payment_required: true }),
+      templatesForRequest: async () => ({
+        Negative: { monthly_price_cents: -1, env: ['private'] },
+        Fractional: { monthly_price_cents: 0.5 },
+        Free: { monthly_price_cents: 0 },
+      }),
+    });
+    const res = mockResponse();
+    await routes['GET /templates']({ query: { profile: 'prod' } }, res);
+    expect(res.body.Negative).toEqual({ config_profile: 'prod', payment_required: true });
+    expect(res.body.Fractional).toEqual({ config_profile: 'prod', payment_required: true });
+    expect(res.body.Free).toEqual({ config_profile: 'prod', payment_required: true, monthly_price_cents: 0 });
+    expect(JSON.stringify(res.body)).not.toContain('private');
+  });
+
+  test('buyers receive the requested profile when an older template has no profile', async () => {
+    const { routes } = createRoutes({
+      authorization: { isProtectedAdmin: () => false },
+      selectedProfileConfig: ({ profile }) => ({ payment_required: profile === 'paid' }),
+      templatesForRequest: async () => ({ Legacy: { monthly_price_cents: 500, env: ['secret'] } }),
+    });
+    const res = mockResponse();
+    await routes['GET /templates']({ query: { config_profile: 'paid' } }, res);
+    expect(res.body).toEqual({ Legacy: { config_profile: 'paid', payment_required: true, monthly_price_cents: 500 } });
+  });
+
+  test("rejects invalid monthly template prices", async () => {
+    const { routes } = createRoutes();
+    for (const price of [-1, 1.5, '200', 100000001]) {
+      const res = mockResponse();
+      await routes['POST /templates']({ body: { tile: { image: 'tile', monthly_price_cents: price } }, query: {} }, res);
+      expect(res.statusCode).toBe(400);
+    }
+  });
   test("mail routes report default failure details", async () => {
     const { routes } = createRoutes({
       sendContactEmail: async () => { throw {}; },
@@ -825,7 +1078,8 @@ describe("api config routes", () => {
     await admin.routes["GET /admin/config"]({}, adminFullRes);
     expect(adminFullRes.body.profiles.prod).toMatchObject({
       netbox: "https://netbox.example.com",
-      token: "secret",
+      token_hint: "cret",
+      token_configured: true,
       proxy: "http://proxy:secret@example.com",
       smtp_config: "mailer:smtp-secret@smtp.example.com:587",
       domain: "example.com",
@@ -931,7 +1185,7 @@ describe("api config routes", () => {
   });
 
   test("webhook keeps the parallel_upgrade profile option", async () => {
-    const { routes, getState } = createRoutes({ syncTemplatesToNetBoxConfigContext: vi.fn().mockResolvedValue(null) });
+    const { routes, getState } = createRoutes({ syncTemplatesToPaaShupConfigContext: vi.fn().mockResolvedValue(null) });
     const res = mockResponse();
     await routes["GET /webhook"]({
       query: {
@@ -949,8 +1203,8 @@ describe("api config routes", () => {
   });
 
   test("webhook accepts profile values from imported profiles and empty fallbacks", async () => {
-    const syncTemplatesToNetBoxConfigContext = vi.fn().mockResolvedValue(null);
-    const { routes } = createRoutes({ syncTemplatesToNetBoxConfigContext });
+    const syncTemplatesToPaaShupConfigContext = vi.fn().mockResolvedValue(null);
+    const { routes } = createRoutes({ syncTemplatesToPaaShupConfigContext });
 
     const profileRes = mockResponse();
     await routes["GET /webhook"]({
@@ -959,13 +1213,13 @@ describe("api config routes", () => {
         profiles: JSON.stringify({ prod: { netbox: "https://netbox.example.com", token: "secret", tag: "tile" } }),
       },
     }, profileRes);
-    expect(profileRes.body).toMatchObject({ netbox: "https://netbox.example.com", token: "secret", tag: "tile" });
+    expect(profileRes.body).toMatchObject({ netbox: "https://netbox.example.com", token_hint: "cret", token_configured: true, tag: "tile" });
 
     const emptyRes = mockResponse();
     await routes["GET /webhook"]({
       query: { profile: "empty", owner_env_var: "   ", profiles: JSON.stringify({ empty: {} }) },
     }, emptyRes);
-    expect(emptyRes.body).toMatchObject({ netbox: "", token: "", tag: "", owner_env_var: "SAASHUP_OWNER" });
+    expect(emptyRes.body).toMatchObject({ netbox: "", tag: "", owner_env_var: "SAASHUP_OWNER" });
 
     const cloudflareRes = mockResponse();
     await routes["GET /webhook"]({
@@ -1011,7 +1265,8 @@ describe("api config routes", () => {
     }, preserveRes);
     expect(preserveRes.body).toMatchObject({
       netbox: "https://netbox.example.com",
-      token: "secret",
+      token_hint: "cret",
+      token_configured: true,
       proxy: "http://proxy:secret@example.com",
       smtp_config: "mailer:smtp-secret@smtp.example.com:587",
       domain: "new.example.com",
@@ -1019,11 +1274,46 @@ describe("api config routes", () => {
     });
 
     const failed = createRoutes({
-      syncTemplatesToNetBoxConfigContext: async () => { throw {}; },
+      syncTemplatesToPaaShupConfigContext: async () => { throw {}; },
     });
     const failedRes = mockResponse();
     await failed.routes["GET /webhook"]({ query: { profile: "prod", profiles: JSON.stringify({ prod: {} }) } }, failedRes);
     expect(failedRes.body.template_catalog_sync).toEqual({ action: "failed", detail: "template catalog sync failed" });
+  });
+
+  test("profile saves preserve hidden tokens and allow deliberate replacement", async () => {
+    const fixture = createRoutes({ stripeConfigured: () => true, syncTemplatesToPaaShupConfigContext: vi.fn().mockResolvedValue(null) });
+    fixture.setState({ config: { profile: "prod", profiles: {
+      prod: { netbox: "https://prod.test", token: "prod-secret", tag: "prod" },
+      stage: { netbox: "https://stage.test", token: "stage-secret", tag: "stage" },
+    } } });
+    const profiles = JSON.stringify({ prod: { tag: "prod", payment_required: true }, stage: { tag: "stage" } });
+    const response = mockResponse();
+    await fixture.routes["POST /webhook"]({ method: "POST", body: { profile: "prod", profiles } }, response);
+    expect(fixture.getState().config.profiles.prod).toMatchObject({ token: "prod-secret", payment_required: true });
+    expect(fixture.getState().config.profiles.stage.token).toBe("stage-secret");
+    expect(JSON.stringify(response.body)).not.toContain("prod-secret");
+    expect(JSON.stringify(response.body)).not.toContain("stage-secret");
+    await fixture.routes["POST /webhook"]({ method: "POST", body: { profile: "prod", token: "replacement-token", profiles } }, mockResponse());
+    expect(fixture.getState().config.profiles.prod.token).toBe("replacement-token");
+    expect(fixture.getState().config.profiles.stage.token).toBe("stage-secret");
+  });
+
+  test("enabling payment requires Stripe setup for saves and imports", async () => {
+    const fixture = createRoutes({ stripeConfigured: () => false });
+    const profiles = { prod: { tag: "prod", payment_required: true } };
+    const res = mockResponse();
+    await fixture.routes["POST /webhook"]({ method: "POST", body: { profile: "prod", profiles } }, res);
+    expect(res.statusCode).toBe(409);
+    expect(res.body.detail).toContain("Stripe");
+    expect(fixture.getState().config.profiles).toBeUndefined();
+    const imported = mockResponse();
+    await fixture.routes["POST /portable-config"]({ body: { profiles } }, imported);
+    expect(imported.statusCode).toBe(409);
+    fixture.setState({ config: { profiles: { prod: { payment_required: true } } } });
+    const disable = mockResponse();
+    await fixture.routes["POST /webhook"]({ method: "POST", body: { profile: "prod", profiles: { prod: { payment_required: false } } } }, disable);
+    expect(fixture.getState().config.profiles.prod.payment_required).toBe(false);
   });
 
   test("templates route filters workflows for owner-only catalog requests", async () => {
@@ -1081,7 +1371,7 @@ describe("api config routes", () => {
 
   test("templates route reports default sync failure details", async () => {
     const { routes } = createRoutes({
-      syncTemplatesToNetBoxConfigContext: async () => { throw {}; },
+      syncTemplatesToPaaShupConfigContext: async () => { throw {}; },
     });
 
     const res = mockResponse();
@@ -1206,6 +1496,14 @@ describe("api config routes", () => {
     await routes["POST /portable-config"]({ body: { config: {}, profiles: {} } }, emptyRes);
     expect(emptyRes.body).toEqual({ status: "imported", profiles: 0 });
     expect(getState().config.profile).toBe("");
+  });
+
+  test('portable config chooses the alphabetically first imported profile when none is selected', async () => {
+    const { routes, getState } = createRoutes();
+    const result = mockResponse();
+    await routes['POST /portable-config']({ body: { profiles: { zeta: { tag: 'z' }, alpha: { tag: 'a' } } } }, result);
+    expect(result.body).toEqual({ status: 'imported', profiles: 2 });
+    expect(getState().config.profile).toBe('alpha');
   });
 });
 

@@ -1,5 +1,6 @@
 const { selectImageAwareHost } = require("../lib/host-selection");
 const { setCreationProgress, clearCreationProgress, markCreationFailed } = require("../lib/creation-progress");
+const { containerNetworkNames } = require("../lib/docker");
 
 function createCreateHelpers({
   authRedirectPayloadFromForm,
@@ -14,9 +15,10 @@ function createCreateHelpers({
   ensureImageOnHost,
   hostName,
   logLine,
-  NetBoxClient,
+  PaaShupClient,
   normalizedSaashupLabelConfig,
   registerAuthRedirects,
+  recordBillingCreation,
   requestContainerOperation,
   sendOrderReadyEmail,
   templateNameFromEnrollmentData,
@@ -100,7 +102,32 @@ function createCreateHelpers({
     return selection.selected;
   }
 
+  async function traefikNetworkForHost(client, host) {
+    const containers = await client.list("/api/plugins/docker/containers/", {
+      host_id: host.id, limit: 200,
+    });
+    const matches = containers.filter((container) => {
+      const owner = container?.host?.id ?? container?.host;
+      const name = String(container?.name || container?.display || "").replace(/^\//, "");
+      const labels = Array.isArray(container?.labels) ? container.labels : [];
+      const composeService = labels.find((label) => label?.key === "com.docker.compose.service")?.value;
+      const image = String(container?.image?.name || "").split("/").pop().split(":")[0];
+      return (name === "traefik" || composeService === "traefik" || image === "traefik")
+        && (owner == null || String(owner) === String(host.id));
+    });
+    const networks = matches.length === 1
+      ? [...new Set(containerNetworkNames(matches[0]).map((name) => String(name).trim()).filter(Boolean))]
+      : [];
+    if (matches.length !== 1 || networks.length !== 1) {
+      const error = new Error(`Cannot select a Traefik network on ${hostName(host)}: expected one Traefik container attached to exactly one network. Specify a network in the template.`);
+      error.statusCode = 400;
+      throw error;
+    }
+    return networks[0];
+  }
+
   async function createInstance(req, data, context) {
+    req.paymentGuardNoContainer = true;
     data = normalizedSaashupLabelConfig(data);
     const progressKeys = [data.dns_name, data.instance].filter(Boolean);
     setCreationProgress(progressKeys, 1, "Selecting host");
@@ -115,9 +142,9 @@ function createCreateHelpers({
     }
   }
 
-  async function createInstanceSteps(req, data, { isOrderRequest, isEnrollRequest, orderProfile, authUser }, progressKeys) {
+  async function createInstanceSteps(req, data, { isOrderRequest, isEnrollRequest, orderProfile, authUser, billingRequired }, progressKeys) {
     const enrollTemplateName = isEnrollRequest ? templateNameFromEnrollmentData(data) : "";
-    const client = new NetBoxClient(data);
+    const client = new PaaShupClient(data);
     const hosts = await dockerHosts(client, data.tag);
     if (!hosts.length) {
       logLine(`CREATE : no Docker hosts found${data.tag ? ` with tag ${data.tag}` : ""}`);
@@ -131,6 +158,15 @@ function createCreateHelpers({
       const existingContainers = await client.list("/api/plugins/docker/containers/", { limit: 1000, host_id: hosts.map((host) => host.id) });
       const selected = await selectCreateHost(client, hosts, existingContainers, data);
       targetHosts = [selected].filter(Boolean);
+    }
+    // Resolve each host before creating images, DNS records, or containers.
+    // A template without an explicit network can be used on hosts whose
+    // Traefik network names differ.
+    const networkByHost = new Map();
+    if (!String(data.network || "").trim() && traefikEnabled(data)) {
+      for (const host of targetHosts) {
+        networkByHost.set(String(host.id), await traefikNetworkForHost(client, host));
+      }
     }
     setCreationProgress(progressKeys, 2, "Preparing image");
     let readyCount = 0;
@@ -149,6 +185,7 @@ function createCreateHelpers({
 
     for (const [index, selectedHost] of targetHosts.entries()) {
       data.host_id = selectedHost.id;
+      if (networkByHost.size) data.network = networkByHost.get(String(selectedHost.id));
       const image = await ensureImageOnHost(client, selectedHost, data.image, data.version, "CREATE");
       if (traefikEnabled(data) && index === 0) await createDnsRecord(client, data, selectedHost);
       const volumes = volumePayloadsFromForm(data);
@@ -167,6 +204,7 @@ function createCreateHelpers({
         ...containerCreatePayloadFromForm(data, image.id),
         ...containerCreateConfig,
       };
+      req.paymentGuardNoContainer = false;
       const { payload } = await client.request("POST", "/api/plugins/docker/containers/", { body: containerPayload, expected: [200, 201, 202] });
       const container = Array.isArray(payload) ? payload[0] : payload;
       logLine(`CREATE : container ${containerPayload.name} created on ${hostName(selectedHost)}`);
@@ -179,6 +217,7 @@ function createCreateHelpers({
       await waitForContainerConfigured(client, container.id, `${hostName(container)}/${valueText(container.display || container.name)}`);
       setCreationProgress(progressKeys, 5, "Starting");
       const ready = await requestContainerOperation(client, container, "recreate", "CREATE");
+      if (ready && billingRequired) await recordBillingCreation(authUser.email, container.id, data);
       if (ready) readyCount += 1;
     }
 

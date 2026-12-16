@@ -1,4 +1,5 @@
 FROM node:24-alpine
+LABEL org.saashup.integration.service="smtp"
 
 RUN apk add --no-cache openssl \
   && mkdir -p /cert /mail \

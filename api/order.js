@@ -10,7 +10,7 @@ function createOrderHelpers({
   labelMapFromContainer,
   logLine,
   maxInstancesValue,
-  NetBoxClient,
+  PaaShupClient,
   orderTemplateEnabled,
   ownerEnvVarName,
   plainObject,
@@ -57,7 +57,7 @@ function createOrderHelpers({
     if (!config.netbox || !config.token) return [];
 
     try {
-      const client = new NetBoxClient(config);
+      const client = new PaaShupClient(config);
       const hostFilter = await hostIdQuery(client, config.tag);
       if (hostFilter.host_id === "__none__") return [];
 
@@ -75,7 +75,7 @@ function createOrderHelpers({
         .map(({ owner, ...item }) => item)
         .sort((left, right) => String(left.instance).localeCompare(String(right.instance)));
     } catch (error) {
-      logLine(`ORDER : NetBox label discovery failed ${error.message || "unknown error"}`);
+      logLine(`ORDER : PaaShup label discovery failed ${error.message || "unknown error"}`);
       return [];
     }
   }
@@ -85,7 +85,7 @@ function createOrderHelpers({
     const requestedTemplate = String(req.query.template || body.order_template || "").trim();
     const template = plainObject((await templateEntryForRequest(req, profile, requestedTemplate))?.template);
     const creator = String(authUserFromRequest(req).email || authUserFromRequest(req).user || "").trim().toLowerCase();
-    const userOverride = creator && requestedTemplate ? userMaxInstancesOverride(creator, requestedTemplate) : null;
+    const userOverride = creator && requestedTemplate ? await userMaxInstancesOverride(creator, requestedTemplate) : null;
     const max = userOverride !== null && userOverride !== undefined
       ? userOverride
       : maxInstancesValue(template.max_instances ?? 1);

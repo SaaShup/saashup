@@ -32,7 +32,10 @@ RUN npm ci --omit=dev
 COPY public ./public
 COPY lib ./lib
 COPY api ./api
+COPY addto ./addto
 COPY docs/mcp-management.md ./docs/mcp-management.md
+COPY docs/local-deploy.md ./docs/local-deploy.md
+COPY scripts/local-forge-publish.cjs ./scripts/local-forge-publish.cjs
 COPY Dockerfile ./Dockerfile
 COPY server.js ./server.js
 

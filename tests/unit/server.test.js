@@ -38,6 +38,7 @@ const {
   smtpSenderAddress,
   smtpTransportOptions,
   statusClass,
+  startBillingSnapshots,
   templateLabelValue,
   timingSafeStringEqual,
   valueText,
@@ -46,6 +47,29 @@ const {
   imagePartsFromContainer,
   containerPortValues,
 } = require("../../server");
+
+test('billing scheduler runs immediately, avoids overlapping scans, and recovers after failure', async () => {
+  vi.useFakeTimers();
+  const logged = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  let complete;
+  const firstScan = new Promise(resolve => { complete = resolve; });
+  const job = { run: vi.fn().mockReturnValueOnce(firstScan).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(false) };
+  let timer;
+  try {
+    timer = startBillingSnapshots(job);
+    expect(job.run).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000);
+    expect(job.run).toHaveBeenCalledTimes(1);
+    complete(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(logged).toHaveBeenCalledWith('Daily billing snapshot recorded.');
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+    expect(errors).toHaveBeenCalledWith('Daily billing snapshot failed: offline');
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+    expect(job.run).toHaveBeenCalledTimes(3);
+  } finally { clearInterval(timer); vi.useRealTimers(); vi.restoreAllMocks(); }
+});
 const nodemailer = require("nodemailer");
 const fs = require("fs");
 const os = require("os");
@@ -72,7 +96,7 @@ const {
   traefikEnabled,
 } = require("../../lib/docker");
 const { createMetrics } = require("../../lib/metrics");
-const { NetBoxClient, dockerHosts, hostIdQuery, netboxAuthHeader, setNetBoxFetchForTests } = require("../../lib/netbox");
+const { PaaShupClient, dockerHosts, hostIdQuery, paashupAuthHeader, setPaaShupFetchForTests } = require("../../lib/paashup");
 const { cookie, createOidcAuth, parseCookies, setOidcFetchForTests, userFromClaims } = require("../../lib/oidc");
 const { createOperationHelpers } = require("../../lib/operations");
 const { createPublicApiGuard } = require("../../lib/public-api");
@@ -490,7 +514,7 @@ describe("server helpers", () => {
     createTransport.mockRestore();
   });
 
-  test("matches docker host tags from NetBox and custom field fallbacks", () => {
+  test("matches docker host tags from PaaShup and custom field fallbacks", () => {
     expect(hostMatchesTag({ tags: [{ name: "TILE" }] }, "tile")).toBe(true);
     expect(hostMatchesTag({ tags: [{ display: "TILE" }] }, "tile")).toBe(true);
     expect(hostMatchesTag({ tags: ["tile"] }, "tile")).toBe(true);
@@ -555,7 +579,7 @@ describe("server helpers", () => {
     }, "SAASHUP_OWNER")).toBe("");
   });
 
-  test("deletes looked-up volumes using names returned by NetBox", async () => {
+  test("deletes looked-up volumes using names returned by PaaShup", async () => {
     const client = {
       list: vi.fn(async () => [{ id: 51, name: "netbox-name" }]),
       request: vi.fn(async () => ({ statusCode: 204 })),
@@ -812,6 +836,16 @@ describe("server helpers", () => {
       statusCode: 502,
     });
     setRegistryFetchForTests(null);
+  });
+
+  test('registry image checks reject malformed authentication token responses', async () => {
+    setRegistryFetchForTests(async url => {
+      if (new URL(String(url)).pathname === '/token') return { ok: true, status: 200, json: async () => { throw new Error('invalid JSON'); } };
+      return registryResponse({}, 401, { 'www-authenticate': 'Bearer realm="https://ghcr.io/token"' });
+    });
+    try {
+      await expect(checkRegistryImageExists('ghcr.io/owner/image:latest')).rejects.toMatchObject({ statusCode: 502, message: 'registry token request failed 200' });
+    } finally { setRegistryFetchForTests(null); }
   });
 
   test("builds create and configure container payloads from repeatable form fields", () => {
@@ -1212,6 +1246,12 @@ describe("server helpers", () => {
     });
 
     expect(containerConfigConflict({
+      instance: "app", port_value: ["8080"],
+      var_env_key: ["FIRST", "SECOND", "FIRST", "SECOND"],
+      var_env_value: ["a", "b", "c", "d"],
+    })).toEqual({ code: "duplicate_env_var", detail: "Duplicate environment variables: FIRST, SECOND", keys: ["FIRST", "SECOND"] });
+
+    expect(containerConfigConflict({
       instance: "app",
       port_value: ["8080"],
       label_key: ["custom.one", "custom.two", "custom.one", "custom.two"],
@@ -1369,7 +1409,7 @@ describe("server helpers", () => {
     expect(metricLine("app_info", 1)).toBe("app_info 1");
   });
 
-  test("normalizes status and operation values from NetBox objects", () => {
+  test("normalizes status and operation values from PaaShup objects", () => {
     expect(valueText({ display: "Running" })).toBe("Running");
     expect(valueText({ name: "named" })).toBe("named");
     expect(valueText({ label: "labeled" })).toBe("labeled");
@@ -1712,9 +1752,9 @@ describe("server helpers", () => {
     expect(readJson(path.join(invalidPath, "missing.json"), { fallback: true })).toEqual({ fallback: true });
   });
 
-  test("NetBox client handles query params, payload shapes, and errors", async () => {
+  test("PaaShup client handles query params, payload shapes, and errors", async () => {
     const calls = [];
-    setNetBoxFetchForTests(async (url, options) => {
+    setPaaShupFetchForTests(async (url, options) => {
       calls.push({ url: String(url), options });
       if (String(url).includes("/text")) return { status: 200, text: async () => "plain text" };
       if (String(url).includes("/bad")) return { status: 500, text: async () => '{"detail":"bad"}' };
@@ -1727,18 +1767,18 @@ describe("server helpers", () => {
       return { status: 200, text: async () => '{"results":[{"id":2}]}' };
     });
 
-    await expect(new NetBoxClient({}).request("GET", "/api/status/")).rejects.toMatchObject({ statusCode: 400 });
-    const client = new NetBoxClient({ netbox: "https://netbox.example.com/", token: "secret" });
+    await expect(new PaaShupClient({}).request("GET", "/api/status/")).rejects.toMatchObject({ statusCode: 400 });
+    const client = new PaaShupClient({ netbox: "https://netbox.example.com/", token: "secret" });
     await expect(client.list("/api/items/", { id: [1, "", null, 2] })).resolves.toEqual([{ id: 2 }]);
     expect(calls.at(-1).url).toContain("id=1");
     expect(calls.at(-1).url).toContain("id=2");
     expect(calls.at(-1).options.headers.Authorization).toBe("Token secret");
     await expect(client.request("POST", "/api/empty", { body: { ok: true }, expected: [200] })).resolves.toMatchObject({ payload: {} });
     expect(calls.at(-1).options.headers["Content-Type"]).toBe("application/json");
-    expect(netboxAuthHeader()).toBe("Token ");
-    expect(netboxAuthHeader(" nbt_key ")).toBe("Token nbt_key");
-    expect(netboxAuthHeader(" nbt_key.plaintext ")).toBe("Bearer nbt_key.plaintext");
-    const v2Client = new NetBoxClient({ netbox: "https://netbox.example.com/", token: " nbt_key.plaintext " });
+    expect(paashupAuthHeader()).toBe("Token ");
+    expect(paashupAuthHeader(" nbt_key ")).toBe("Token nbt_key");
+    expect(paashupAuthHeader(" nbt_key.plaintext ")).toBe("Bearer nbt_key.plaintext");
+    const v2Client = new PaaShupClient({ netbox: "https://netbox.example.com/", token: " nbt_key.plaintext " });
     await expect(v2Client.request("GET", "/api/items/")).resolves.toMatchObject({ statusCode: 200 });
     expect(calls.at(-1).options.headers.Authorization).toBe("Bearer nbt_key.plaintext");
     await expect(client.request("GET", "/api/text")).resolves.toMatchObject({ payload: "plain text" });
@@ -1757,28 +1797,28 @@ describe("server helpers", () => {
       "https://netbox.example.com/api/paged/?limit=1",
     ]);
 
-    const proxyClient = new NetBoxClient({ netbox: "https://netbox.example.com", token: "secret", proxy: "http://127.0.0.1:3128" });
+    const proxyClient = new PaaShupClient({ netbox: "https://netbox.example.com", token: "secret", proxy: "http://127.0.0.1:3128" });
     await expect(proxyClient.request("GET", "/api/items/")).resolves.toMatchObject({ statusCode: 200 });
     expect(calls.at(-1).options.dispatcher).toBeTruthy();
 
-    setNetBoxFetchForTests(async () => ({ status: 200, text: async () => '{"results":[{"id":1,"tags":[{"slug":"prod"}]}]}' }));
+    setPaaShupFetchForTests(async () => ({ status: 200, text: async () => '{"results":[{"id":1,"tags":[{"slug":"prod"}]}]}' }));
     await expect(dockerHosts(client, "prod")).resolves.toEqual([{ id: 1, tags: [{ slug: "prod" }] }]);
     await expect(hostIdQuery(client, "")).resolves.toEqual({});
     await expect(hostIdQuery(client, "prod")).resolves.toEqual({ host_id: [1] });
     await expect(hostIdQuery(client, "missing")).resolves.toEqual({ host_id: "__none__" });
-    setNetBoxFetchForTests();
+    setPaaShupFetchForTests();
   });
 
-  test("NetBox client preserves a base URL path prefix", async () => {
+  test("PaaShup client preserves a base URL path prefix", async () => {
     const calls = [];
-    setNetBoxFetchForTests(async (url) => {
+    setPaaShupFetchForTests(async (url) => {
       calls.push(String(url));
       if (String(url).includes("/hosts/") && String(url).includes("page=2")) return { status: 200, text: async () => '{"next":null,"results":[{"id":2}]}' };
       if (String(url).includes("/hosts/")) return { status: 200, text: async () => '{"next":"https://netbox.example.com/paashup/api/plugins/docker/hosts/?page=2","results":[{"id":1}]}' };
       return { status: 200, text: async () => "{}" };
     });
 
-    const client = new NetBoxClient({ netbox: "https://netbox.example.com/paashup", token: "secret" });
+    const client = new PaaShupClient({ netbox: "https://netbox.example.com/paashup", token: "secret" });
     await expect(client.request("GET", "/api/status/")).resolves.toMatchObject({ statusCode: 200 });
     expect(calls.at(-1)).toBe("https://netbox.example.com/paashup/api/status/");
 
@@ -1786,7 +1826,7 @@ describe("server helpers", () => {
     expect(calls).toContain("https://netbox.example.com/paashup/api/plugins/docker/hosts/");
     expect(calls).toContain("https://netbox.example.com/paashup/api/plugins/docker/hosts/?page=2");
 
-    setNetBoxFetchForTests();
+    setPaaShupFetchForTests();
   });
 
   test("operation helpers cover wait, image, and DNS branches", async () => {

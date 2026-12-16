@@ -1,5 +1,13 @@
 const { test, expect, fs, openAdmin, appVersion } = require("./fixtures");
 
+test("an empty instance list uses a neutral message", async ({ page }) => {
+  await page.route("**/order/limit**", route => route.fulfill({ json: { instances: [], max: 1, remaining: 1, reached: false, used: 0 } }));
+  await openAdmin(page, { profile: "test", profiles: JSON.stringify({ test: {} }) }, {}, [], undefined, "/order");
+  await expect(page.locator("#orderStatus")).toHaveText("No instances found");
+  await expect(page.locator("#orderStatus")).toHaveClass(/neutral/);
+  await expect(page.locator("#orderStatus")).not.toHaveClass(/error/);
+});
+
 test("order page creates an instance from the requested template", async ({ page }) => {
   let createBody = "";
   let deleteBody = "";
@@ -629,6 +637,28 @@ test("redacted order template selects its owning profile before submitting", asy
   await expect.poll(() => submitted?.get('order_template')).toBe('demo');
   expect(submitted.get('profile') || submitted.get('config_profile')).toBe('second');
   for (const key of ['image', 'version', 'bind_host_path', 'volume_name', 'token']) expect(submitted.has(key)).toBe(false);
+});
+
+test('paid template shows its monthly price and links to payment setup when ordering is blocked', async ({ page }) => {
+  let ready = false;
+  await page.route('**/payment/order-readiness', route => route.fulfill({ json: { ready } }));
+  await page.route('**/order/limit*', route => route.fulfill({ json: { instances: [], max: 1, remaining: 1, reached: false, used: 0 } }));
+  await page.route('**/create', route => route.fulfill({ status: 402, json: { code: 'payment_setup_required', detail: 'Add a verified card and complete your billing details before ordering.' } }));
+  await openAdmin(page, { profile: 'paid', profiles: JSON.stringify({ paid: { tag: 'paid', payment_required: true } }) },
+    { templates: { demo: { config_profile: 'paid', payment_required: true, monthly_price_cents: 3950 } }, workflows: {} }, [], undefined, '/order?template=demo');
+  await expect(page.locator('#orderLoading')).toBeHidden();
+  await expect(page.locator('body')).toContainText('€39.50');
+  const yes = await page.locator('#submitBtn').boundingBox();
+  const no = await page.locator('#orderCancelBtn').boundingBox();
+  expect(yes.y).toBe(no.y);
+  await page.locator('#submitBtn').click();
+  await expect(page.locator('#orderStatus')).toContainText('Add a verified card');
+  await expect(page.locator('#submitBtn')).toBeDisabled();
+  await expect(page.locator('#orderStatus').getByRole('link', { name: 'Complete payment setup' })).toHaveAttribute('href', '/payment-methods');
+  ready = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.locator('#submitBtn')).toBeEnabled();
+  await expect(page.locator('#orderStatus')).toBeHidden();
 });
 
 test("order page uses the server default profile for bare template links", async ({ page }) => {

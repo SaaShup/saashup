@@ -3,6 +3,7 @@ const { test, expect, fs, openAdmin, appVersion } = require("./fixtures");
 test("enroll page imports docker run and submits creation", async ({ page }) => {
   let createBody = "";
   let enrolledGuide = false;
+  let enrollmentReady = false;
   let resolveCreate;
   const createReady = new Promise((resolve) => {
     resolveCreate = resolve;
@@ -52,11 +53,11 @@ test("enroll page imports docker run and submits creation", async ({ page }) => 
             status: "ready",
           },
           ...(enrolledGuide ? [{
-            instance: "guide-app",
+            instance: new URLSearchParams(createBody).get("template_name"),
             dns_name: "guide-app.example.com",
             image: "saashup/guide",
             version: "v1.2.3",
-            status: "ready",
+            status: enrollmentReady ? "ready" : "creating",
             source: "template",
             instance_count: 0,
           }] : []),
@@ -81,6 +82,7 @@ test("enroll page imports docker run and submits creation", async ({ page }) => 
   }, {}, [
     { instance: "guide-app", networks: ["bridge", "traefik-net"] },
   ], undefined, "/enroll.html");
+  await page.route("**/order/limit?*", (route) => route.fulfill({ json: { pending_progress: { step: 3, total: 5, label: "Creating container" } } }));
 
   await expect(page).toHaveURL(/\/enroll\.html$/);
   await expect(page.locator("#authUser")).toBeVisible();
@@ -133,28 +135,37 @@ test("enroll page imports docker run and submits creation", async ({ page }) => 
   await page.locator("#submitBtn").click();
   await expect(page.locator("#submitBtn")).toBeHidden();
   await expect(page.locator("#instanceForm")).toBeHidden();
-  await expect(page.locator("#enrollInstances")).toBeVisible();
+  await expect(page.locator("#enrollInstances")).toBeHidden();
+  await expect(page.locator("#orderLoading")).toContainText("Enrolling saashup/guide");
+  await expect(page.locator("#orderProgressLabel")).toContainText("Submitting enrollment");
 
   await expect.poll(() => createBody).toContain("image=saashup%2Fguide");
   await expect(page.locator("#instanceForm")).toHaveAttribute("action", "/create");
   await expect(page.locator("#notif")).toContainText("Image found - saashup/guide:v1.2.3");
   resolveCreate();
+  await expect(page.locator("#orderProgressLabel")).toHaveText("Step 3/5 — Creating container");
   await expect(page.locator("#enrollSummary")).toContainText("Image found - saashup/guide:v1.2.3");
+  await page.reload();
+  await expect(page.locator("#orderLoading")).toContainText("Enrolling saashup/guide");
+  await expect(page.locator("#orderProgressLabel")).toHaveText("Step 3/5 — Creating container");
+  await expect(page.locator("#instanceForm")).toBeHidden();
+  enrollmentReady = true;
   expect(createBody).toContain("version=v1.2.3");
   expect(createBody).toContain("instance=guide-app");
   expect(createBody).toContain("dns_name=guide-app.example.com");
-  expect(createBody).toContain("network=traefik-net");
+  expect(new URLSearchParams(createBody).get("network")).toBe("");
   expect(createBody).toContain("var_env_key=APP_ENV");
   expect(createBody).toContain("var_env_value=production");
   expect(createBody).toContain("port_value=3000");
   expect(createBody).toContain("profile=production");
   expect(createBody).toContain("enroll_request=true");
   expect(createBody).toContain("enrollment_limit=2");
-  await expect(page.locator("#notif")).toContainText("Enrollment recorded for guide-app.");
+  await expect(page.locator("#notif")).toContainText("Enrollment completed for guide-app.");
+  expect(await page.evaluate(() => sessionStorage.getItem('saashup_pending_enrollment'))).toBeNull();
   await expect(page.locator("#notif")).not.toContainText("Use Save template");
   await expect(page.locator("#enrollInstances")).toBeVisible();
   await expect(page.locator("#enrollInstances")).toContainText("2 / 2");
-  await expect(page.locator("#enrollInstances")).toContainText("guide-app");
+  await expect(page.locator("#enrollInstances")).toContainText("guide");
   await expect(page.locator("#enrollInstances .order-instance-state")).toHaveText(["Ready", "Ready"]);
   await expect(page.locator("#enrollInstances .order-instance-delete")).toHaveCount(1);
   await expect(page.locator("#enrollInstances .order-instance-delete").first()).toBeEnabled();
@@ -224,8 +235,8 @@ test("catalog page shows the account menu", async ({ page }) => {
         remaining: 2,
         reached: false,
         instances: [
-          { instance: "flowg", image: "linksociety/flowg", version: "v0.58.0", config_profile: "netbox-prod", status: "ready", source: "netbox-template", instance_count: 1 },
-          { instance: "nginx", image: "nginx", version: "1.27", profile: "local-dev", status: "failed", source: "template", instance_count: 0 },
+          { instance: "flowg", image: "linksociety/flowg", version: "v0.58.0", config_profile: "netbox-prod", status: "ready", source: "netbox-template", instance_count: 1, payment_required: true },
+          { instance: "nginx", image: "nginx", version: "1.27", profile: "local-dev", status: "failed", source: "template", instance_count: 0, payment_required: true, monthly_price_cents: 0 },
         ],
       }),
     });
@@ -258,6 +269,7 @@ test("catalog page shows the account menu", async ({ page }) => {
   expect(catalogBox?.y).toBeGreaterThan(menuBox?.y ?? 0);
   expect(new URL(catalogLimitUrl).searchParams.get("owner_only")).toBe("false");
   await expect(page.locator("#catalogList")).toContainText("flowg");
+  await expect(page.locator(".catalog-card-price")).toHaveCount(0);
   await expect(page.locator("#catalogList")).toContainText("linksociety/flowg:v0.58.0");
   await expect(page.locator("#catalogList")).toContainText("Ready");
   await expect(page.locator("#catalogList")).toContainText("nginx:1.27");
@@ -270,7 +282,8 @@ test("catalog page shows the account menu", async ({ page }) => {
   await expect(page.locator(".catalog-card").first()).toContainText("Template");
   await expect(page.locator(".catalog-status-ready")).toHaveText("Ready");
   await expect(page.locator(".catalog-status-failed")).toHaveText("Failed");
-  await expect(page.locator(".catalog-card").first().getByRole("link", { name: "flowg" })).toHaveAttribute("href", /\/order\?template=flowg$/);
+  await expect(page.locator(".catalog-card").first().getByRole("link", { name: "flowg" })).toHaveCount(0);
+  await expect(page.locator(".catalog-card").first().getByRole("button", { name: "Install flowg" })).toBeVisible();
   await page.locator("#catalogSearch").fill("nginx");
   await expect(page.locator(".catalog-card")).toHaveCount(1);
   await expect(page.locator(".catalog-card")).toContainText("nginx:1.27");
@@ -308,6 +321,45 @@ test("catalog page shows the account menu", async ({ page }) => {
   const themeCenter = mobileThemeBox.y + (mobileThemeBox.height / 2);
   expect(Math.abs(authCenter - brandCenter)).toBeLessThanOrEqual(1);
   expect(Math.abs(themeCenter - brandCenter)).toBeLessThanOrEqual(1);
+});
+
+test("catalog Install uses the buyer's template limits and payment readiness", async ({ page }) => {
+  let paymentReady = false;
+  let limitUnavailable = false;
+  const checks = [];
+  await page.route('**/enroll/limit**', route => route.fulfill({ json: { profile: 'production', instances: [
+    { instance: 'free', image: 'example/free', version: '1', profile: 'production', status: 'ready' },
+    { instance: 'limited', image: 'example/limited', version: '1', profile: 'production', status: 'ready' },
+    { instance: 'paid', image: 'example/paid', version: '1', profile: 'production', status: 'ready', payment_required: true },
+    { instance: 'disabled', image: 'example/disabled', version: '1', profile: 'production', status: 'ready', saashup_enabled: false },
+  ] } }));
+  await page.route('**/order/limit?**', route => {
+    const url = new URL(route.request().url());
+    checks.push([url.searchParams.get('profile'), url.searchParams.get('template')]);
+    if (limitUnavailable && url.searchParams.get('template') === 'free') return route.fulfill({ status: 503, body: '{}' });
+    return route.fulfill({ json: { reached: url.searchParams.get('template') === 'limited' } });
+  });
+  await page.route('**/payment/order-readiness', route => route.fulfill({ json: { ready: paymentReady } }));
+  await openAdmin(page, { profile: 'production', profiles: JSON.stringify({ production: { saashup_default: true } }) }, {}, [], undefined, '/catalog');
+  const free = page.getByRole('button', { name: 'Install free' });
+  const limited = page.getByRole('button', { name: 'Install limited' });
+  const paid = page.getByRole('button', { name: 'Install paid' });
+  await expect(free).toBeEnabled();
+  await expect(limited).toBeDisabled();
+  await expect(paid).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Install disabled' })).toBeDisabled();
+  await expect(page.locator('.catalog-card').filter({ hasText: 'limited' })).toContainText('Instance limit reached');
+  await expect(page.getByRole('link', { name: 'Manage payment methods' })).toHaveAttribute('href', '/payment-methods');
+  expect(checks).toEqual(expect.arrayContaining([['production', 'free'], ['production', 'limited'], ['production', 'paid']]));
+  paymentReady = true;
+  limitUnavailable = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(paid).toBeEnabled();
+  await expect(free).toBeDisabled();
+  await expect(page.locator('.catalog-card').filter({ hasText: 'free' })).toContainText('Unable to check the instance limit');
+  await page.route('**/order?**', route => route.fulfill({ contentType: 'text/html', body: 'Order page' }));
+  await paid.click();
+  await expect(page).toHaveURL(/\/order\?template=paid$/);
 });
 
 test("catalog page hides enroll menu when public images are disabled for non-admin users", async ({ page }) => {
@@ -535,7 +587,7 @@ test("enroll page restores enrolled templates when creation fails", async ({ pag
   await expect(page.locator("#submitBtn")).toBeEnabled();
   await page.locator("#submitBtn").click();
   await expect(page.locator("#instanceForm")).toBeHidden();
-  await expect(page.locator("#enrollInstances")).toBeVisible();
+  await expect(page.locator("#enrollInstances")).toBeHidden();
   await expect.poll(() => createBody).toContain("enroll_request=true");
   resolveCreate();
 
@@ -802,7 +854,7 @@ test("enroll page restores enrolled templates after creation when limit remains 
         reached: false,
         instances: [
           { instance: "existing-guide.example.com", dns_name: "existing-guide.example.com", image: "saashup/guide", version: "v1.0.0", status: "ready" },
-          ...(enrolledGuide ? [{ instance: "guide-app", dns_name: "guide-app.example.com", image: "saashup/guide", version: "v1.2.3", status: "ready", source: "template", instance_count: 0 }] : []),
+          ...(enrolledGuide ? [{ instance: new URLSearchParams(createBody).get("template_name"), dns_name: "guide-app.example.com", image: "saashup/guide", version: "v1.2.3", status: "ready", source: "template", instance_count: 0 }] : []),
         ],
       }),
     });
@@ -829,14 +881,14 @@ test("enroll page restores enrolled templates after creation when limit remains 
   await expect(page.locator("#submitBtn")).toBeEnabled();
   await page.locator("#submitBtn").click();
   await expect(page.locator("#instanceForm")).toBeHidden();
-  await expect(page.locator("#enrollInstances")).toBeVisible();
+  await expect(page.locator("#enrollInstances")).toBeHidden();
   await expect.poll(() => createBody).toContain("enroll_request=true");
   resolveCreate();
 
-  await expect(page.locator("#notif")).toContainText("Enrollment recorded for guide-app.");
+  await expect(page.locator("#notif")).toContainText("Enrollment completed for guide-app.");
   await expect(page.locator("#enrollInstances")).toBeVisible();
   await expect(page.locator("#enrollInstances")).toContainText("2 / 3");
-  await expect(page.locator("#enrollInstances")).toContainText("guide-app");
+  await expect(page.locator("#enrollInstances")).toContainText("guide");
   await expect(page.locator("#instanceForm")).toBeVisible();
 });
 

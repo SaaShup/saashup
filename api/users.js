@@ -1,12 +1,13 @@
 function createUsersHelpers({
   containerEnvValue,
+  customerPaymentStatuses = async () => ({}),
   dockerHosts,
   hostIdQuery,
   imageNameFromRef,
   imagePartsFromContainer,
   labelMapFromContainer,
   logLine,
-  NetBoxClient,
+  PaaShupClient,
   ownerEnvVarName,
   parseProfiles,
   plainObject,
@@ -15,6 +16,8 @@ function createUsersHelpers({
   templateLabelValue = (labels, key) => labels[String(key || "").toLowerCase()] || "",
   visibleProfileNames = () => [],
   writeState,
+  readCustomerState = readState,
+  writeCustomerState = writeState,
 }) {
   function userLimitValue(value) {
     const number = Math.floor(Number(value));
@@ -34,14 +37,17 @@ function createUsersHelpers({
     return plainObject((state || readState()).users);
   }
 
-  function userMaxInstancesOverride(email, templateName) {
+  function userLimitForState(state, email, templateName) {
     const emailKey = normalizedEmail(email);
     const templateKey = normalizedTemplateKey(templateName);
     if (!emailKey || !templateKey) return null;
-    const templates = plainObject(plainObject(storedUserLimits()[emailKey]).templates);
+    const templates = plainObject(plainObject(storedUserLimits(state)[emailKey]).templates);
     const value = templates[templateKey];
     if (value === undefined || value === null || value === "") return null;
     return userLimitValue(value);
+  }
+  async function userMaxInstancesOverride(email, templateName) {
+    return userLimitForState(await readCustomerState(), email, templateName);
   }
 
   // Containers created outside the order/enroll flow (eg. the admin "Create" form) never get a
@@ -86,7 +92,7 @@ function createUsersHelpers({
   async function ownersForProfile(name, config, catalogIndex) {
     if (!config.netbox || !config.token) return [];
 
-    const client = new NetBoxClient(config);
+    const client = new PaaShupClient(config);
     const hosts = await dockerHosts(client, config.tag);
     if (!hosts.length) return [];
 
@@ -118,6 +124,7 @@ function createUsersHelpers({
   async function listUsers(req, res) {
     try {
       const state = readState();
+      const customerState = await readCustomerState();
       const config = plainObject(state.config);
       const profiles = parseProfiles(config.profiles);
       const names = visibleProfileNames().length ? visibleProfileNames() : Object.keys(profiles);
@@ -142,7 +149,7 @@ function createUsersHelpers({
         });
       }
 
-      Object.entries(storedUserLimits(state)).forEach(([email, limits]) => {
+      Object.entries(storedUserLimits(customerState)).forEach(([email, limits]) => {
         if (!ownersByUser.has(email)) ownersByUser.set(email, { user: email, templates: new Map() });
         const entry = ownersByUser.get(email);
         Object.keys(plainObject(plainObject(limits).templates)).forEach((templateKey) => {
@@ -152,10 +159,18 @@ function createUsersHelpers({
         });
       });
 
+      Object.values(plainObject(customerState.stripe_customers)).forEach((association) => {
+        const email = normalizedEmail(plainObject(association).email);
+        if (email && !ownersByUser.has(email)) ownersByUser.set(email, { user: email, templates: new Map() });
+      });
+
       const rows = [];
       [...ownersByUser.values()]
         .sort((left, right) => left.user.localeCompare(right.user))
         .forEach((entry) => {
+          if (!entry.templates.size) {
+            rows.push({ user: entry.user, profiles: [], template: "No instances", instances: 0, limitable: false, max_instances: null, template_default_max_instances: null });
+          }
           [...entry.templates.entries()]
             .sort((left, right) => left[1].template.localeCompare(right[1].template))
             .forEach(([templateKey, templateEntry]) => {
@@ -165,25 +180,28 @@ function createUsersHelpers({
                 template: templateEntry.template,
                 instances: templateEntry.instances,
                 limitable: templateEntry.limitable,
-                max_instances: templateEntry.limitable ? userMaxInstancesOverride(entry.user, templateKey) : null,
+                max_instances: templateEntry.limitable ? userLimitForState(customerState, entry.user, templateKey) : null,
                 template_default_max_instances: templateEntry.limitable ? defaultLimitIndex.get(templateKey) ?? null : null,
               });
             });
         });
 
-      res.json({ users: rows });
+      let paymentStatuses = {};
+      try { paymentStatuses = await customerPaymentStatuses(customerState); }
+      catch { paymentStatuses = Object.fromEntries([...ownersByUser.keys()].map((email) => [email, 'unknown'])); }
+      res.json({ users: rows, payment_statuses: paymentStatuses });
     } catch (error) {
       logLine(`USERS : list failed ${error.message || "unknown error"}`);
       res.status(error.statusCode || 502).json({ detail: error.message });
     }
   }
 
-  function applyUserLimit(email, templateName, rawValue) {
+  async function applyUserLimit(email, templateName, rawValue) {
     const templateKey = normalizedTemplateKey(templateName);
     const hasValue = rawValue !== undefined && rawValue !== null && String(rawValue).trim() !== "";
     const value = hasValue ? userLimitValue(rawValue) : null;
 
-    writeState((state) => {
+    await writeCustomerState((state) => {
       const users = plainObject(state.users);
       const templates = plainObject(plainObject(users[email]).templates);
       if (hasValue) templates[templateKey] = value;
@@ -200,7 +218,7 @@ function createUsersHelpers({
     return value;
   }
 
-  function setUserLimit(req, res) {
+  async function setUserLimit(req, res) {
     const email = normalizedEmail(req.params.email);
     const template = String(req.params.template || "").trim();
     if (!email || !template) {
@@ -208,11 +226,11 @@ function createUsersHelpers({
       return;
     }
 
-    const value = applyUserLimit(email, template, plainObject(req.body).max_instances);
+    const value = await applyUserLimit(email, template, plainObject(req.body).max_instances);
     res.json({ user: email, template, max_instances: value });
   }
 
-  function clearUserLimit(req, res) {
+  async function clearUserLimit(req, res) {
     const email = normalizedEmail(req.params.email);
     const template = String(req.params.template || "").trim();
     if (!email || !template) {
@@ -220,7 +238,7 @@ function createUsersHelpers({
       return;
     }
 
-    applyUserLimit(email, template, null);
+    await applyUserLimit(email, template, null);
     res.json({ user: email, template, max_instances: null });
   }
 

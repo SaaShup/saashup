@@ -29,7 +29,7 @@ function createHelpers(overrides = {}) {
     ensureImageOnHost: async (_client, host) => ({ id: `image-${host.id}` }),
     hostName: (item) => item?.name || item?.display || item?.id || String(item || ""),
     logLine: (message) => calls.logs.push(message),
-    NetBoxClient: class {
+    PaaShupClient: class {
       async list(path, query) {
         if (path.includes("/containers/")) return [];
         if (path.includes("/volumes/")) return [];
@@ -42,7 +42,7 @@ function createHelpers(overrides = {}) {
         return { payload: {} };
       }
     },
-    normalizedSaashupLabelConfig: (data) => data,
+    normalizedSaashupLabelConfig: (data) => ({ network: "existing-network", ...data }),
     requestContainerOperation: async (_client, container, operation, prefix) => {
       calls.operations.push({ container, operation, prefix });
       return true;
@@ -61,6 +61,68 @@ function createHelpers(overrides = {}) {
 }
 
 describe("api create helpers", () => {
+  test("records the customer's billing peak before paid creation finishes", async () => {
+    const recordBillingCreation = vi.fn(async () => {});
+    const { helpers } = createHelpers({ recordBillingCreation });
+    const data = { instance: 'app', netbox: 'http://paashup', traefik: false };
+    await expect(helpers.createInstance({}, data, { isOrderRequest: true, isEnrollRequest: false, orderProfile: 'prod', authUser: { email: 'buyer@example.test' }, billingRequired: true })).resolves.toBe(true);
+    expect(recordBillingCreation).toHaveBeenCalledWith('buyer@example.test', 'container-app', expect.objectContaining({ netbox: 'http://paashup' }));
+  });
+  test("resolves the selected host's Traefik network when enrollment omits one", async () => {
+    const configs = [];
+    const { helpers } = createHelpers({
+      normalizedSaashupLabelConfig: (data) => data,
+      containerConfigPayloadFromForm: (data) => {
+        configs.push({ host: data.host_id, network: data.network });
+        return { env: [], labels: [], mounts: [] };
+      },
+      dockerHosts: async () => [{ id: "host-a" }, { id: "host-b" }],
+      PaaShupClient: class {
+        async list(path, query) {
+          if (path.includes('/containers/') && !Array.isArray(query.host_id)) {
+            return [{ name: 'integration-traefik', labels: [{ key: 'com.docker.compose.service', value: 'traefik' }], host: { id: query.host_id }, network_settings: [{ network: { name: `public-${query.host_id}` } }] }];
+          }
+          return [];
+        }
+        async request(method, path, options = {}) {
+          if (method === 'POST' && path.includes('/containers/')) return { payload: { id: options.body.image } };
+          return { payload: {} };
+        }
+      },
+    });
+    await expect(helpers.createInstance({}, { instance: 'app', all_hosts: true }, {
+      isEnrollRequest: true, isOrderRequest: false, orderProfile: 'prod', authUser: {},
+    })).resolves.toBe(true);
+    expect(configs).toEqual([{ host: 'host-a', network: 'public-host-a' }, { host: 'host-b', network: 'public-host-b' }]);
+  });
+
+  test.each([[[]], [['one', 'two']]])('rejects missing or ambiguous Traefik networks before creating anything: %j', async (networks) => {
+    const ensureImageOnHost = vi.fn();
+    const { helpers } = createHelpers({
+      normalizedSaashupLabelConfig: (data) => data,
+      ensureImageOnHost,
+      PaaShupClient: class {
+        async list(path, query) {
+          return path.includes('/containers/') && !Array.isArray(query.host_id)
+            ? [{ name: 'traefik', host: 'host-a', network_settings: networks.map((name) => ({ network: { name } })) }]
+            : [];
+        }
+      },
+    });
+    await expect(helpers.createInstance({}, { instance: 'app' }, {
+      isEnrollRequest: true, isOrderRequest: false, orderProfile: 'prod', authUser: {},
+    })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('host-a') });
+    expect(ensureImageOnHost).not.toHaveBeenCalled();
+  });
+  test('reports the requested host tag when no matching hosts are available', async () => {
+    const { calls, helpers } = createHelpers({ dockerHosts: async () => [] });
+    const result = await helpers.createInstance({}, { instance: 'tile', tag: 'eu-west' }, {
+      isEnrollRequest: false, isOrderRequest: true, orderProfile: 'prod', authUser: {},
+    });
+    expect(result).toBe(false);
+    expect(calls.logs).toContain('CREATE : no Docker hosts found with tag eu-west');
+    expect(calls.statusUpdates).toEqual([]);
+  });
   test("createInstance returns failed and marks enrollment failed when no hosts are available", async () => {
     const { calls, helpers } = createHelpers({
       dockerHosts: async () => [],
@@ -86,7 +148,7 @@ describe("api create helpers", () => {
         calls.operations.push(container.id);
         return container.id.includes("host-a");
       },
-      NetBoxClient: class {
+      PaaShupClient: class {
         async list() {
           return [];
         }
@@ -123,7 +185,7 @@ describe("api create helpers", () => {
         throw new Error("mail down");
       },
       volumePayloadsFromForm: () => [{ host: "host-a", name: "data" }, { host: "host-a", name: "cache" }],
-      NetBoxClient: class {
+      PaaShupClient: class {
         async list(path, query) {
           if (path.includes("/volumes/") && query.name === "data") return [{ id: "volume-data", name: "data", host: { id: "host-a" } }];
           if (path.includes("/volumes/")) return [];
@@ -165,7 +227,7 @@ describe("api create helpers", () => {
         throw {};
       },
       volumePayloadsFromForm: () => [{ name: "shared" }, { host: "host-a", name: "data" }, { host: "host-a", name: "cache" }],
-      NetBoxClient: class {
+      PaaShupClient: class {
         async list(path, query) {
           if (path.includes("/volumes/") && query.name === "shared") return [{ id: "shared-volume", name: "shared", host: { id: "other-host" } }];
           if (path.includes("/volumes/") && query.name === "data") return [
@@ -208,7 +270,7 @@ describe("api create helpers", () => {
     const requestBodies = [];
     const { helpers } = createHelpers({
       volumePayloadsFromForm: () => [{ host: "host-a", name: "" }],
-      NetBoxClient: class {
+      PaaShupClient: class {
         async list(path) {
           if (path.includes("/volumes/")) return [null];
           if (path.includes("/containers/")) return [];
@@ -238,7 +300,7 @@ describe("api create helpers", () => {
     }));
   });
 
-  test("createInstance converts container log driver options to a list for NetBox patch", async () => {
+  test("createInstance converts container log driver options to a list for PaaShup patch", async () => {
     const requestBodies = [];
     const { helpers } = createHelpers({
       containerConfigPayloadFromForm: (data, id) => ({
@@ -249,7 +311,7 @@ describe("api create helpers", () => {
         log_driver: "syslog",
         log_driver_options: { "syslog-address": "udp://127.0.0.1:5514", tag: "{{.Name}}" },
       }),
-      NetBoxClient: class {
+      PaaShupClient: class {
         async list(path) {
           if (path.includes("/containers/")) return [];
           if (path.includes("/volumes/")) return [];
@@ -292,7 +354,7 @@ describe("api create helpers", () => {
           log_driver: "json-file",
           log_driver_options: logDriverOptions,
         }),
-        NetBoxClient: class {
+        PaaShupClient: class {
           async list(path) {
             if (path.includes("/containers/")) return [];
             if (path.includes("/volumes/")) return [];
@@ -349,7 +411,7 @@ describe("api create helpers", () => {
     const requestBodies = [];
     const { calls, helpers } = createHelpers({
       volumePayloadsFromForm: () => [{ host: "host-a", name: "data" }],
-      NetBoxClient: class {
+      PaaShupClient: class {
         async list(path, query) {
           if (path.includes("/volumes/") && query.name === "data") return [{ id: "volume-data", name: "data", host: "host-a" }];
           if (path.includes("/containers/")) return [];

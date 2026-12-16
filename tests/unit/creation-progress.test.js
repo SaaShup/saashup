@@ -39,4 +39,19 @@ describe("creation progress tracker", () => {
       clearCreationProgress("app-3.localhost");
     }
   });
+
+  test('starting a new operation prunes old entries while retaining recent progress', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      setCreationProgress('old', 1, 'Starting');
+      vi.advanceTimersByTime(14 * 60 * 1000);
+      setCreationProgress('recent', 2, 'Preparing');
+      vi.advanceTimersByTime(2 * 60 * 1000);
+      setCreationProgress('new', 3, 'Running');
+      expect(creationProgressFor('old')).toBeNull();
+      expect(creationProgressFor('recent')).toMatchObject({ step: 2 });
+      expect(creationProgressFor('new')).toMatchObject({ step: 3 });
+    } finally { clearCreationProgress(['old', 'recent', 'new']); vi.useRealTimers(); }
+  });
 });
