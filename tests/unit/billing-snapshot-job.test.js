@@ -21,6 +21,7 @@ test('captures running and stopped paid instances and never resamples a recorded
 
 function fixture(options = {}) {
   const days = {};
+  const saveEvent = vi.fn();
   const containers = options.containers || [{ id: 1, state: 'running', labels: { name: 'Tile', owner: 'buyer@example.test' } }];
   const requests = [];
   class Client {
@@ -39,10 +40,10 @@ function fixture(options = {}) {
     hostMatchesTag: h => h.id === 7, labelMapFromContainer: c => c.labels || {}, templateLabelValue: (l, k) => l[k],
     containerEnvValue: () => options.envOwner || '', ownerEnvVarName: () => 'OWNER',
     templateEntriesFromConfigContext: () => options.templates || [{ name: 'Tile', template: { config_profile: 'prod', monthly_price_cents: 1000 } }],
-    templateCatalogScope: () => ({}), store: { read: async () => days, save: async snapshot => { days[snapshot.date] = snapshot; return true; } },
+    templateCatalogScope: () => ({}), store: { read: async () => days, save: async snapshot => { days[snapshot.date] = snapshot; return true; }, saveEvent },
     now: options.useDefaultClock ? undefined : options.now || (() => new Date('2026-12-11T00:01:00Z')),
   });
-  return { job, days, requests };
+  return { job, days, requests, saveEvent };
 }
 
 test('snapshot filters paid profiles, tagged hosts and infrastructure; owner can come from the environment', async () => {
@@ -148,4 +149,17 @@ test('creation records only its owner and requires the new instance in inventory
   await job.recordCreation('buyer@example.test', 1, { netbox: 'http://paashup' });
   expect(saved).toHaveBeenCalledOnce();
   expect(saved.mock.calls[0][0].records).toMatchObject([{ owner: 'buyer@example.test' }]);
+});
+
+test('creation retries missing inventory and fails closed without saving an event', async () => {
+  vi.useFakeTimers();
+  try {
+    const f = fixture();
+    await expect(f.job.recordCreation('', 1, { netbox: 'http://paashup' })).rejects.toThrow('identity is missing');
+    const attempt = f.job.recordCreation('buyer@example.test', 99, { netbox: 'http://paashup' });
+    const result = expect(attempt).rejects.toThrow('not visible in billing inventory');
+    await vi.advanceTimersByTimeAsync(5000);
+    await result;
+    expect(f.saveEvent).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
 });

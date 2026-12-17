@@ -96,6 +96,33 @@ describe("api create helpers", () => {
     expect(configs).toEqual([{ host: 'host-a', network: 'public-host-a' }, { host: 'host-b', network: 'public-host-b' }]);
   });
 
+  test.each([
+    { display: '/traefik' },
+    { name: 'proxy', image: { name: 'docker.io/library/traefik:v3' } },
+  ])('detects Traefik by display name or image: %j', async (identity) => {
+    const configPayload = vi.fn(() => ({ env: [], labels: [], mounts: [] }));
+    const { helpers } = createHelpers({
+      normalizedSaashupLabelConfig: data => data,
+      containerConfigPayloadFromForm: configPayload,
+      PaaShupClient: class {
+        async list(path, query) {
+          if (path.includes('/containers/') && !Array.isArray(query.host_id)) return [
+            { name: 'other', image: { name: 'nginx' }, host: 'host-a' },
+            { ...identity, host: 'host-a', network_settings: [{ network: { name: 'public' } }] },
+          ];
+          return [];
+        }
+        async request(method, path, options = {}) {
+          return { payload: method === 'POST' ? { id: options.body.image } : {} };
+        }
+      },
+    });
+    await expect(helpers.createInstance({}, { instance: 'app' }, {
+      isEnrollRequest: true, isOrderRequest: false, orderProfile: 'prod', authUser: {},
+    })).resolves.toBe(true);
+    expect(configPayload).toHaveBeenCalledWith(expect.objectContaining({ network: 'public' }));
+  });
+
   test.each([[[]], [['one', 'two']]])('rejects missing or ambiguous Traefik networks before creating anything: %j', async (networks) => {
     const ensureImageOnHost = vi.fn();
     const { helpers } = createHelpers({

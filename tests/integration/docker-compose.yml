@@ -195,8 +195,12 @@ services:
       - agent
   
   keycloak:
-    image: ghcr.io/saashup/keycloak:${INTEGRATION_KEYCLOAK_IMAGE_TAG:-v1.4.0}
-    pull_policy: always
+    image: saashup/integration-keycloak:integration
+    build:
+      context: .
+      dockerfile: keycloak.Dockerfile
+      args:
+        KEYCLOAK_TAG: ${INTEGRATION_KEYCLOAK_IMAGE_TAG:-v1.4.0}
     container_name: integration-keycloak
     labels:
       traefik.enable: "false"
@@ -211,8 +215,6 @@ services:
       GRAFANA_OIDC_CLIENT_SECRET: integration-only
       SAASHUP_OIDC_CLIENT_SECRET: integration-only
       PAASBOX_OIDC_CLIENT_SECRET: integration-only
-    volumes:
-      - ./keycloak-realm.json:/tmp/integration-realm.json:ro
     ports:
       - "${INTEGRATION_KEYCLOAK_PORT:-8083}:${INTEGRATION_KEYCLOAK_PORT:-8083}"
       - "${INTEGRATION_APP_PORT:-3000}:1880"
@@ -220,17 +222,15 @@ services:
       - "127.0.0.1:${INTEGRATION_FORGE_PORT:-3003}:3003"
 
   keycloak-bootstrap:
-    image: saashup/integration-app:integration
+    image: saashup/integration-keycloak-bootstrap:integration
     build:
-      context: ../..
+      context: .
+      dockerfile: keycloak-bootstrap.Dockerfile
     container_name: integration-keycloak-bootstrap
-    entrypoint: ["node", "/bootstrap/keycloak-clients.cjs"]
     environment:
       KEYCLOAK_PORT: ${INTEGRATION_KEYCLOAK_PORT:-8083}
       GRAFANA_PORT: ${INTEGRATION_GRAFANA_PORT:-3002}
       FORGE_PORT: ${INTEGRATION_FORGE_PORT:-3003}
-    volumes:
-      - ./keycloak-clients.cjs:/bootstrap/keycloak-clients.cjs:ro
     depends_on:
       - keycloak
 
@@ -256,6 +256,12 @@ services:
       OIDC_CLIENT_SECRET: integration-only
       OIDC_REDIRECT_URI: http://127.0.0.1:${INTEGRATION_APP_PORT:-3000}/oidc/callback
       OIDC_BEARER_AUDIENCE: saashup-api
+      ASSISTANT_AI_PROVIDER: ${INTEGRATION_ASSISTANT_AI_PROVIDER:-openai}
+      ASSISTANT_AI_MODEL: ${INTEGRATION_ASSISTANT_AI_MODEL:-gpt-4.1-mini}
+      OPENAI_API_KEY: ${INTEGRATION_OPENAI_API_KEY:-${OPENAI_API_KEY:-}}
+      ANTHROPIC_API_KEY: ${INTEGRATION_ANTHROPIC_API_KEY:-}
+      ASSISTANT_OPENAI_BASE_URL: ${INTEGRATION_OPENAI_BASE_URL:-}
+      ASSISTANT_DAILY_REQUEST_LIMIT: ${INTEGRATION_ASSISTANT_DAILY_REQUEST_LIMIT:-100}
       SESSION_SECRET: integration-only
       PUBLIC_IMAGE: false
       INTEGRATION_PUBLISHER_SECRET: ${INTEGRATION_PUBLISHER_SECRET:-integration-only-publisher}

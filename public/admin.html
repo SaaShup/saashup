@@ -36,66 +36,75 @@
       </div>
 
       <nav class="nav">
-        <div class="nav-section-label">Settings</div>
-        <a href="#" class="menu nav-item" data-action="environment" id="menu_environment" title="Environment">
+        <button type="button" class="nav-section-label" aria-expanded="false"><span>Settings</span><span class="nav-section-chevron" aria-hidden="true">⌄</span></button>
+        <a href="#" class="menu nav-item nav-section-hidden" data-action="environment" id="menu_environment" title="Environment">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16"></path><path d="M4 12h16"></path><path d="M4 17h16"></path><path d="M8 7v10"></path></svg></span>
           <span class="nav-label">Environment</span>
         </a>
-        <a href="#" class="menu nav-item" data-action="branding" id="menu_branding" title="Branding">
+        <a href="#" class="menu nav-item nav-section-hidden" data-action="branding" id="menu_branding" title="Branding">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 2-.9 2-2 0-.6-.2-1-.6-1.4-.3-.4-.5-.8-.5-1.3 0-1.1.9-2 2-2h2.2c2.1 0 3.9-1.8 3.9-3.9A7.6 7.6 0 0 0 12 3z"></path><circle cx="7.5" cy="11.5" r="1"></circle><circle cx="11" cy="7.5" r="1"></circle><circle cx="15.5" cy="9.5" r="1"></circle></svg></span>
           <span class="nav-label">Branding</span>
         </a>
-        <a href="#" class="menu nav-item active" data-action="config" id="menu_config" title="Config">
+        <a href="#" class="menu nav-item nav-section-hidden active" data-action="config" id="menu_config" title="Config">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M4.6 7.5l2.6 1.5M16.8 15l2.6 1.5M4.6 16.5 7.2 15M16.8 9l2.6-1.5"></path><circle cx="12" cy="12" r="4"></circle></svg></span>
           <span class="nav-label">Profiles</span>
         </a>
-        <a href="#" class="menu nav-item" data-action="template" id="menu_template" title="Template">
+        <a href="#" class="menu nav-item nav-section-hidden" data-action="template" id="menu_template" title="Template">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg></span>
           <span class="nav-label">Template</span>
         </a>
-        <div class="nav-section-label">Operations</div>
-        <a href="#" class="menu nav-item" data-action="create" id="menu_create" title="Create">
+        <button type="button" class="nav-section-label" aria-expanded="false"><span>Operations</span><span class="nav-section-chevron" aria-hidden="true">⌄</span></button>
+        <a href="#" class="menu nav-item nav-section-hidden" data-action="create" id="menu_create" title="Create">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 4h12"></path><path d="M6 9h12"></path><path d="M9 14h6"></path><path d="M12 12v8"></path><path d="M9 17h6"></path></svg></span>
           <span class="nav-label">Create</span>
         </a>
-        <a href="#" class="menu nav-item" data-action="recreate" id="menu_recreate" title="Upgrade">
+        <a href="#" class="menu nav-item nav-section-hidden" data-action="recreate" id="menu_recreate" title="Upgrade">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 6v5h-5"></path><path d="M4 18v-5h5"></path><path d="M19 11a7 7 0 0 0-11.7-5.1"></path><path d="M5 13a7 7 0 0 0 11.7 5.1"></path></svg></span>
           <span class="nav-label">Upgrade</span>
         </a>
-        <a href="#" class="menu nav-item" data-action="restart" id="menu_restart" title="Operate">
+        <a href="#" class="menu nav-item nav-section-hidden" data-action="restart" id="menu_restart" title="Operate">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 6h13"></path><path d="M8 12h13"></path><path d="M8 18h13"></path><path d="M3 6h.01"></path><path d="M3 12h.01"></path><path d="M3 18h.01"></path></svg></span>
           <span class="nav-label">Operate</span>
         </a>
-        <a href="#" class="menu nav-item danger" data-action="delete" id="menu_delete" title="Delete">
+        <a href="#" class="menu nav-item nav-section-hidden danger" data-action="delete" id="menu_delete" title="Delete">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M6 7l1 14h10l1-14"></path><path d="M9 7V4h6v3"></path></svg></span>
           <span class="nav-label">Delete</span>
         </a>
-        <a href="#" class="menu nav-item danger" data-action="refresh_hosts" id="menu_refresh_hosts" title="Refresh">
+        <a href="#" class="menu nav-item nav-section-hidden danger" data-action="refresh_hosts" id="menu_refresh_hosts" title="Refresh">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.9-3"></path><path d="M4 5v5h5"></path><path d="M4 13a8 8 0 0 0 14.9 3"></path><path d="M20 19v-5h-5"></path></svg></span>
           <span class="nav-label">Refresh</span>
         </a>
-        <div class="nav-section-label">Tools</div>
-        <a href="#" class="menu nav-item" data-action="workflow" id="menu_workflow" title="Workflows">
+        <button type="button" class="nav-section-label" aria-expanded="false"><span>Tools</span><span class="nav-section-chevron" aria-hidden="true">⌄</span></button>
+        <a href="#" class="menu nav-item nav-section-hidden" data-action="mcp" id="menu_mcp" title="MCP"><span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">MCP</span></a>
+        <a href="#" class="menu nav-item nav-section-hidden" data-action="workflow" id="menu_workflow" title="Workflows">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 5h4v4H6z"></path><path d="M14 15h4v4h-4z"></path><path d="M8 9v3a3 3 0 0 0 3 3h3"></path><path d="M14 7h4"></path><path d="M16 5v4"></path></svg></span>
           <span class="nav-label">Workflows</span>
         </a>
-        <a href="#" class="menu nav-item" data-action="report" id="menu_report" title="Reports">
+        <a href="#" class="menu nav-item nav-section-hidden" data-action="report" id="menu_report" title="Reports">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 19V5"></path><path d="M4 19h16"></path><path d="M8 16v-5"></path><path d="M12 16V8"></path><path d="M16 16v-3"></path></svg></span>
           <span class="nav-label">Reports</span>
         </a>
-        <div class="nav-section-label">Customers</div>
-        <a href="#" class="menu nav-item" data-action="users" id="menu_users" title="Customers">
+        <button type="button" class="nav-section-label" aria-expanded="false"><span>Customers</span><span class="nav-section-chevron" aria-hidden="true">⌄</span></button>
+        <a href="#" class="menu nav-item nav-section-hidden" data-action="users" id="menu_users" title="Customers">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M16 11a4 4 0 1 0-8 0"></path><circle cx="12" cy="7" r="3"></circle><path d="M4 21a8 8 0 0 1 16 0"></path></svg></span>
           <span class="nav-label">Customers</span>
         </a>
-        <a href="#" class="menu nav-item" data-action="payments" id="menu_payments" title="Payments">
+        <a href="#" class="menu nav-item nav-section-hidden" data-action="payments" id="menu_payments" title="Payments">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M3 10h18"></path></svg></span>
           <span class="nav-label">Payments</span>
         </a>
-        <div class="nav-section-label">Help</div>
-        <a href="#" class="menu nav-item" data-action="documentation" id="menu_documentation" title="Documentation">
+        <button type="button" class="nav-section-label" aria-expanded="false"><span>Help</span><span class="nav-section-chevron" aria-hidden="true">⌄</span></button>
+        <a href="#" class="menu nav-item nav-section-hidden" data-action="documentation" id="menu_documentation" title="Documentation">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg></span>
           <span class="nav-label">Documentation</span>
+        </a>
+        <a href="/api-docs/" class="nav-item nav-section-hidden" title="Swagger API" target="_blank" rel="noopener noreferrer">
+          <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m8 5-6 7 6 7M16 5l6 7-6 7M14 3l-4 18"></path></svg></span>
+          <span class="nav-label">Swagger API</span>
+        </a>
+        <a href="/mcp-docs.html" class="nav-item nav-section-hidden" title="MCP tools" target="_blank" rel="noopener noreferrer">
+          <span class="nav-icon" aria-hidden="true">✦</span>
+          <span class="nav-label">MCP tools</span>
         </a>
       </nav>
     </aside>
@@ -592,12 +601,29 @@
           <p id="stripe-message" role="status" aria-live="polite"></p>
         </div>
 
+        <div class="card environment-card hidden" id="mcpCard">
+          <div class="card-header"><div><h3>MCP and AI assistant</h3><p>Configure the AI provider used by the SaaShup assistant. Changes take effect immediately.</p></div></div>
+          <p>MCP endpoint: <code id="mcpSettingsUrl"></code></p>
+          <form id="mcpSettingsForm" class="billing-grid">
+            <label class="field"><span>Provider</span><select name="ASSISTANT_AI_PROVIDER" aria-label="Provider"><option value="">Disabled</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option></select></label>
+            <label class="field" data-ai-field><span>Model</span><select id="mcpModelSelect" aria-label="Model"></select></label>
+            <label class="field" id="mcpCustomModelField" data-ai-field><span>Custom model ID</span><input name="ASSISTANT_AI_MODEL" maxlength="2048" placeholder="Enter a model ID"></label>
+            <label class="field" data-ai-provider="openai"><span>OpenAI API key</span><input name="OPENAI_API_KEY" type="password" autocomplete="new-password" placeholder="Leave blank to keep current key"><small id="openaiKeyStatus"></small></label>
+            <label class="field" data-ai-provider="anthropic"><span>Anthropic API key</span><input name="ANTHROPIC_API_KEY" type="password" autocomplete="new-password" placeholder="Leave blank to keep current key"><small id="anthropicKeyStatus"></small></label>
+            <label class="field" data-ai-provider="openai"><span>OpenAI base URL (optional)</span><input name="ASSISTANT_OPENAI_BASE_URL" type="url" placeholder="Default OpenAI endpoint"></label>
+            <label class="field" data-ai-field><span>Requests per user per day</span><input name="ASSISTANT_DAILY_REQUEST_LIMIT" type="number" min="1" max="100000" required></label>
+            <label class="field" data-ai-field><span>Maximum output tokens per step</span><input name="ASSISTANT_MAX_OUTPUT_TOKENS" type="number" min="1" max="8192" required></label>
+            <button type="submit" class="btn btn-primary">Save MCP settings</button>
+          </form>
+          <p id="mcpSettingsMessage" role="status" aria-live="polite"></p>
+        </div>
+
         <div class="card environment-card hidden" id="environmentCard">
           <div class="card-header">
             <div class="card-title-row">
               <div>
                 <h3>Environment</h3>
-                <p>Runtime environment variables available to the server.</p>
+                <p>Runtime environment variables available to the server. Update them in the container configuration and recreate the container.</p>
               </div>
               <button type="button" class="btn btn-primary" id="refreshEnvironmentBtn">Refresh</button>
             </div>
@@ -913,6 +939,7 @@ APP_OWNER_EMAIL=owner@example.com</code></pre>
             <p>For example, ask: <em>“List my SaaShup instances and their status.”</em></p>
 
             <h4>MCP server address</h4>
+            <p>See the <a href="/mcp-docs.html" target="_blank" rel="noopener noreferrer">MCP tool documentation</a> for available tools and their parameters.</p>
             <label class="field" for="mcpServerUrl"><span class="field-label">SaaShup MCP URL</span><input id="mcpServerUrl" type="text" readonly value="/mcp"></label>
             <button type="button" class="btn btn-secondary" data-copy-mcp-url>Copy MCP address</button>
             <p>Use a publicly reachable HTTPS address for cloud assistants. A local address such as <code>localhost</code> is only available to clients on the same machine or through a suitable tunnel.</p>

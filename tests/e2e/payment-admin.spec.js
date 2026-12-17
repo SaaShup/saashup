@@ -17,6 +17,7 @@ test('admin connects and tests Stripe and can then enable profile payments', asy
   await page.goto('/admin');
   await expect(page.locator('#payment_required')).toBeDisabled();
   await expect(page.locator('#testStripeBtn')).toBeHidden();
+  await page.getByRole('button', { name: 'Customers', exact: true }).click();
   await page.locator('#menu_payments').click();
   await expect(page.locator('#stripe-status')).toHaveText('No Stripe account configured.');
   await expect(page.locator('#testStripeBtn')).toBeVisible();
@@ -31,6 +32,7 @@ test('admin connects and tests Stripe and can then enable profile payments', asy
     { pathname: '/admin/payment-settings/test', body: { secret_key: 'sk_test_example' } },
     { pathname: '/admin/payment-settings', body: { secret_key: 'sk_test_example' } },
   ]);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.locator('#menu_config').click();
   await expect(page.locator('#testStripeBtn')).toBeHidden();
   await expect(page.locator('#payment_required')).toBeEnabled();
@@ -44,12 +46,14 @@ test('admin sees a Stripe verification failure without marking the account conne
     ? { status: 400, json: { detail: 'The Stripe key is invalid.' } }
     : { json: { configured: false } }));
   await page.goto('/admin');
+  await page.getByRole('button', { name: 'Customers', exact: true }).click();
   await page.locator('#menu_payments').click();
   await expect(page.locator('#stripe-status')).toHaveText('No Stripe account configured.');
   await page.locator('#stripe-secret').fill('sk_test_invalid');
   await page.locator('#stripe-settings-form button[type="submit"]').click();
   await expect(page.locator('#stripe-message')).toHaveText('The Stripe key is invalid.');
   await expect(page.locator('#stripe-status')).not.toHaveClass(/stripe-connected/);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.locator('#menu_config').click();
   await expect(page.locator('#payment_required')).toBeDisabled();
 });
@@ -65,6 +69,7 @@ test('customers show ready, incomplete and unknown payment statuses', async ({ p
     payment_statuses: { 'ready@example.test': 'ready', 'incomplete@example.test': 'incomplete', 'unknown@example.test': 'unknown' },
   } }));
   await page.goto('/admin');
+  await page.getByRole('button', { name: 'Customers', exact: true }).click();
   await page.locator('#menu_users').click();
   await expect(page.locator('[data-user-row="ready@example.test"]')).toContainText('Payment ready');
   await expect(page.locator('[data-user-row="incomplete@example.test"]')).toContainText('Payment setup incomplete');

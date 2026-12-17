@@ -8,6 +8,7 @@ function makeApp() {
   app.get('/login', (req, res, next) => auth.login(req, res).catch(next));
   app.get('/callback', auth.callback);
   app.get('/identity', (req, res) => res.json({ user: req.authUser || null, payment: req.paymentIdentity || null }));
+  app.get('/protected', auth.loginRequired, (req, res) => res.json({ user: req.authUser, payment: req.paymentIdentity || null }));
   app.use((err, _req, res, _next) => res.status(err.statusCode || 500).json({ detail: err.message }));
   return app;
 }
@@ -38,6 +39,14 @@ test('token exchange failures do not create an authenticated session', async () 
   const response = await request(app).get('/callback').query({ state: auth.state, code: 'bad' }).set('Cookie', auth.cookies).expect(400);
   expect(response.body.detail).toBe('invalid code');
   expect(response.headers['set-cookie']).toBeUndefined();
+});
+
+test('callback handles a token response with no identity claims', async () => {
+  setOidcFetchForTests(async url => new Response(JSON.stringify(String(url).endsWith('/token') ? {} : metadata)));
+  const app = makeApp(); const auth = await login(app);
+  const callback = await request(app).get('/callback').query({ state: auth.state, code: 'ok' }).set('Cookie', auth.cookies).expect(302);
+  const identity = await request(app).get('/identity').set('Cookie', callback.headers['set-cookie']).expect(200);
+  expect(identity.body).toEqual({ user: { user: '', email: '', name: '' }, payment: null });
 });
 
 test('untrusted userinfo and ID token claims cannot provide a payment identity', async () => {
@@ -115,4 +124,38 @@ test('tampered session cookies do not authenticate a buyer', async () => {
   const tampered = `${cookie.slice(0, -1)}${cookie.endsWith('a') ? 'b' : 'a'}`;
   expect((await request(app).get('/identity').set('Cookie', tampered).expect(200)).body).toEqual({ user: null, payment: null });
   expect((await request(app).get('/identity').set('Cookie', cookie).expect(200)).body.payment).toMatchObject({ subject: 'buyer', email: 'buyer@example.test' });
+});
+
+test('invalid bearer credentials cannot fall back to an otherwise valid login session', async () => {
+  setOidcFetchForTests(async url => {
+    if (String(url).endsWith('/token')) return new Response(JSON.stringify({ access_token: 'access' }));
+    if (String(url).endsWith('/userinfo')) return new Response(JSON.stringify({ sub: 'buyer', email: 'buyer@example.test', email_verified: true }));
+    return new Response(JSON.stringify(metadata));
+  });
+  const app = makeApp();
+  const start = await login(app);
+  const callback = await request(app).get('/callback').query({ state: start.state, code: 'ok' }).set('Cookie', start.cookies).expect(302);
+  const cookies = callback.headers['set-cookie'];
+  expect((await request(app).get('/protected').set('Cookie', cookies).expect(200)).body.payment).toMatchObject({ subject: 'buyer' });
+  const invalid = await request(app).get('/protected').set('Cookie', cookies).set('Authorization', 'Bearer invalid').expect(401);
+  expect(invalid.headers['www-authenticate']).toContain('invalid_token');
+  expect(invalid.body.detail).toBe('invalid bearer token');
+});
+
+test('logout clears an authenticated session when the provider has no logout endpoint', async () => {
+  setOidcFetchForTests(async url => {
+    if (String(url).endsWith('/token')) return new Response(JSON.stringify({ access_token: 'access' }));
+    if (String(url).endsWith('/userinfo')) return new Response(JSON.stringify({ sub: 'buyer', email: 'buyer@example.test', email_verified: true }));
+    return new Response(JSON.stringify(metadata));
+  });
+  const auth = createOidcAuth({ enabled: true, clientId: 'web', clientSecret: 'secret', issuerUrl: 'https://id.example/realm', redirectUri: 'https://app.example/callback' });
+  const app = express(); app.use(auth.attachUser);
+  app.get('/login', (req, res, next) => auth.login(req, res).catch(next));
+  app.get('/callback', auth.callback);
+  app.get('/logout', (req, res, next) => auth.logout(req, res).catch(next));
+  app.get('/identity', (req, res) => res.json({ user: req.authUser || null }));
+  const start = await login(app);
+  const callback = await request(app).get('/callback').query({ state: start.state, code: 'ok' }).set('Cookie', start.cookies).expect(302);
+  await request(app).get('/logout').query({ rd: '/catalog' }).set('Cookie', callback.headers['set-cookie']).expect(302).expect('Location', '/catalog');
+  expect((await request(app).get('/identity').set('Cookie', callback.headers['set-cookie']).expect(200)).body.user).toBeNull();
 });

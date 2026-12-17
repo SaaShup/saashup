@@ -1369,6 +1369,7 @@ test.describe("branding", () => {
 
     const pngBuffer = await page.screenshot();
 
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page.click("#menu_branding");
     await page.fill("#branding_name", brandingName);
     await page.setInputFiles("#brandLogoFile", { name: "logo.png", mimeType: "image/png", buffer: pngBuffer });
@@ -1608,7 +1609,7 @@ test.describe('Stripe sandbox payment integration', () => {
 
       const beforeOrder = await buyerApi.get('/payment/upcoming');
       await expectOk(beforeOrder, 'read monthly price before ordering');
-      expect((await beforeOrder.json()).total_cents).toBe(0);
+      expect(await beforeOrder.json()).toMatchObject({ total_cents: 0, has_instances: false });
       instanceRequested = true;
       const ordered = await postForm(buyerApi, '/create', fields);
       await expectOk(ordered, 'create paid instance');
@@ -1633,7 +1634,7 @@ test.describe('Stripe sandbox payment integration', () => {
       const upcoming = await buyerApi.get('/payment/upcoming');
       await expectOk(upcoming, 'read upcoming usage');
       const upcomingData = await upcoming.json();
-      expect(upcomingData).toMatchObject({ scheduled: false, total_cents: 1000, lines: [{ profile, template: templateName, count: 1, amount_cents: 1000 }] });
+      expect(upcomingData).toMatchObject({ scheduled: false, total_cents: 1000, has_instances: false, lines: [{ profile, template: templateName, count: 1, amount_cents: 1000 }] });
       expect(upcomingData.review_required, `Billing snapshots require review; missing dates: ${(upcomingData.missing_dates || []).join(', ')}`).toBe(false);
       await buyer.reload();
       await expect(buyer.locator('#upcoming-bill')).toHaveText('€10.00');

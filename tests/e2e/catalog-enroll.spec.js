@@ -216,6 +216,12 @@ test("admin enrollment disables public registry lookup when public images are di
 
 test("catalog page shows the account menu", async ({ page }) => {
   let catalogLimitUrl = "";
+  let orderLimitUrl = "";
+  await page.route('**/order/limit?**', route => {
+    orderLimitUrl = route.request().url();
+    return route.fulfill({ json: { reached: false, used: 1, max: 4, remaining: 3, instances: [] } });
+  });
+  await page.route('**/payment/order-readiness', route => route.fulfill({ json: { ready: true } }));
   await page.route("**/session/user", async (route) => {
     await route.fulfill({
       status: 200,
@@ -283,7 +289,9 @@ test("catalog page shows the account menu", async ({ page }) => {
   await expect(page.locator(".catalog-status-ready")).toHaveText("Ready");
   await expect(page.locator(".catalog-status-failed")).toHaveText("Failed");
   await expect(page.locator(".catalog-card").first().getByRole("link", { name: "flowg" })).toHaveCount(0);
-  await expect(page.locator(".catalog-card").first().getByRole("button", { name: "Install flowg" })).toBeVisible();
+  await expect(page.locator(".catalog-card").first().getByRole("button", { name: "Install flowg" })).toBeEnabled();
+  expect(new URL(orderLimitUrl).searchParams.get('profile')).toBe('netbox-prod');
+  expect(new URL(orderLimitUrl).searchParams.get('template')).toBe('flowg');
   await page.locator("#catalogSearch").fill("nginx");
   await expect(page.locator(".catalog-card")).toHaveCount(1);
   await expect(page.locator(".catalog-card")).toContainText("nginx:1.27");
@@ -363,6 +371,11 @@ test("catalog Install uses the buyer's template limits and payment readiness", a
 });
 
 test("catalog page hides enroll menu when public images are disabled for non-admin users", async ({ page }) => {
+  let orderLimitUrl = '';
+  await page.route('**/order/limit?**', route => {
+    orderLimitUrl = route.request().url();
+    return route.fulfill({ json: { reached: false, used: 0, max: 1, remaining: 1, instances: [] } });
+  });
   await page.route("**/session/user", async (route) => {
     await route.fulfill({
       status: 200,
@@ -407,6 +420,9 @@ test("catalog page hides enroll menu when public images are disabled for non-adm
   }, {}, [], undefined, "/catalog");
 
   await expect(page.locator("#catalogList")).toContainText("saashup/demo:v1.0.0");
+  await expect(page.getByRole('button', { name: 'Install demo' })).toBeEnabled();
+  expect(new URL(orderLimitUrl).searchParams.get('profile')).toBe('demo');
+  expect(new URL(orderLimitUrl).searchParams.get('template')).toBe('demo');
   await expect(page.locator('.order-page-menu a[href="/enroll"]')).toBeHidden();
   await expect(page.locator("#adminLink")).toBeHidden();
 });

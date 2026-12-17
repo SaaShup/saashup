@@ -1124,7 +1124,7 @@ describe("server routes", () => {
       });
   });
 
-  test("serves the catalog landing page at / and /catalog", async () => {
+  test("serves the assistant landing page at / and the catalog at /catalog", async () => {
     const { request } = await loadServer();
 
     await request.get("/")
@@ -1132,6 +1132,7 @@ describe("server routes", () => {
       .expect(200)
       .expect((res) => {
         expect(res.text).toContain("<html");
+        expect(res.text).toContain('id="assistant-title"');
         expect(res.headers["cache-control"]).toContain("no-store");
       });
 
@@ -1140,6 +1141,7 @@ describe("server routes", () => {
       .expect(200)
       .expect((res) => {
         expect(res.text).toContain("<html");
+        expect(res.text).toContain('class="catalog-page"');
       });
   });
 

@@ -1,5 +1,24 @@
 const { test, expect, fs, openAdmin, appVersion, packageJson } = require("./fixtures");
 
+test('public MCP reference lists and filters tool schemas', async ({ page }) => {
+  await page.goto('/mcp-docs.html');
+  await expect(page.getByRole('heading', { name: 'MCP tools' })).toBeVisible();
+  await page.getByLabel('Search tools').fill('publish_project');
+  const tool = page.locator('details').filter({ hasText: 'publish_project' });
+  await expect(tool).toHaveCount(1);
+  await tool.locator('summary').click();
+  await expect(tool).toContainText('administrator');
+  await expect(tool.locator('pre')).toContainText('repository');
+});
+
+test('Help menu links to the API and MCP references', async ({ page }) => {
+  await openAdmin(page, {});
+  await expect(page.getByRole('link', { name: 'Swagger API' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'MCP tools' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Swagger API' })).toHaveAttribute('href', '/api-docs/');
+  await expect(page.getByRole('link', { name: 'MCP tools' })).toHaveAttribute('href', '/mcp-docs.html');
+});
+
 test("payment documentation is accessible and searchable", async ({ page }) => {
   await openAdmin(page, {});
   await page.locator('#menu_documentation').click();
@@ -28,10 +47,10 @@ test('MCP documentation shows and copies the server address after searching', as
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(address);
 });
 
-test("root page shows the catalog account bar and extensionless admin", async ({ page }) => {
+test("root page shows the assistant account bar and extensionless admin", async ({ page }) => {
   await page.goto("/");
 
-  await expect(page.locator(".catalog-eyebrow")).toHaveText("Image catalog");
+  await expect(page.locator("#assistant-title")).toHaveText("How can I help?");
   await expect(page.locator(".top-left-bar .brand-badge")).toContainText("SaaShup");
   await expect(page.locator(".top-left-bar .brand-badge img")).toHaveAttribute("src", "saashup_logo.svg");
   await expect(page.getByRole("navigation", { name: "Account pages" }).getByRole("link", { name: "My instances" })).toHaveAttribute("href", "/order");
@@ -656,13 +675,16 @@ test("report menu shows image usage for one config", async ({ page }) => {
     "Operate",
     "Delete",
     "Refresh",
+    "MCP",
     "Workflows",
     "Reports",
     "Customers",
     "Payments",
     "Documentation",
+    "Swagger API",
+    "MCP tools",
   ]);
-  await expect(page.locator(".sidebar .nav-section-label")).toHaveText([
+  await expect(page.locator(".sidebar .nav-section-label > span:first-child")).toHaveText([
     "Settings",
     "Operations",
     "Tools",
@@ -835,4 +857,61 @@ test("saving config refreshes templates for that profile", async ({ page }) => {
   const localTemplates = await page.evaluate(() => JSON.parse(localStorage.getItem("create_templates")));
   expect(localTemplates.Remote).toMatchObject({ image: "saashup/remote", version: "v1" });
   expect(localTemplates.Stale).toBeUndefined();
+});
+
+
+test("MCP settings are editable and show API key status without exposing the key", async ({ page }) => {
+  await openAdmin(page, { profile: "production", config_profile: "production", profiles: JSON.stringify({ production: { netbox: "https://netbox.example.com", token: "secret", tag: "prod" } }) });
+  await page.getByRole("link", { name: "MCP", exact: true }).click();
+  await expect(page.locator("#mcpCard")).toBeVisible();
+  await expect(page.locator('#mcpSettingsForm [name="ASSISTANT_AI_MODEL"]')).toHaveValue('model');
+  await expect(page.locator('#openaiKeyStatus')).toHaveText('Key configured');
+  await expect(page.locator('#mcpSettingsForm [name="OPENAI_API_KEY"]')).toHaveValue('');
+  await expect(page.getByLabel('Anthropic API key')).toBeHidden();
+  await expect(page.getByLabel('OpenAI base URL (optional)')).toBeVisible();
+  await page.locator('#mcpSettingsForm [name="ASSISTANT_AI_MODEL"]').fill('new-model');
+  const request = page.waitForRequest(req => req.url().endsWith('/admin/assistant-settings') && req.method() === 'POST');
+  await page.getByRole('button', { name: 'Save MCP settings' }).click();
+  expect((await request).postDataJSON().ASSISTANT_AI_MODEL).toBe('new-model');
+  await expect(page.locator('#mcpSettingsMessage')).toHaveText('Settings saved.');
+});
+
+test('MCP provider controls models and visible settings', async ({ page }) => {
+  await openAdmin(page, { profile: 'production', config_profile: 'production', profiles: JSON.stringify({ production: { netbox: 'https://netbox.example.com', token: 'secret', tag: 'prod' } }) });
+  await page.getByRole('link', { name: 'MCP', exact: true }).click();
+  const provider = page.getByLabel('Provider', { exact: true });
+  const model = page.locator('#mcpModelSelect');
+  await expect(model).toHaveValue('__custom__');
+  await provider.selectOption('anthropic');
+  await expect(page.getByLabel('OpenAI API key')).toBeHidden();
+  await expect(page.getByLabel('OpenAI base URL (optional)')).toBeHidden();
+  await expect(page.getByLabel('Anthropic API key')).toBeVisible();
+  await expect(model.locator('option[value="claude-haiku-4-5"]')).toHaveCount(1);
+  await expect(model.locator('option[value="gpt-4.1-mini"]')).toHaveCount(0);
+  await model.selectOption('claude-haiku-4-5');
+  const request = page.waitForRequest(req => req.url().endsWith('/admin/assistant-settings') && req.method() === 'POST');
+  await page.getByRole('button', { name: 'Save MCP settings' }).click();
+  const data = (await request).postDataJSON();
+  expect(data).toMatchObject({ ASSISTANT_AI_PROVIDER: 'anthropic', ASSISTANT_AI_MODEL: 'claude-haiku-4-5' });
+  expect(data).not.toHaveProperty('OPENAI_API_KEY');
+  expect(data).not.toHaveProperty('ASSISTANT_OPENAI_BASE_URL');
+  await expect(page.locator('#mcpSettingsMessage')).toHaveText('Settings saved.');
+  await provider.selectOption('');
+  await expect(model).toBeHidden();
+  await expect(page.getByLabel('Anthropic API key')).toBeHidden();
+});
+
+test('admin sidebar sections can be collapsed and expanded', async ({ page }) => {
+  await openAdmin(page, {});
+  await page.reload();
+  const tools = page.getByRole('button', { name: 'Tools' });
+  const mcp = page.getByRole('link', { name: 'MCP', exact: true });
+  await expect(tools).toHaveAttribute('aria-expanded', 'false');
+  await expect(mcp).toBeHidden();
+  await tools.click();
+  await expect(tools).toHaveAttribute('aria-expanded', 'true');
+  await expect(mcp).toBeVisible();
+  await expect(page.locator('#menu_environment')).toBeHidden();
+  await tools.click();
+  await expect(mcp).toBeHidden();
 });

@@ -23,7 +23,76 @@ async function send(page, text) {
   await page.getByLabel('Message').press('Enter');
 }
 
-test('lists instances and immediately acts on an exact listed instance', async ({ page }) => {
+test('uses the configured AI assistant and sends prior conversation on follow-up', async ({ page }) => {
+  const toolCalls = await mockAssistant(page);
+  const messages = [];
+  await page.route('**/assistant/ai/config', route => route.fulfill({ json: { enabled: true, provider: 'openai' } }));
+  await page.route('**/assistant/ai/usage', route => route.fulfill({ json: { used: messages.length, limit: 100, remaining: 100 - messages.length } }));
+  await page.route('**/assistant/ai/chat', route => {
+    messages.push(route.request().postDataJSON().messages);
+    return route.fulfill({ contentType: 'text/plain', body: messages.length === 1 ? 'You have one instance.' : 'It is running.' });
+  });
+  await page.goto('/assistant');
+  await expect(page.getByLabel('Message')).toBeEnabled();
+  await expect(page.locator('#assistantUsageText')).toHaveText('0 of 100 used · 100 left');
+  await send(page, 'How many instances do I have?');
+  await expect(page.locator('.message.assistant')).toContainText('You have one instance.');
+  await expect(page.locator('#assistantUsageText')).toHaveText('1 of 100 used · 99 left');
+  await expect(page.getByLabel('Daily AI requests used')).toHaveAttribute('value', '1');
+  await send(page, 'What is its status?');
+  await expect(page.locator('.message.assistant').last()).toContainText('It is running.');
+  expect(messages[1]).toEqual([
+    { role: 'user', content: 'How many instances do I have?' },
+    { role: 'assistant', content: 'You have one instance.' },
+    { role: 'user', content: 'What is its status?' },
+  ]);
+  expect(toolCalls).toEqual([]);
+  await page.reload();
+  await expect(page.locator('.message.assistant')).toHaveCount(2);
+  await expect(page.locator('.message.assistant').last()).toContainText('It is running.');
+  await page.getByRole('button', { name: 'Clear chat' }).click();
+  await expect(page.locator('#conversation .message')).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('#conversation .message')).toHaveCount(0);
+  await send(page, 'Show my instances');
+  await expect(page.locator('.message.assistant').last()).toContainText('It is running.');
+  expect(messages[2]).toEqual([{ role: 'user', content: 'Show my instances' }]);
+});
+
+test('requires a separate confirmation before submitting an AI-proposed action', async ({ page }) => {
+  await mockAssistant(page);
+  let proposed = false;
+  const confirmations = [];
+  await page.route('**/assistant/ai/config', route => route.fulfill({ json: { enabled: true, provider: 'openai' } }));
+  await page.route('**/assistant/ai/chat', route => { proposed = true; return route.fulfill({ contentType: 'text/plain', body: 'Please confirm the deletion.' }); });
+  await page.route('**/assistant/ai/pending', route => route.fulfill({ json: { actions: proposed ? [{ id: 'proposal-1', description: 'Delete instance alpha.example.com' }] : [] } }));
+  await page.route('**/assistant/ai/action', route => { confirmations.push(route.request().postDataJSON()); return route.fulfill({ json: { status: 'accepted' } }); });
+  await page.goto('/assistant');
+  await expect(page.getByLabel('Message')).toBeEnabled();
+  await send(page, 'Delete alpha.example.com');
+  await expect(page.getByText('Delete instance alpha.example.com?')).toBeVisible();
+  expect(confirmations).toEqual([]);
+  await page.getByRole('button', { name: 'Clear chat' }).click();
+  await expect(page.getByText('Delete instance alpha.example.com?')).toBeVisible();
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await expect(page.getByText('Delete instance alpha.example.com: Action accepted; it may still be running.')).toBeVisible();
+  expect(confirmations).toEqual([{ id: 'proposal-1', confirm: true }]);
+});
+
+test('does not execute a basic assistant action when confirmation is declined', async ({ page }) => {
+  const calls = await mockAssistant(page);
+  page.on('dialog', dialog => dialog.dismiss());
+  await page.goto('/assistant');
+  await expect(page.getByLabel('Message')).toBeEnabled();
+  await send(page, 'list my instances');
+  await expect(page.locator('#conversation')).toContainText('alpha.example.com');
+  await send(page, 'delete alpha.example.com');
+  await expect(page.locator('#conversation')).toContainText('Action cancelled.');
+  expect(calls.map(call => call.name)).toEqual(['get_instances']);
+});
+
+test('lists instances and confirms an action on an exact listed instance', async ({ page }) => {
+  page.on('dialog', dialog => dialog.accept());
   const calls = await mockAssistant(page);
   await page.goto('/assistant');
   await expect(page.getByLabel('Message')).toBeEnabled();
@@ -38,7 +107,8 @@ test('lists instances and immediately acts on an exact listed instance', async (
   expect(calls[1].arguments.body).toEqual({ instance: 'alpha.example.com', restart_mode: 'instance', operate_action: 'restart', wait: true });
 });
 
-test('ambiguous requests do not execute actions and explicit deletion runs immediately', async ({ page }) => {
+test('ambiguous requests do not execute actions and deletion requires confirmation', async ({ page }) => {
+  page.on('dialog', dialog => dialog.accept());
   const calls = await mockAssistant(page);
   await page.goto('/assistant');
   await expect(page.getByLabel('Message')).toBeEnabled();
@@ -99,4 +169,86 @@ test('recognizes follow-up and question forms when listing instances', async ({ 
     await expect(page.locator('.message.assistant').last()).toContainText('alpha.example.com');
   }
   expect(calls.map((call) => call.name)).toEqual(['get_instances', 'get_instances', 'get_instances']);
+});
+
+test('administrator can upload a project ZIP', async ({ page }) => {
+  await mockAssistant(page);
+  let uploaded, buildComplete = false;
+  await page.route('**/assistant/projects/upload?*', route => { uploaded = route.request(); return route.fulfill({ status: 201, json: { id: 'test-upload', name: 'my-project', files: 2 } }); });
+  await page.route('**/assistant/projects/test-upload/repository', route => route.fulfill({ json: { name: 'my-project', created: true } }));
+  await page.route('**/assistant/projects/test-upload/commit', route => route.fulfill({ json: { name: 'my-project', commit: 'a'.repeat(40), changed: true } }));
+  await page.route('**/assistant/projects/test-upload/enroll', route => route.fulfill({ json: { status: 'complete', dnsName: 'my-project.example.test' } }));
+  await page.route('**/assistant/projects/test-upload/release', route => route.fulfill({ json: { status: 'complete', version: 'v1.0.0' } }));
+  await page.route('**/assistant/projects/test-upload/build', route => route.fulfill({ status: 202, json: { status: 'running' } }));
+  await page.route('**/assistant/projects/test-upload/status', route => route.fulfill({ json: { name: 'my-project', repositoryReady: true, build: buildComplete ? { status: 'complete', image: 'registry/my-project:v1.0.0' } : { status: 'running' } } }));
+  await page.goto('/assistant');
+  const addZip = page.locator('#chatForm').getByRole('button', { name: 'Add project ZIP' });
+  await addZip.click();
+  const dialog = page.getByRole('dialog', { name: 'Add a project' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel('Name', { exact: true }).fill('my-project');
+  await dialog.getByLabel('Project ZIP').setInputFiles({ name: 'my-project.zip', mimeType: 'application/zip', buffer: Buffer.from('zip placeholder') });
+  await expect(dialog).toContainText('v1.0.0');
+  await expect(dialog).toContainText('Maximum ZIP size: 50 MB');
+  await dialog.getByRole('button', { name: 'Upload and deploy' }).click();
+  await expect(dialog).toContainText('Building and publishing the image');
+  await page.reload();
+  await expect(dialog).toContainText('Building and publishing the image');
+  buildComplete = true;
+  await expect(dialog).toContainText('Image enrolled and instance created: my-project.example.test.');
+  expect(uploaded.method()).toBe('POST');
+  expect(uploaded.headers()['content-type']).toBe('application/zip');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+});
+
+test('buyers do not see the add project button', async ({ page }) => {
+  await mockAssistant(page);
+  await page.route('**/session/user', route => route.fulfill({ json: { email: 'buyer@example.com', admin: false } }));
+  await page.goto('/assistant');
+  await expect(page.getByLabel('Message')).toBeEnabled();
+  await expect(page.locator('#chatForm').getByRole('button', { name: 'Add project ZIP' })).toBeHidden();
+});
+
+test('can retry repository creation without uploading the project again', async ({ page }) => {
+  await mockAssistant(page);
+  let uploads = 0, attempts = 0;
+  await page.route('**/assistant/projects/upload?*', route => { uploads++; return route.fulfill({ status: 201, json: { id: 'retry-upload', name: 'my-project' } }); });
+  await page.route('**/assistant/projects/retry-upload/repository', route => {
+    attempts++;
+    return attempts === 1 ? route.fulfill({ status: 502, json: { error: 'Forgejo unavailable' } }) : route.fulfill({ json: { name: 'my-project', created: false } });
+  });
+  await page.route('**/assistant/projects/retry-upload/commit', route => route.fulfill({ json: { name: 'my-project', commit: 'b'.repeat(40), changed: true } }));
+  await page.route('**/assistant/projects/retry-upload/enroll', route => route.fulfill({ json: { status: 'complete', dnsName: 'my-project.example.test' } }));
+  await page.route('**/assistant/projects/retry-upload/release', route => route.fulfill({ json: { status: 'complete', version: 'v1.0.0' } }));
+  await page.route('**/assistant/projects/retry-upload/build', route => route.fulfill({ status: 202, json: { status: 'running' } }));
+  await page.route('**/assistant/projects/retry-upload/status', route => route.fulfill({ json: { build: { status: 'complete', image: 'registry/my-project:v1.0.0' } } }));
+  await page.goto('/assistant');
+  await page.getByRole('button', { name: 'Add project ZIP' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add a project' });
+  await dialog.getByLabel('Name', { exact: true }).fill('my-project');
+  await dialog.getByLabel('Project ZIP').setInputFiles({ name: 'my-project.zip', mimeType: 'application/zip', buffer: Buffer.from('zip placeholder') });
+  await dialog.getByRole('button', { name: 'Upload and deploy' }).click();
+  await expect(dialog).toContainText('Project not yet deployed');
+  await dialog.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(dialog).toContainText('Image enrolled and instance created: my-project.example.test.');
+  expect(uploads).toBe(1);
+  expect(attempts).toBe(2);
+});
+
+test('does not build a project when its startup needs more information', async ({ page }) => {
+  await mockAssistant(page);
+  let builds = 0;
+  await page.route('**/assistant/projects/upload?*', route => route.fulfill({ status: 201, json: { id: 'unknown-upload', name: 'my-project', preparation: { status: 'needs_information', notes: ['Could not determine how to start this application.'] } } }));
+  await page.route('**/assistant/projects/unknown-upload/repository', route => route.fulfill({ json: { name: 'my-project', created: true } }));
+  await page.route('**/assistant/projects/unknown-upload/commit', route => route.fulfill({ json: { name: 'my-project', commit: 'a'.repeat(40), changed: true } }));
+  await page.route('**/assistant/projects/unknown-upload/build', route => { builds++; return route.fulfill({ status: 500 }); });
+  await page.goto('/assistant');
+  await page.getByRole('button', { name: 'Add project ZIP' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add a project' });
+  await dialog.getByLabel('Name', { exact: true }).fill('my-project');
+  await dialog.getByLabel('Project ZIP').setInputFiles({ name: 'app.zip', mimeType: 'application/zip', buffer: Buffer.from('zip placeholder') });
+  await dialog.getByRole('button', { name: 'Upload and deploy' }).click();
+  await expect(dialog).toContainText('Could not determine how to start this application.');
+  expect(builds).toBe(0);
 });

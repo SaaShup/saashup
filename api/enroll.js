@@ -253,9 +253,12 @@ function createEnrollHelpers({
           || imageKeyFromRefAndVersion(container?.image_name || container?.image_display, container?.image_version || container?.image_tag);
         const containerImageName = imageNameKeyFromImageObject(container?.image)
           || imageNameKey(container?.image_name || container?.image_display);
-        const matchesTemplate = labelTemplateName === requestedName
-          || (templateKey && containerKey === templateKey)
-          || (templateImageName && containerImageName === templateImageName);
+        // An explicit template label identifies the owning template even when
+        // multiple templates share an image. Fall back to the image only for
+        // older containers that have no template identity.
+        const matchesTemplate = labelTemplateName
+          ? labelTemplateName === requestedName
+          : (templateKey && containerKey === templateKey) || (templateImageName && containerImageName === templateImageName);
         if (!matchesTemplate) return;
 
         const containerOwner = String(templateLabelValue(labels, "owner") || templateLabelValue(labels, "creator") || containerEnvValue(container, ownerEnvNameValue)).trim().toLowerCase();

@@ -899,6 +899,49 @@ test('deletion is blocked while another operation holds the customer guard', asy
   expect(response.statusCode).toBe(409);
 });
 
+test.each([
+  [Object.assign(new Error('operation in progress'), { status: 409 }), 409, 'operation in progress'],
+  [new Error('private storage details'), 503, 'Unable to coordinate instance deletion.'],
+])('deletion reports payment guard errors safely', async (error, status, detail) => {
+  const { routes } = createRoutes({ paymentGuard: { acquire: async () => { throw error; } } });
+  const res = mockResponse();
+  await routes['/delete']({ paymentIdentity: { email: 'buyer@example.test' }, body: { instance: 'app' } }, res);
+  expect(res.statusCode).toBe(status);
+  expect(res.body).toEqual({ code: 'payment_operation_in_progress', detail });
+});
+
+test.each([true, false])('releases the deletion guard after administrator deletion (wait=%s)', async wait => {
+  const release = vi.fn();
+  const { routes, asyncOperations } = createRoutes({ paymentGuard: { acquire: async () => release }, waitForRequest: () => wait, PaaShupClient: class { async list() { return [{ id: 1, name: 'app' }]; } async request() { return { payload: {} }; } } });
+  const res = mockResponse();
+  await routes['/delete']({ paymentIdentity: { email: 'buyer@example.test' }, body: { instance: 'app', delete_mode: 'instance' } }, res);
+  await Promise.all(asyncOperations);
+  expect(res.statusCode).toBe(wait ? 200 : 202);
+  expect(release).toHaveBeenCalledOnce();
+});
+
+test.each([true, false])('releases creation guard if no container was created and creation returns false (wait=%s)', async wait => {
+  const release = vi.fn();
+  const { routes, asyncOperations } = createRoutes({ paymentGuard: { acquire: async () => release }, waitForRequest: () => wait, createInstance: async req => { req.paymentGuardNoContainer = true; return false; } });
+  const res = mockResponse();
+  await routes['/create']({ paymentIdentity: { email: 'buyer@example.test' }, body: { order_request: true } }, res);
+  await Promise.all(asyncOperations);
+  expect(res.statusCode).toBe(wait ? 422 : 202);
+  expect(release).toHaveBeenCalledOnce();
+});
+
+test('waited recreation validates the image version and masks errors without a message', async () => {
+  const { routes, logs } = createRoutes({ recreateContainers: async () => { throw {}; } });
+  const missing = mockResponse();
+  await routes['/recreate']({ body: { wait: 'true', image: 'app' } }, missing);
+  expect(missing.statusCode).toBe(400);
+  const failed = mockResponse();
+  await routes['/recreate']({ body: { wait: 'true', image: 'app', version: 'v1' } }, failed);
+  expect(failed.statusCode).toBe(502);
+  expect(failed.body).toEqual({ status: 'failed', detail: 'operation failed' });
+  expect(logs).toContain('RECREATE : failed operation failed');
+});
+
 test.each([true, false])('releases customer guard when creation fails before requesting a container (wait=%s)', async (wait) => {
   const release = vi.fn();
   const { routes, asyncOperations } = createRoutes({
@@ -963,13 +1006,54 @@ test('a waited restart reports upstream operation errors', async () => {
   expect(res.statusCode).toBe(503); expect(res.body.code).toBe('operation_failed');
 });
 
+test('a waited restart gives a safe log message for an opaque upstream error', async () => {
+  const { routes, logs } = createRoutes({ PaaShupClient: class { async list() { return [{ id: 1, name: 'app' }]; } }, waitForRequest: () => true, requestContainerOperation: async () => { throw {}; } });
+  const res = mockResponse();
+  await routes['/restart']({ body: { restart_mode: 'instance', instance: 'app' } }, res);
+  expect(res.statusCode).toBe(502);
+  expect(res.body.code).toBe('operation_failed');
+  expect(logs).toContain('ERROR : operation failed');
+});
+
+test('owner deletion accepts a container display name and its recorded DNS name', async () => {
+  const deleteDnsRecord = vi.fn();
+  const { routes } = createRoutes({
+    authorization: { isProtectedAdmin: () => false, trustedProfile: () => ({}), ownsContainer: () => true },
+    PaaShupClient: class { async list() { return [{ id: 1, display: 'app', labels: { dns_name: 'app.example.test' } }]; } async request() { return {}; } },
+    templateLabelValue: (labels, key) => labels[key],
+    deleteDnsRecord,
+    waitForRequest: () => true,
+  });
+  const res = mockResponse();
+  await routes['/delete']({ body: { instance: 'app' } }, res);
+  expect(res.body).toEqual({ status: 'finished' });
+  expect(deleteDnsRecord).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ instance: 'app.example.test' }));
+});
+
+test('owner deletion uses the display name for a container without a DNS label', async () => {
+  const authRedirectPayloadFromContainer = vi.fn();
+  const { routes } = createRoutes({
+    authorization: { isProtectedAdmin: () => false, trustedProfile: () => ({}), ownsContainer: () => true },
+    PaaShupClient: class { async list() { return [{ id: 1, display: 'app', labels: {} }]; } async request() { return {}; } },
+    templateLabelValue: () => '', authRedirectPayloadFromContainer,
+    waitForRequest: () => true,
+  });
+  const res = mockResponse();
+  await routes['/delete']({ body: { instance: 'app' } }, res);
+  expect(res.body).toEqual({ status: 'finished' });
+  expect(authRedirectPayloadFromContainer).toHaveBeenCalledWith({}, 'app');
+});
+
 test('owner deletion supports asynchronous requests after ownership validation', async () => {
   const remove = vi.fn(async () => ({}));
+  const release = vi.fn();
   const { routes, asyncOperations } = createRoutes({
     authorization: { isProtectedAdmin: () => false, trustedProfile: () => ({}), ownsContainer: () => true },
+    paymentGuard: { acquire: async () => release },
     PaaShupClient: class { async list() { return [{ id: 1, name: 'app', labels: {} }]; } async request(...args) { return remove(...args); } },
     templateLabelValue: () => '',
   });
-  const res = mockResponse(); await routes['/delete']({ body: { instance: 'app' } }, res); await Promise.all(asyncOperations);
+  const res = mockResponse(); await routes['/delete']({ paymentIdentity: { email: 'buyer@example.test' }, body: { instance: 'app' } }, res); await Promise.all(asyncOperations);
   expect(res.statusCode).toBe(202); expect(remove).toHaveBeenCalledWith('DELETE', '/api/plugins/docker/containers/1/', expect.any(Object));
+  expect(release).toHaveBeenCalledOnce();
 });

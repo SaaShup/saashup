@@ -1,6 +1,122 @@
 const { registerBillingRoutes } = require('../../api/billing');
 const { associationKey } = require('../../api/payment-customers');
 
+function billingHarness() {
+  const handlers = {};
+  const identity = { issuer: 'issuer', subject: 'buyer', email: 'buyer@example.test' };
+  const account = { accountId: 'acct_1', mode: 'test' };
+  const controls = { months: [], customers: {}, inventory: false, balance: { total_cents: 0, uninvoiced_cents: 0 }, dates: ['2026-12-01T10:00:00Z'] };
+  const snapshots = month => Object.fromEntries(Array.from({ length: month < '2026-12' ? new Date(Date.UTC(...month.split('-').map(Number), 0)).getUTCDate() : 1 }, (_, index) => {
+    const date = `${month}-${String(index + 1).padStart(2, '0')}`;
+    return [date, { date, instance_policy: 'owned', records: [] }];
+  }));
+  const drafts = {
+    summary: vi.fn(async () => controls.balance),
+    hasOutstandingInvoices: async () => false,
+    listInvoices: async () => [],
+    payNow: async ({ loadLines }) => { await loadLines(); return { paid: true }; },
+  };
+  const app = { get: (path, ...args) => { handlers[path] = args.at(-1); }, post: (path, ...args) => { handlers[path] = args.at(-1); } };
+  const billing = registerBillingRoutes(app, {
+    authorization: {}, store: { months: async () => controls.months, read: async month => snapshots(month) },
+    customerStore: { read: async () => ({ stripe_customers: controls.customers }) }, stripeSettings: { read: () => account }, drafts,
+    inventory: { hasInstances: async () => { if (controls.inventory instanceof Error) throw controls.inventory; return controls.inventory; } },
+    now: () => new Date(controls.dates.length > 1 ? controls.dates.shift() : controls.dates[0]),
+  });
+  const invoke = async (path, overrides = {}) => {
+    const res = { statusCode: 200, set() {}, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; return this; } };
+    const req = { paymentIdentity: identity, is: () => true, get: () => undefined, ...overrides };
+    await handlers[path](req, res); return res;
+  };
+  return { identity, account, controls, drafts, billing, invoke };
+}
+
+test('upcoming billing combines previous uninvoiced usage and inventory status', async () => {
+  const f = billingHarness();
+  f.controls.months = ['2026-11'];
+  f.controls.balance = { total_cents: 50, uninvoiced_cents: 50 };
+  f.controls.inventory = true;
+  let res = await f.invoke('/payment/upcoming');
+  expect(res.body).toMatchObject({ total_cents: 100, uninvoiced_cents: 100, has_instances: true });
+  f.controls.inventory = new Error('offline');
+  res = await f.invoke('/payment/upcoming');
+  expect(res.body.has_instances).toBeNull();
+  f.controls.balance = { total_cents: Number.MAX_SAFE_INTEGER, uninvoiced_cents: Number.MAX_SAFE_INTEGER };
+  res = await f.invoke('/payment/upcoming');
+  expect(res.statusCode).toBe(503);
+});
+
+test('pay now checks request content, origin, inventory and unpaid previous usage', async () => {
+  const f = billingHarness();
+  expect((await f.invoke('/payment/pay-now', { is: () => false })).statusCode).toBe(415);
+  expect((await f.invoke('/payment/pay-now', { get: name => name === 'origin' ? 'invalid' : 'app.test' })).statusCode).toBe(403);
+  expect((await f.invoke('/payment/pay-now', { get: name => name === 'origin' ? 'https://app.test' : 'app.test' })).statusCode).toBe(200);
+  f.controls.inventory = 'unknown';
+  expect((await f.invoke('/payment/pay-now')).statusCode).toBe(503);
+  f.controls.inventory = false;
+  f.controls.months = ['2026-11'];
+  f.controls.balance = { total_cents: 10, uninvoiced_cents: 10 };
+  const unpaid = await f.invoke('/payment/pay-now');
+  expect(unpaid.statusCode).toBe(409);
+  expect(unpaid.body.detail).toContain('Previous usage must be invoiced');
+});
+
+test('billing detects a month change while preparing payment and checking obligations', async () => {
+  const f = billingHarness();
+  f.controls.dates = ['2026-12-31T23:59:59Z', '2027-01-01T00:00:00Z'];
+  const payment = await f.invoke('/payment/pay-now');
+  expect(payment.statusCode).toBe(409);
+  expect(payment.body.detail).toContain('billing month changed');
+  f.controls.dates = ['2026-12-31T23:59:59Z', '2027-01-01T00:00:00Z'];
+  await expect(f.billing.hasUnpaidObligations(f.identity)).rejects.toThrow('Billing month changed');
+});
+
+test('billing fails closed when draft services are unavailable or previous totals overflow', async () => {
+  const billing = registerBillingRoutes({ get() {}, post() {} }, { authorization: {} });
+  await expect(billing.hasUnpaidObligations({})).rejects.toThrow('Billing verification is unavailable');
+  const f = billingHarness();
+  f.controls.months = ['2026-10', '2026-11'];
+  f.controls.balance = { total_cents: 0, uninvoiced_cents: Number.MAX_SAFE_INTEGER };
+  await expect(f.billing.hasUnpaidObligations(f.identity)).rejects.toThrow('Billing amount is too large');
+});
+
+test('payment refuses another Stripe customer sharing a historical email', async () => {
+  const f = billingHarness();
+  f.controls.customers = {
+    [associationKey(f.identity, f.account)]: { account_id: f.account.accountId, mode: 'test', customer_id: 'cus_1', emails: ['old@example.test'] },
+    other: { account_id: f.account.accountId, mode: 'test', customer_id: 'cus_2', emails: [' OLD@example.test '] },
+  };
+  const result = await f.invoke('/payment/pay-now');
+  expect(result.statusCode).toBe(409);
+  expect(result.body.detail).toContain('Billing ownership requires review');
+});
+
+test('payment handles missing customer records and detects another customer sharing the current email', async () => {
+  const f = billingHarness();
+  f.controls.customers = undefined;
+  expect((await f.invoke('/payment/pay-now')).statusCode).toBe(200);
+  f.controls.customers = { other: { account_id: f.account.accountId, mode: 'test', email: ' BUYER@example.test ' } };
+  const conflict = await f.invoke('/payment/pay-now');
+  expect(conflict.statusCode).toBe(409);
+  expect(conflict.body.detail).toContain('Billing ownership requires review');
+});
+
+test('pay now hides unexpected provider errors and requires an inventory provider', async () => {
+  const f = billingHarness();
+  f.drafts.payNow = async () => { throw new Error('private provider details'); };
+  const failure = await f.invoke('/payment/pay-now');
+  expect(failure.statusCode).toBe(503);
+  expect(failure.body.detail).toBe('Billing is unavailable. Please try again later.');
+  let handler;
+  registerBillingRoutes({ get() {}, post: (path, ...args) => { if (path === '/payment/pay-now') handler = args.at(-1); } }, {
+    authorization: {}, drafts: { payNow: async ({ loadLines }) => { await loadLines(); } }, stripeSettings: { read: () => f.account }, now: () => new Date('2026-12-01T10:00:00Z'),
+  });
+  const res = { set() {}, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; return this; } };
+  await handler({ paymentIdentity: f.identity, is: () => true, get: () => undefined }, res);
+  expect(res.statusCode).toBe(503);
+  expect(res.body.detail).toContain('Could not check your instances');
+});
+
 test('pay now requires verified identity and complete records and uses the signed-in customer', async () => {
   const express = require('express'); const request = require('supertest');
   const app = express(); app.use(express.json());
@@ -57,6 +173,54 @@ test('billing obligations include usage and invoices and fail closed for incompl
   expect(await billing.hasUnpaidObligations(identity)).toBe(false);
   complete = false;
   await expect(billing.hasUnpaidObligations(identity)).rejects.toThrow('incomplete');
+});
+
+test('pay now refuses ambiguous billing ownership and incomplete previous months', async () => {
+  const express = require('express'); const request = require('supertest');
+  const app = express(); app.use(express.json());
+  const identity = { issuer: 'issuer', subject: 'buyer', email: 'buyer@example.test' };
+  const account = { accountId: 'acct_1', mode: 'test' };
+  const key = associationKey(identity, account);
+  let duplicate = true;
+  app.use((req, _res, next) => { req.paymentIdentity = identity; next(); });
+  const payNow = vi.fn(async ({ loadLines }) => { await loadLines(); return { url: 'https://invoice.stripe.com/i/test' }; });
+  registerBillingRoutes(app, {
+    authorization: { requireProtectedLogin: (_req, _res, next) => next() },
+    store: { months: async () => ['2026-11'], read: async month => month === '2026-12' ? { '2026-12-01': { date: '2026-12-01', instance_policy: 'owned', records: [] } } : {} },
+    customerStore: { read: async () => ({ stripe_customers: {
+      [key]: { customer_id: 'cus_1', account_id: 'acct_1', mode: 'test', email: identity.email },
+      ...(duplicate ? { other: { customer_id: 'cus_1', account_id: 'acct_1', mode: 'test', email: 'other@example.test' } } : {}),
+    } }) },
+    stripeSettings: { read: () => account }, drafts: { payNow, summary: vi.fn() },
+    inventory: { hasInstances: async () => false }, now: () => new Date('2026-12-01T10:00:00Z'),
+  });
+  let response = await request(app).post('/payment/pay-now').send({}).expect(409);
+  expect(response.body.detail).toContain('ownership requires review');
+  duplicate = false;
+  response = await request(app).post('/payment/pay-now').send({}).expect(409);
+  expect(response.body.detail).toContain('Previous billing records require review');
+  expect(payNow).toHaveBeenCalledTimes(2);
+});
+
+test('last-card protection accounts for uninvoiced previous usage without counting it twice', async () => {
+  const identity = { issuer: 'issuer', subject: 'buyer', email: 'buyer@example.test' };
+  const account = { accountId: 'acct_1', mode: 'test' };
+  const records = [{ instance_id: 'a', owner: identity.email, profile: 'prod', template: 'App', monthly_price_cents: 500 }];
+  const november = Object.fromEntries(Array.from({ length: 30 }, (_, i) => {
+    const date = `2026-11-${String(i + 1).padStart(2, '0')}`;
+    return [date, { date, instance_policy: 'owned', records }];
+  }));
+  let pastBalance = 500;
+  const summary = vi.fn(async ({ month }) => ({ total_cents: month === '2026-11' ? pastBalance : 0, uninvoiced_cents: month === '2026-11' ? pastBalance : 0 }));
+  const billing = registerBillingRoutes({ get() {}, post() {} }, {
+    authorization: {}, store: { months: async () => ['2026-11', '2026-12'], read: async month => month === '2026-11' ? november : { '2026-12-01': { date: '2026-12-01', instance_policy: 'owned', records: [] } } },
+    customerStore: { read: async () => ({ stripe_customers: {} }) }, stripeSettings: { read: () => account },
+    drafts: { summary, hasOutstandingInvoices: async () => false }, now: () => new Date('2026-12-01T10:00:00Z'),
+  });
+  expect(await billing.hasUnpaidObligations(identity)).toBe(true);
+  expect(summary.mock.calls.find(([args]) => args.month === '2026-11')[0].lines).toMatchObject([{ count: 1 }]);
+  pastBalance = 0;
+  expect(await billing.hasUnpaidObligations(identity)).toBe(false);
 });
 
 test('upcoming billing shows only the verified customer’s records and marks missing days', async () => {

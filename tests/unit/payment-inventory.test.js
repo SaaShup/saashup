@@ -1,8 +1,8 @@
 const { createPaymentInventory } = require('../../lib/payment-inventory');
-function setup(pages, profiles = { prod: {} }, config = { netbox: 'http://paashup.test', token: 'token' }, envValue = () => '') {
+function setup(pages, profiles = { prod: {} }, config = { netbox: 'http://paashup.test', token: 'token' }, envValue = () => '', readState = () => ({ config: { profiles } })) {
   let requests = 0;
   const inventory = createPaymentInventory({
-    readState: () => ({ config: { profiles } }), parseProfiles: (value) => value || {},
+    readState, parseProfiles: (value) => value || {},
     selectedProfileConfig: () => config,
     PaaShupClient: class { async request() { const page = pages[requests++]; if (page instanceof Error) throw page; return { payload: page }; } },
     labelMapFromContainer: (item) => item.labels || {}, templateLabelValue: (labels, key) => labels[key] || '',
@@ -109,4 +109,19 @@ test('creation observation ignores unnamed instances and empty display objects',
 test('creation observation cannot confirm an owned instance with no usable name', async () => {
   const instance = { state: 'running', labels: { owner: 'buyer@example.test' } };
   expect(await setup([[instance]]).hasObservedInstance(['buyer@example.test'], 'app')).toBe(false);
+});
+
+test('creation observation ignores stopped instances but accepts transitional ones', async () => {
+  for (const [state, status] of [['', 'dead'], ['stopped', ''], ['dead', 'dead'], ['exited', 'exited']]) {
+    const item = { state, status, name: 'my-app', labels: { owner: 'buyer@example.test' } };
+    expect(await setup([[item]]).hasObservedInstance(['buyer@example.test'], 'my-app')).toBe(false);
+  }
+  for (const [state, status] of [['starting', 'stopped'], ['stopped', 'running']]) {
+    const item = { state, status, name: 'my-app', labels: { owner: 'buyer@example.test' } };
+    expect(await setup([[item]]).hasObservedInstance(['buyer@example.test'], 'my-app')).toBe(true);
+  }
+});
+
+test('empty configuration has no profiles to scan', async () => {
+  expect(await setup([], {}, undefined, undefined, () => ({})).hasInstances(['buyer@example.test'])).toBe(false);
 });

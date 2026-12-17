@@ -91,3 +91,12 @@ test('rejects an unsafe total even when individual template subtotals are safe',
   ] } };
   expect(() => calculateMonthlyPeak({ month: '2026-12', snapshots, owner: 'a@example.test' })).toThrow('too large');
 });
+
+test('rejects inconsistent or overflowing previously invoiced usage', () => {
+  const peak = { lines: [{ profile: 'prod', template: 'A', count: 2, monthly_price_cents: 100 }], total_cents: 200 };
+  const prior = { profile: 'prod', template: 'A', count: 1, monthly_price_cents: 100 };
+  expect(() => subtractInvoicedUsage(peak, [prior, { ...prior, monthly_price_cents: 200 }])).toThrow('Invoiced template price changed');
+  expect(() => subtractInvoicedUsage(peak, [{ ...prior, count: Number.MAX_SAFE_INTEGER }, prior])).toThrow('Invoiced usage is too large');
+  const overflow = { lines: [{ profile: 'prod', template: 'A', count: 2, monthly_price_cents: Number.MAX_SAFE_INTEGER }], total_cents: 0 };
+  expect(() => subtractInvoicedUsage(overflow, [])).toThrow('Billing amount is too large');
+});

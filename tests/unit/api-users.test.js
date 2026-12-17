@@ -82,6 +82,25 @@ function createHarness({ state = {}, containers = [], templates = {}, overrides 
 }
 
 describe("api users", () => {
+  test('merges existing limits and Stripe customers with owned instances', async () => {
+    const { routes } = createHarness({
+      state: { users: { 'buyer@example.com': { templates: { tile: 2 } } }, stripe_customers: { buyer: { email: 'BUYER@example.com' }, missing: {} } },
+      containers: [{ labels: { owner: 'buyer@example.com', name: 'tile' } }],
+      overrides: { visibleProfileNames: () => [''] },
+    });
+    const res = mockResponse();
+    await routes['GET /admin/users']({}, res);
+    expect(res.body.users).toEqual([expect.objectContaining({ user: 'buyer@example.com', template: 'tile', instances: 1, max_instances: 2, profiles: ['default'] })]);
+  });
+
+  test('handles a missing template and falls back to local limits when customer state is unavailable', async () => {
+    const { helpers } = createHarness({
+      state: { users: { 'buyer@example.com': { templates: { tile: 2 } } } },
+      overrides: { readCustomerState: async () => null },
+    });
+    expect(await helpers.userMaxInstancesOverride('buyer@example.com')).toBeNull();
+    expect(await helpers.userMaxInstancesOverride('buyer@example.com', 'tile')).toBe(2);
+  });
   test('templates without an explicit instance limit show the default limit', async () => {
     const { routes } = createHarness({
       templates: { Tile: { image: 'tile', version: 'v1' } },

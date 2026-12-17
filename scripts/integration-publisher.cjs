@@ -5,6 +5,11 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { nextVersion } = require('./publisher-version.cjs');
+const { ensureRepository } = require('./publisher-repository.cjs');
+const { commitProject } = require('./publisher-commit.cjs');
+const { receiveProject } = require('./publisher-tar.cjs');
+const { buildProject } = require('./publisher-build.cjs');
+const { releaseProject } = require('./publisher-release.cjs');
 const key = process.env.PUBLISHER_SHARED_SECRET || '';
 const password = process.env.FORGEJO_PUBLISHER_PASSWORD || '';
 if (!key || !password) throw Error('Publisher credentials are required');
@@ -48,7 +53,54 @@ function safeFiles(files) {
 }
 http.createServer(async (req, res) => {
   const reply = (status, data) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(data)); };
-  if (req.method !== 'POST' || req.url !== '/publish' || req.headers.authorization !== `Bearer ${key}`) return reply(403, { detail: 'Forbidden' });
+  const url = new URL(req.url, 'http://localhost');
+  if (req.method !== 'POST' || !['/publish', '/repository', '/commit', '/build', '/release'].includes(url.pathname) || req.headers.authorization !== `Bearer ${key}`) return reply(403, { detail: 'Forbidden' });
+  if (req.url === '/repository') {
+    try {
+      let body = '';
+      for await (const chunk of req) { body += chunk; if (Buffer.byteLength(body) > 1024) return reply(413, { detail: 'Request too large' }); }
+      const input = JSON.parse(body);
+      if (!input || Object.keys(input).some(field => field !== 'name')) return reply(400, { detail: 'Invalid request.' });
+      const result = await ensureRepository({ name: input.name, token: await forgeToken() });
+      return reply(200, result);
+    } catch (error) { return reply(error.status || 502, { detail: error.status ? error.message : 'Forgejo repository service unavailable.' }); }
+  }
+  if (url.pathname === '/release') {
+    if (busy) return reply(409, { detail: 'A project operation is already in progress.' });
+    busy = true;
+    try {
+      let body = '';
+      for await (const chunk of req) { body += chunk; if (Buffer.byteLength(body) > 1024) return reply(413, { detail: 'Request too large.' }); }
+      const input = JSON.parse(body);
+      if (!input || Object.keys(input).some(field => !['name', 'commit', 'version', 'image'].includes(field))) return reply(400, { detail: 'Invalid request.' });
+      return reply(200, await releaseProject({ ...input, token: await forgeToken() }));
+    } catch (error) { return reply(error.status || 502, { detail: String(error.message || 'Release failed.').slice(0, 250) }); }
+    finally { busy = false; }
+  }
+  if (url.pathname === '/build') {
+    if (busy) return reply(409, { detail: 'A project operation is already in progress.' });
+    busy = true;
+    try {
+      let body = '';
+      for await (const chunk of req) { body += chunk; if (Buffer.byteLength(body) > 1024) return reply(413, { detail: 'Request too large.' }); }
+      const input = JSON.parse(body);
+      if (!input || Object.keys(input).some(field => !['name', 'commit'].includes(field))) return reply(400, { detail: 'Invalid request.' });
+      return reply(200, await buildProject({ name: input.name, commit: input.commit, token: await forgeToken() }));
+    } catch (error) { console.error('Image build failed:', String(error.message || 'unknown error').slice(0, 250)); return reply(502, { detail: String(error.message || 'Image build failed.').slice(0, 250) }); }
+    finally { busy = false; }
+  }
+  if (url.pathname === '/commit') {
+    if (busy) return reply(409, { detail: 'A project operation is already in progress.' });
+    const name = url.searchParams.get('name');
+    if (!name || name.length > 100 || !/^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$/.test(name)) return reply(400, { detail: 'Invalid repository name.' });
+    busy = true;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'saashup-source-'));
+    try {
+      await receiveProject(req, dir);
+      return reply(200, await commitProject({ source: dir, name, token: await forgeToken() }));
+    } catch { return reply(502, { detail: 'Could not commit the project. Please retry.' }); }
+    finally { fs.rmSync(dir, { recursive: true, force: true }); busy = false; }
+  }
   if (busy) return reply(409, { detail: 'A publish is already in progress' });
   let data = '', dir, ownsLock = false;
   try {
@@ -63,10 +115,17 @@ http.createServer(async (req, res) => {
     const repository = await fetch(`http://127.0.0.1:3003/api/v1/repos/integration-publisher/${encodeURIComponent(input.repository)}`, { headers: { authorization: `token ${token}` }, signal: AbortSignal.timeout(15000) });
     let version = input.version;
     if (repository.status === 200) {
+      const repoInfo = await repository.json();
+      if (repoInfo.private !== true || repoInfo.has_actions !== false || repoInfo.permissions?.push === false) throw Error('The existing Forgejo repository must be private, writable and have Actions disabled.');
       const remote = `http://127.0.0.1:3003/integration-publisher/${input.repository}.git`;
-      if (version === undefined) version = nextVersion(await run('git', ['ls-remote', '--tags', '--refs', remote], { env, strictOutput: true }));
-      await run('git', ['clone', '--branch', 'main', remote, dir], { env });
-      for (const name of fs.readdirSync(dir)) if (name !== '.git') fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+      if (repoInfo.empty === true) {
+        if (version === undefined) version = nextVersion('');
+        await run('git', ['init', '-b', 'main'], { cwd: dir, env });
+      } else {
+        if (version === undefined) version = nextVersion(await run('git', ['ls-remote', '--tags', '--refs', remote], { env, strictOutput: true }));
+        await run('git', ['clone', '--branch', 'main', remote, dir], { env });
+        for (const name of fs.readdirSync(dir)) if (name !== '.git') fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+      }
     } else if (repository.status === 404) {
       if (version === undefined) version = nextVersion('');
       await run('git', ['init', '-b', 'main'], { cwd: dir, env });

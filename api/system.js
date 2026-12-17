@@ -9,7 +9,7 @@ function sendNoCachePage(publicPath, res, fileName) {
 }
 
 function escapeHtml(value) {
-  return String(value || "")
+  return String(value)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -27,8 +27,7 @@ function httpUrlValue(value) {
 }
 
 function hexToRgb(hex) {
-  const value = hexColorValue(hex) || "#246bfe";
-  return [1, 3, 5].map((offset) => parseInt(value.slice(offset, offset + 2), 16));
+  return [1, 3, 5].map((offset) => parseInt(hex.slice(offset, offset + 2), 16));
 }
 
 const defaultLogo = `<svg viewBox="0 0 512 476" aria-hidden="true">
@@ -53,7 +52,7 @@ const defaultLogo = `<svg viewBox="0 0 512 476" aria-hidden="true">
 // OIDC_REDIRECT_URI), build an absolute URL to it instead; otherwise inline the file as a data URI
 // so the browser doesn't need a second request at all.
 function inlinedBrandingAsset(dataPath, storedPath) {
-  const match = /^\/branding-assets\/([a-f0-9]{12}-(?:logo|bg)\.webp)(?:\?.*)?$/.exec(String(storedPath || "").trim());
+  const match = /^\/branding-assets\/([a-f0-9]{12}-(?:logo|bg)\.webp)(?:\?.*)?$/.exec(storedPath);
   if (!match) return "";
   try {
     const buffer = fs.readFileSync(path.join(dataPath, "branding", match[1]));
@@ -150,7 +149,7 @@ function registerSystemRoutes(app, {
     if (canCreatePublicImage?.(req) || isAdminAllowed?.(req)) return next();
     res.status(403).sendFile(path.join(publicPath, "forbidden.html"));
   }, (req, res) => sendNoCachePage(publicPath, res, "enroll.html"));
-  app.get("/", oidcAuth.loginRequired, (req, res) => sendNoCachePage(publicPath, res, "catalog.html"));
+  app.get("/", oidcAuth.loginRequired, (req, res) => sendNoCachePage(publicPath, res, "assistant.html"));
   app.get("/catalog", oidcAuth.loginRequired, (req, res) => sendNoCachePage(publicPath, res, "catalog.html"));
   app.get("/catalog.html", oidcAuth.loginRequired, (req, res) => sendNoCachePage(publicPath, res, "catalog.html"));
 }

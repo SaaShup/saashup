@@ -432,7 +432,11 @@ function selectedTemplateName() {
   return currentAction === "create" ? (createTemplateSelect?.value || "") : (templateSelect?.value || "");
 }
 
+const mcpSettingsForm = document.getElementById("mcpSettingsForm");
+const mcpSettingsMessage = document.getElementById("mcpSettingsMessage");
+const mcpSettingsUrl = document.getElementById("mcpSettingsUrl");
 const actions = {
+  mcp: { endpoint: "/admin/assistant-settings", method: "get", menu: "menu_mcp", title: "MCP", description: "Configure the assistant", submitLabel: "Save", buttonClass: "btn btn-primary", fields: [] },
   environment: {
     endpoint: "/admin/environment",
     method: "get",
@@ -4372,7 +4376,7 @@ function setAction(actionName, { skipAutoRefresh = false } = {}) {
   exportConfigBtn?.classList.toggle("hidden", actionName !== "config");
   importConfigBtn?.classList.toggle("hidden", actionName !== "config");
   clearCacheBtn?.classList.toggle("hidden", actionName !== "config");
-  clearBtn?.classList.toggle("hidden", actionName === "config" || actionName === "environment" || actionName === "report" || actionName === "workflow" || actionName === "users" || actionName === "payments" || actionName === "documentation");
+  clearBtn?.classList.toggle("hidden", actionName === "config" || actionName === "mcp" || actionName === "environment" || actionName === "report" || actionName === "workflow" || actionName === "users" || actionName === "payments" || actionName === "documentation");
   dockerRunBtn?.classList.toggle("hidden", actionName !== "template");
   templateSelect?.classList.toggle("hidden", actionName !== "template");
   if (isCreateFormAction(actionName)) syncTemplateActions();
@@ -4390,8 +4394,10 @@ function setAction(actionName, { skipAutoRefresh = false } = {}) {
   deleteImageBtn?.classList.toggle("hidden", actionName !== "delete");
   refreshInstancesBtn?.classList.toggle("hidden", isCreateFormAction(actionName));
   if (refreshInstancesBtn && isCreateFormAction(actionName)) refreshInstancesBtn.disabled = true;
-  formCard?.classList.toggle("hidden", actionName === "environment" || actionName === "report" || actionName === "workflow" || actionName === "users" || actionName === "payments" || actionName === "documentation");
+  formCard?.classList.toggle("hidden", actionName === "mcp" || actionName === "environment" || actionName === "report" || actionName === "workflow" || actionName === "users" || actionName === "payments" || actionName === "documentation");
   environmentCard?.classList.toggle("hidden", actionName !== "environment");
+  document.getElementById("mcpCard")?.classList.toggle("hidden", actionName !== "mcp");
+  if (actionName === "mcp") loadMcpSettings();
   paymentCard?.classList.toggle("hidden", actionName !== "payments");
   reportCard?.classList.toggle("hidden", actionName !== "report");
   workflowCard?.classList.toggle("hidden", actionName !== "workflow");
@@ -7933,6 +7939,17 @@ loadTemplateBtn?.addEventListener("click", loadSelectedTemplate);
 orderTemplateBtn?.addEventListener("click", openSelectedTemplateOrder);
 logoutBtn?.addEventListener("click", logout);
 clearCacheBtn?.addEventListener("click", clearLocalCache);
+document.querySelectorAll(".nav-section-label").forEach((section) => {
+  section.addEventListener("click", () => {
+    const expanded = section.getAttribute("aria-expanded") !== "true";
+    section.setAttribute("aria-expanded", String(expanded));
+    let item = section.nextElementSibling;
+    while (item && !item.classList.contains("nav-section-label")) {
+      if (item.classList.contains("nav-item")) item.classList.toggle("nav-section-hidden", !expanded);
+      item = item.nextElementSibling;
+    }
+  });
+});
 sidebarToggle?.addEventListener("click", () => {
   setSidebarCollapsed(!appShell?.classList.contains("sidebar-collapsed"));
 });
@@ -8363,3 +8380,79 @@ async function initializePage() {
 }
 
 initializePage();
+
+if (mcpSettingsUrl) mcpSettingsUrl.textContent = `${window.location.origin}/mcp`;
+const mcpModels = {
+  openai: ['gpt-6.2-sol', 'gpt-6-luna', 'gpt-6.3-astra', 'gpt-4.1-mini', 'gpt-4.1'],
+  anthropic: ['claude-haiku-4-5', 'claude-sonnet-4-6', 'claude-sonnet-5', 'claude-opus-4-6', 'claude-opus-5'],
+};
+const mcpModelValues = {};
+let mcpCurrentProvider = '';
+function updateMcpProvider(provider, model = '') {
+  if (!mcpSettingsForm) return;
+  const active = Boolean(mcpModels[provider]);
+  mcpSettingsForm.querySelectorAll('[data-ai-provider]').forEach(field => {
+    const visible = field.dataset.aiProvider === provider;
+    field.hidden = !visible;
+    field.querySelectorAll('input, select').forEach(input => { input.disabled = !visible; });
+  });
+  mcpSettingsForm.querySelectorAll('[data-ai-field]').forEach(field => {
+    field.hidden = !active;
+    field.querySelectorAll('input, select').forEach(input => { input.disabled = !active; });
+  });
+  const select = document.getElementById('mcpModelSelect');
+  const input = mcpSettingsForm.elements.ASSISTANT_AI_MODEL;
+  select.replaceChildren();
+  for (const [value, label] of [['', 'Choose a model'], ...(mcpModels[provider] || []).map(value => [value, value]), ['__custom__', 'Other model…']]) {
+    select.add(new Option(label, value));
+  }
+  select.required = active;
+  input.value = model;
+  select.value = !model ? '' : (mcpModels[provider] || []).includes(model) ? model : '__custom__';
+  document.getElementById('mcpCustomModelField').hidden = !active || select.value !== '__custom__';
+  input.required = active && select.value === '__custom__';
+  mcpCurrentProvider = provider;
+}
+mcpSettingsForm?.elements.ASSISTANT_AI_PROVIDER.addEventListener('change', event => {
+  if (mcpCurrentProvider) mcpModelValues[mcpCurrentProvider] = mcpSettingsForm.elements.ASSISTANT_AI_MODEL.value;
+  updateMcpProvider(event.target.value, mcpModelValues[event.target.value] || '');
+});
+document.getElementById('mcpModelSelect')?.addEventListener('change', event => {
+  const custom = event.target.value === '__custom__';
+  const input = mcpSettingsForm.elements.ASSISTANT_AI_MODEL;
+  input.value = custom ? '' : event.target.value;
+  input.required = custom;
+  document.getElementById('mcpCustomModelField').hidden = !custom;
+});
+async function loadMcpSettings() {
+  if (!mcpSettingsForm) return;
+  try {
+    const response = await fetch('/admin/assistant-settings', { headers: { Accept: 'application/json' } });
+    if (!response.ok) throw new Error('Unable to load MCP settings.');
+    const settings = await response.json();
+    for (const [name, value] of Object.entries(settings)) {
+      if (name === 'OPENAI_API_KEY' || name === 'ANTHROPIC_API_KEY') continue;
+      if (mcpSettingsForm.elements[name]) mcpSettingsForm.elements[name].value = value;
+    }
+    document.getElementById('openaiKeyStatus').textContent = settings.OPENAI_API_KEY ? 'Key configured' : 'No key configured';
+    document.getElementById('anthropicKeyStatus').textContent = settings.ANTHROPIC_API_KEY ? 'Key configured' : 'No key configured';
+    Object.keys(mcpModelValues).forEach(key => delete mcpModelValues[key]);
+    updateMcpProvider(settings.ASSISTANT_AI_PROVIDER, settings.ASSISTANT_AI_MODEL);
+  } catch (error) { mcpSettingsMessage.textContent = error.message; }
+}
+mcpSettingsForm?.addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = mcpSettingsForm.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const data = Object.fromEntries(new FormData(mcpSettingsForm));
+    const response = await fetch('/admin/assistant-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || 'Unable to save MCP settings.');
+    mcpSettingsForm.elements.OPENAI_API_KEY.value = '';
+    mcpSettingsForm.elements.ANTHROPIC_API_KEY.value = '';
+    await loadMcpSettings();
+    mcpSettingsMessage.textContent = 'Settings saved.';
+  } catch (error) { mcpSettingsMessage.textContent = error.message; }
+  finally { button.disabled = false; }
+});

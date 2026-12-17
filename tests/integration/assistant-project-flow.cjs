@@ -1,0 +1,132 @@
+const { test, expect } = require('@playwright/test');
+const path = require('node:path');
+const { withAssistantProvider } = require('./assistant-provider-test.cjs');
+
+async function runAssistantProject(page, provider) {
+  test.setTimeout(900_000);
+  const name = `it-project-${Date.now().toString(36)}`;
+  const profile = process.env.INTEGRATION_PROFILE || 'integration';
+  const domain = process.env.INTEGRATION_DOMAIN || process.env.INTEGRATION_CLOUDFLARE_ZONE || 'integration.localhost';
+  const appPaashupUrl = process.env.INTEGRATION_APP_PAASHUP_URL || process.env.INTEGRATION_NETBOX_URL || 'http://integration-paashup:8000';
+  const token = process.env.INTEGRATION_PAASHUP_TOKEN || process.env.INTEGRATION_NETBOX_TOKEN || 'integration';
+  const config = { netbox: appPaashupUrl, token, tag: 'integration', domain, max_instances: 5, enrollment_limit: 100, owner_env_var: 'SAASHUP_OWNER', cloudflare_filter: false, saashup_visible: true };
+  const paashupUrl = process.env.INTEGRATION_PAASHUP_URL || 'http://localhost:8001';
+  const first = async response => {
+    expect(response.ok(), `PaaShup setup failed: HTTP ${response.status()}`).toBeTruthy();
+    const body = await response.json();
+    return (Array.isArray(body) ? body : body.results || [])[0];
+  };
+  let tag = await first(await page.request.get(`${paashupUrl}/api/extras/tags/`, { params: { slug: 'integration' } }));
+  if (!tag) {
+    const response = await page.request.post(`${paashupUrl}/api/extras/tags/`, { data: { name: 'integration', slug: 'integration' } });
+    expect(response.ok(), `Create integration tag: HTTP ${response.status()}`).toBeTruthy();
+    tag = await response.json();
+  }
+  let host = await first(await page.request.get(`${paashupUrl}/api/plugins/docker/hosts/`, { params: { name: 'integration-agent' } }));
+  if (!host) {
+    const response = await page.request.post(`${paashupUrl}/api/plugins/docker/hosts/`, { data: { endpoint: 'http://admin:saashup@integration-agent:1880', name: 'integration-agent', tags: [tag.id], netbox_base_url: 'http://integration-paashup:8000' } });
+    expect(response.ok(), `Create integration host: HTTP ${response.status()}`).toBeTruthy();
+    host = await response.json();
+  }
+  await expect.poll(async () => {
+    const response = await page.request.get(`${paashupUrl}/api/plugins/docker/containers/`, { params: { host_id: host.id, limit: 1000 } });
+    if (!response.ok()) return false;
+    const data = await response.json();
+    return (Array.isArray(data) ? data : data.results || []).some(item => (item.name || item.display) === 'integration-traefik');
+  }, { timeout: 90_000, intervals: [3_000], message: 'Integration host should discover Traefik' }).toBe(true);
+
+  await page.goto('/login');
+  await page.locator('#username').fill('admin');
+  await page.locator('#password').fill('saashup');
+  await page.locator('#kc-login').click();
+  await page.waitForURL(/\/$/);
+  const settings = await page.request.get('/webhook', { params: { ...config, profile, config_profile: profile, profiles: JSON.stringify({ [profile]: config }) } });
+  expect(settings.ok(), `Configure integration profile: HTTP ${settings.status()}`).toBeTruthy();
+
+  await withAssistantProvider(page, provider, async () => {
+  await page.goto('/assistant');
+  await page.getByRole('button', { name: 'Add project ZIP' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add a project' });
+  await dialog.getByLabel('Name', { exact: true }).fill(name);
+  await dialog.getByLabel('Project ZIP').setInputFiles(path.join(__dirname, 'fixtures', 'assistant-rest-demo-volume.zip'));
+  const uploadPromise = page.waitForResponse(response => response.url().includes('/assistant/projects/upload?') && response.request().method() === 'POST');
+  await dialog.getByRole('button', { name: 'Upload and deploy' }).click();
+  const upload = await uploadPromise;
+  expect(upload.status()).toBe(201);
+  await expect.poll(() => page.evaluate(() => sessionStorage.getItem('saashup-project-progress:admin@local.test')), { timeout: 15_000 }).toBeTruthy();
+  const id = await page.evaluate(() => sessionStorage.getItem('saashup-project-progress:admin@local.test'));
+  let project;
+  await expect.poll(async () => {
+    const response = await page.request.post(`/assistant/projects/${id}/status`, { headers: { Origin: new URL(page.url()).origin, 'Sec-Fetch-Site': 'same-origin' }, data: {} });
+    if (!response.ok()) throw new Error(`Project status failed: HTTP ${response.status()}`);
+    project = await response.json();
+    for (const stage of ['build', 'release', 'enrollment']) {
+      if (['failed', 'interrupted'].includes(project[stage]?.status)) throw new Error(`${stage} failed: ${project[stage].error}`);
+    }
+    return project.enrollment?.status || 'starting';
+  }, { timeout: 720_000, intervals: [2_000], message: 'Project should be built, released, enrolled and started' }).toBe('complete');
+  expect(project.build).toMatchObject({ status: 'complete', version: 'v1.0.0', image: `127.0.0.1:3003/integration-publisher/${name}:v1.0.0` });
+  expect(project.release).toMatchObject({ status: 'complete', version: 'v1.0.0', commit: project.build.commit });
+  expect(project.enrollment).toMatchObject({ status: 'complete', version: 'v1.0.0', instance: name });
+  await expect(dialog).toContainText('Image enrolled and instance created', { timeout: 30_000 });
+
+  const forgeUrl = process.env.INTEGRATION_FORGE_URL || `http://127.0.0.1:${process.env.INTEGRATION_FORGE_PORT || '3003'}`;
+  const basic = Buffer.from(`integration-admin:integration-only`).toString('base64');
+  const release = await page.request.get(`${forgeUrl}/api/v1/repos/integration-publisher/${name}/releases/tags/v1.0.0`, { headers: { Authorization: `Basic ${basic}` } });
+  expect(release.ok(), `Forgejo release lookup: HTTP ${release.status()}`).toBeTruthy();
+  expect(await release.json()).toMatchObject({ tag_name: 'v1.0.0', draft: false });
+  const ref = await page.request.get(`${forgeUrl}/api/v1/repos/integration-publisher/${name}/git/refs/tags/v1.0.0`, { headers: { Authorization: `Basic ${basic}` } });
+  expect(ref.ok(), `Forgejo tag lookup: HTTP ${ref.status()}`).toBeTruthy();
+  const refPayload = await ref.json();
+  const tagRef = Array.isArray(refPayload) ? refPayload.find(item => item.ref === 'refs/tags/v1.0.0') : refPayload;
+  expect(tagRef?.object?.sha).toBe(project.build.commit);
+  const template = await page.request.get('/templates', { params: { profile } });
+  expect(template.ok()).toBeTruthy();
+  expect((await template.json())[name]).toMatchObject({ image: `127.0.0.1:3003/integration-publisher/${name}`, version: 'v1.0.0', volumes: [{ source: '/app/data', name: `${name}-data` }] });
+  await expect.poll(async () => {
+    const response = await page.request.get(`${paashupUrl}/api/plugins/docker/containers/`, { params: { name, host_id: host.id } });
+    if (!response.ok()) return [];
+    const data = await response.json();
+    const container = (Array.isArray(data) ? data : data.results || []).find(item => item.name === name);
+    return (container?.mounts || []).map(mount => ({ source: mount.source, name: mount.volume?.name }));
+  }, { timeout: 60_000, intervals: [2_000], message: 'Instance should use its named data volume' }).toContainEqual({ source: '/app/data', name: `${name}-data` });
+  const traefik = process.env.INTEGRATION_TRAEFIK_URL || `http://127.0.0.1:${process.env.INTEGRATION_TRAEFIK_PORT || '80'}`;
+  await expect.poll(async () => {
+    try {
+      const response = await page.request.get(`${traefik}/api/greeting`, { headers: { Host: project.enrollment.dnsName }, timeout: 5000 });
+      return response.ok() ? (await response.json()).greeting : `HTTP ${response.status()}`;
+    } catch { return 'not ready'; }
+  }, { timeout: 120_000, intervals: [2_000] }).toBe('Hello from your REST application!');
+
+  // The template must remain protected while the instance exists.
+  const blocked = await page.request.delete(`/enroll/template/${encodeURIComponent(name)}`, { params: { profile } });
+  expect(blocked.status()).toBe(409);
+  expect((await blocked.json()).code).toBe('template_in_use');
+
+  const deletion = await page.request.post('/delete', { data: { wait: 'true', profile, config_profile: profile, instance: project.enrollment.dnsName } });
+  expect(deletion.ok(), `Delete instance: HTTP ${deletion.status()}`).toBeTruthy();
+  expect(await deletion.json()).toMatchObject({ status: 'finished' });
+  await expect.poll(async () => {
+    const response = await page.request.get(`${paashupUrl}/api/plugins/docker/containers/`, { params: { name, host_id: host.id } });
+    if (!response.ok()) throw new Error(`Container lookup failed: HTTP ${response.status()}`);
+    const body = await response.json();
+    return (Array.isArray(body) ? body : body.results || []).some(item => item.name === name);
+  }, { timeout: 60_000, intervals: [2_000], message: 'Instance should be removed from PaaShup' }).toBe(false);
+  await expect.poll(async () => {
+    const response = await page.request.get('/order/limit', { params: { profile } });
+    if (!response.ok()) throw new Error(`Instance list failed: HTTP ${response.status()}`);
+    return (await response.json()).instances.some(item => item.instance === project.enrollment.dnsName);
+  }, { timeout: 60_000, intervals: [2_000], message: 'Instance should disappear from SaaShup' }).toBe(false);
+
+  const templateDeletion = await page.request.delete(`/enroll/template/${encodeURIComponent(name)}`, { params: { profile } });
+  expect(templateDeletion.ok(), `Delete template: HTTP ${templateDeletion.status()}`).toBeTruthy();
+  expect(await templateDeletion.json()).toMatchObject({ deleted: true, template: name });
+  await expect.poll(async () => {
+    const response = await page.request.get('/templates', { params: { profile } });
+    if (!response.ok()) throw new Error(`Template list failed: HTTP ${response.status()}`);
+    return Object.hasOwn(await response.json(), name);
+  }, { timeout: 60_000, intervals: [2_000], message: 'Template should disappear from SaaShup' }).toBe(false);
+  });
+}
+
+module.exports = { runAssistantProject };

@@ -1,0 +1,5 @@
+**
+!keycloak.Dockerfile
+!keycloak-bootstrap.Dockerfile
+!keycloak-clients.cjs
+!keycloak-realm.json

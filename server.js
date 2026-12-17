@@ -1514,7 +1514,7 @@ const { createInstance } = createCreateHelpers({
   waitForContainerConfigured,
 });
 
-registerOperationRoutes(app, {
+const { guardedCreate } = registerOperationRoutes(app, {
   paymentGuard,
   paymentInventory,
   stripeConfigured: () => stripeSettings.status().configured,
@@ -1562,6 +1562,14 @@ registerOperationRoutes(app, {
 });
 
 require("./api/mcp").registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl, issuerUrl: oidc.issuerUrl, bearerAudience: oidc.bearerAudience, publisherSecret: process.env.INTEGRATION_PUBLISHER_SECRET || '' });
+require("./api/project-upload").registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPath, selectedProfileConfig, guardedCreate, publisherSecret: process.env.INTEGRATION_PUBLISHER_SECRET || '' });
+const assistantSettings = require("./api/assistant-settings").createAssistantSettings({ dataPath });
+require("./api/assistant-settings").registerAssistantSettingsRoutes(app, { authorization, settings: assistantSettings, publicBaseUrl });
+require("./api/assistant-ai").registerAssistantAiRoutes(app, { oidcAuth, publicBaseUrl, dataPath, getSettings: assistantSettings.effective, isAdminAllowed });
+app.get('/mcp-tools.json', async (_req, res) => {
+  try { res.json({ tools: await require('./api/mcp').mcpToolDocumentation(Boolean(process.env.INTEGRATION_PUBLISHER_SECRET)) }); }
+  catch { res.status(500).json({ error: 'Unable to load MCP tool documentation.' }); }
+});
 
 
 app.get("/openapi.json", (req, res) => res.json(require("./api/openapi-config").openapiForOidc({

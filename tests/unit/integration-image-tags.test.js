@@ -1,4 +1,4 @@
-const { latestStable, registryTags } = require('../integration/start-stack.cjs');
+const { latestStable, registryTags, assistantEnvironment } = require('../integration/start-stack.cjs');
 
 test('selects the highest stable semantic version instead of latest or prereleases', () => {
   expect(latestStable(['latest', 'v3.9.0', 'v3.10.0', 'v4.0.0-rc.1', 'v3.9', '3.10.0'])).toBe('v3.10.0');
@@ -17,4 +17,17 @@ test('collects paginated tags from the requested registry', async () => {
   const tags = await registryTags({ registry: 'ghcr.io', repository: 'saashup/agent' }, fetchImpl);
   expect(tags).toEqual(['v1.0.0', 'v2.0.0']);
   expect(calls[1].options.headers.Authorization).toBe('Bearer test-token');
+});
+
+
+test('loads the configured real AI settings without substituting a mock provider', () => {
+  expect(assistantEnvironment({}, { OPENAI_API_KEY: 'test-key' })).toMatchObject({ INTEGRATION_OPENAI_API_KEY: 'test-key', INTEGRATION_ASSISTANT_AI_PROVIDER: 'openai', INTEGRATION_ASSISTANT_AI_MODEL: 'gpt-4.1-mini', INTEGRATION_OPENAI_BASE_URL: '' });
+  expect(assistantEnvironment({ INTEGRATION_OPENAI_API_KEY: 'stale-key', INTEGRATION_ASSISTANT_AI_MODEL: 'model-choice' }, { OPENAI_API_KEY: 'test-key' })).toMatchObject({ INTEGRATION_OPENAI_API_KEY: 'test-key', INTEGRATION_ASSISTANT_AI_MODEL: 'model-choice' });
+  expect(assistantEnvironment({ INTEGRATION_OPENAI_API_KEY: 'shell-key' }, {}).INTEGRATION_OPENAI_API_KEY).toBe('shell-key');
+});
+
+
+test('accepts the existing Anthropic integration key name', () => {
+  expect(assistantEnvironment({}, { ANTROPIC_API_KEY: 'anthropic-test' }).INTEGRATION_ANTHROPIC_API_KEY).toBe('anthropic-test');
+  expect(assistantEnvironment({}, { ANTHROPIC_API_KEY: 'preferred', ANTROPIC_API_KEY: 'old' }).INTEGRATION_ANTHROPIC_API_KEY).toBe('preferred');
 });

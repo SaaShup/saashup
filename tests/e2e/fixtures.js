@@ -62,6 +62,11 @@ async function openAdmin(page, config = {}, templates = {}, instances = [
     });
   });
 
+  await page.route("**/admin/assistant-settings", async (route) => {
+    const defaults = { ASSISTANT_AI_PROVIDER: "openai", ASSISTANT_AI_MODEL: "model", OPENAI_API_KEY: true, ANTHROPIC_API_KEY: false, ASSISTANT_OPENAI_BASE_URL: "", ASSISTANT_DAILY_REQUEST_LIMIT: "100", ASSISTANT_MAX_OUTPUT_TOKENS: "1024" };
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(defaults) });
+  });
+
   await page.route("**/admin/environment", async (route) => {
     await route.fulfill({
       status: 200,
@@ -86,6 +91,7 @@ async function openAdmin(page, config = {}, templates = {}, instances = [
   });
 
   await page.goto(pagePath);
+  for (const section of await page.locator(".nav-section-label").all()) await section.click();
 }
 
 test.beforeEach(async ({ page }) => {
@@ -104,6 +110,7 @@ test.beforeEach(async ({ page }) => {
   });
   await page.goto("/admin.html");
   await expect(page.locator("#form-title")).toHaveText("Config");
+  for (const section of await page.locator(".nav-section-label").all()) await section.click();
 });
 
 module.exports = { test, expect, fs, openAdmin, appVersion, packageJson };

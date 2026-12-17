@@ -277,6 +277,24 @@ test('setup confirmation makes the first verified card the default', async () =>
   expect(f.calls.some(call => call.options.method === 'POST' && String(call.options.body).includes('default_payment_method'))).toBe(true);
 });
 
+test('setup confirmation rejects a deleted Stripe customer', async () => {
+  const f = setup({ respond: (path, options) => path.pathname === '/v1/customers/cus_123' && options.method === 'GET'
+    ? { ok: true, json: async () => ({ deleted: true }) } : null });
+  await expect(f.service.confirm(identity, 'cs_test_123')).rejects.toMatchObject({ status: 409, message: 'Stripe customer is unavailable.' });
+  expect(f.calls.some(call => call.options.method === 'POST' && call.url.endsWith('/customers/cus_123'))).toBe(false);
+});
+
+test('card removal completes when the local association disappears during Stripe detach', async () => {
+  let f;
+  f = setup({ respond: path => {
+    if (!path.pathname.endsWith('/detach')) return null;
+    delete f.state().stripe_customers[associationKey(identity, account)];
+    return { ok: true, json: async () => ({}) };
+  } });
+  await f.service.confirm(identity, 'cs_test_123');
+  await expect(f.service.remove(identity, 'pm_123')).resolves.toEqual({ removed: true });
+});
+
 test('repeating a successful setup confirmation does not duplicate verified cards or replace an existing default', async () => {
   const f = setup();
   await f.service.confirm(identity, 'cs_test_123');
@@ -407,9 +425,24 @@ test('payment routes require trusted identity, JSON and a same-origin request', 
     await request(app).post(endpoint).set('x-identity', 'yes').type('text').send('invalid').expect(415);
     await request(app).post(endpoint).set('x-identity', 'yes').set('Origin', 'https://other.example').send({}).expect(403);
     await request(app).post(endpoint).set('x-identity', 'yes').set('Origin', 'invalid').send({}).expect(403);
+    await request(app).post(endpoint).set('x-identity', 'yes').set('Host', 'app.example').set('Origin', 'https://app.example').send({}).expect(endpoint.endsWith('/confirm') ? 400 : 409);
     const response = await request(app).post(endpoint).set('x-identity', 'yes').send({}).expect(endpoint.endsWith('/confirm') ? 400 : 409);
     expect(response.headers['cache-control']).toBe('no-store');
   }
+});
+
+test('billing route handles JSON requests without a parsed body', async () => {
+  const express = require('express'); const request = require('supertest');
+  const { registerBuyerPaymentRoutes } = require('../../api/buyer-payments');
+  const app = express();
+  app.use((req, _res, next) => { req.paymentIdentity = identity; next(); });
+  registerBuyerPaymentRoutes(app, {
+    authorization: { requireProtectedLogin: (_req, _res, next) => next() },
+    customers: { get: async () => ({ linked: true, customer_id: 'cus_123' }) },
+    stripeSettings: { read: () => account }, readState: () => ({}), writeState: () => {}, inventory: {}, paymentGuard: {},
+  });
+  const response = await request(app).post('/payment/billing').set('Content-Type', 'application/json').send('{}').expect(400);
+  expect(response.body.detail).toContain('complete your billing');
 });
 
 test('payment routes do not leak unexpected account storage errors', async () => {

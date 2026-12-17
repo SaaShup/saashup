@@ -1,4 +1,7 @@
 const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { parseEnv } = require('node:util');
 
 const images = [
   { variable: 'INTEGRATION_AGENT_IMAGE_TAG', registry: 'ghcr.io', repository: 'saashup/agent' },
@@ -56,19 +59,35 @@ async function registryTags(image, fetchImpl = fetch) {
   return tags;
 }
 
+function assistantEnvironment(environment = process.env, fileValues = {}) {
+  const pick = (...names) => names.map(name => environment[name] ?? fileValues[name]).find(value => value !== undefined);
+  // The integration file is the source of truth for test credentials, even
+  // when the shell contains a stale key under one of the supported aliases.
+  const key = (...names) => [...names.map(name => fileValues[name]), ...names.map(name => environment[name])].find(value => value !== undefined);
+  return {
+    INTEGRATION_ASSISTANT_AI_PROVIDER: pick('INTEGRATION_ASSISTANT_AI_PROVIDER', 'ASSISTANT_AI_PROVIDER') || 'openai',
+    INTEGRATION_ASSISTANT_AI_MODEL: pick('INTEGRATION_ASSISTANT_AI_MODEL', 'ASSISTANT_AI_MODEL') || 'gpt-4.1-mini',
+    INTEGRATION_OPENAI_API_KEY: key('INTEGRATION_OPENAI_API_KEY', 'OPENAI_API_KEY') || '',
+    INTEGRATION_ANTHROPIC_API_KEY: key('INTEGRATION_ANTHROPIC_API_KEY', 'ANTHROPIC_API_KEY', 'ANTROPIC_API_KEY') || '',
+    INTEGRATION_OPENAI_BASE_URL: pick('INTEGRATION_OPENAI_BASE_URL', 'ASSISTANT_OPENAI_BASE_URL') || '',
+  };
+}
 async function main() {
+  const localEnvFile = path.join(__dirname, '.env.integration');
+  const localValues = fs.existsSync(localEnvFile) ? parseEnv(fs.readFileSync(localEnvFile, 'utf8')) : {};
+  const assistantEnv = assistantEnvironment(process.env, localValues);
   const selected = {};
   for (const image of images) {
     selected[image.variable] = process.env[image.variable] || latestStable(await registryTags(image));
     console.log(`${image.repository}: ${selected[image.variable]}`);
   }
-  const preserve = ['DOCKER_SOCK_GID', ...images.map(image => image.variable)].join(',');
-  const result = spawnSync('sudo', [`--preserve-env=${preserve}`, 'docker', 'compose', '-f', 'tests/integration/docker-compose.yml', 'up', '-d', '--build'], {
-    env: { ...process.env, ...selected }, stdio: 'inherit',
+  const preserve = ['DOCKER_SOCK_GID', 'INTEGRATION_ASSISTANT_AI_PROVIDER', 'INTEGRATION_ASSISTANT_AI_MODEL', 'INTEGRATION_OPENAI_API_KEY', 'INTEGRATION_ANTHROPIC_API_KEY', 'INTEGRATION_OPENAI_BASE_URL', 'INTEGRATION_ASSISTANT_DAILY_REQUEST_LIMIT', ...images.map(image => image.variable)].join(',');
+  const result = spawnSync('sudo', [`--preserve-env=${preserve}`, 'docker', 'compose', '-f', 'tests/integration/docker-compose.yml', 'up', '-d', '--build', '--remove-orphans'], {
+    env: { ...process.env, ...assistantEnv, ...selected }, stdio: 'inherit',
   });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;
 }
 
 if (require.main === module) main().catch(error => { console.error(`Cannot start integration stack: ${error.message}`); process.exitCode = 1; });
-module.exports = { images, latestStable, registryTags };
+module.exports = { images, latestStable, registryTags, assistantEnvironment };

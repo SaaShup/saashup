@@ -65,8 +65,14 @@ unset STRIPE_INTEGRATION_TEST_KEY
 ```
 
 The full command removes the integration stack's volumes, then recreates the
-stack and runs the tests with one worker. This lets the full-flow test configure
-Stripe before the hosted-invoice test. The Stripe full-flow test creates empty
+stack and runs the tests with one worker. The assistant import tests run after
+the other integration tests: test 32 selects OpenAI and test 33 selects Anthropic.
+Each checks a real chat response and uploads
+`fixtures/assistant-rest-demo-volume.zip` through the assistant, checks the Forgejo
+tag and release, and verifies the named volume and that the enrolled REST application responds through
+Traefik. It verifies that the template cannot be deleted while its instance
+is running, then deletes the test instance and template and checks that both
+disappear from SaaShup. The Forgejo repository and image remain for inspection. The Stripe full-flow test creates empty
 daily billing fixtures for missing dates in the current month on this fresh
 stack, before it creates its buyer's instance. It never replaces existing daily
 snapshots; these fixtures are only appropriate for a newly reset test stack.
@@ -245,6 +251,19 @@ npx playwright test -c tests/integration/playwright.config.js tests/integration/
 The fixture uses HTTP on localhost and password grants strictly for local testing.
 
 ## MCP OAuth discovery and refresh
+
+The integration stack uses the configured OpenAI API key for the assistant.
+Set `OPENAI_API_KEY` (or `INTEGRATION_OPENAI_API_KEY`) and/or
+`ANTHROPIC_API_KEY` (or `INTEGRATION_ANTHROPIC_API_KEY`) in the ignored
+`tests/integration/.env.integration` file. The legacy spelling
+`ANTROPIC_API_KEY` is also accepted. `npm run integration:up` reads the
+file without printing the key. Keys in this file take precedence over keys
+in the shell environment. The default model is `gpt-4.1-mini`; set
+`INTEGRATION_ASSISTANT_AI_MODEL` to choose another. The assistant integration
+tests send real requests to each configured provider and incur normal API
+usage. They restore the prior assistant provider and skip a provider test if its key is
+missing. Set `INTEGRATION_OPENAI_TEST_MODEL` or `INTEGRATION_ANTHROPIC_TEST_MODEL` to override the test model; the default for Anthropic is
+`claude-haiku-4-5` model for the Anthropic test. Do not commit API keys.
 
 `mcp-oauth.spec.js` exercises protected-resource discovery, a Keycloak authorization
 code login with PKCE, a refresh-token exchange, and MCP tool permissions for an

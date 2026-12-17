@@ -1268,6 +1268,7 @@ test("import profile selector includes server profiles beyond local cache", asyn
     }));
   });
   await page.reload();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("link", { name: "Template" }).click();
   await page.locator("#dockerRunBtn").click();
 
@@ -1348,6 +1349,7 @@ test("create form can save and load templates", async ({ page }) => {
 
   await page.evaluate(() => localStorage.removeItem("create_templates"));
   await page.reload();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("link", { name: "Template" }).click();
 
   await page.locator("#clearBtn").click();

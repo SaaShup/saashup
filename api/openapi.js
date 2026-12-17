@@ -46,9 +46,26 @@ route('get', '/session/user', 'Get the current user and permissions', { tag: 'Sy
 for (const [path, summary] of [['/login', 'Start sign-in'], ['/oidc/callback', 'Complete OIDC sign-in'], ['/logout', 'Sign out']]) route('get', path, summary, { tag: 'System', status: '302', content: null, description: 'Redirect' });
 for (const [path, summary, admin] of [['/', 'Open catalog', false], ['/catalog', 'Open catalog', false], ['/catalog.html', 'Open catalog', false], ['/admin', 'Open administration', true], ['/admin.html', 'Open administration', true], ['/order', 'Open order page', false], ['/enroll', 'Open enrollment page', false], ['/enroll.html', 'Open enrollment page', false]]) route('get', path, summary, { tag: 'Pages', admin, session: !admin, content: text(), note: path.startsWith('/enroll') ? 'Enrollment also requires public image creation permission or administrator access.' : '' });
 for (const path of ['/assistant', '/assistant.html']) route('get', path, 'Open the local AI assistant', { tag: 'Pages', session: true, content: text() });
+route('post', '/assistant/ai/config', 'Get assistant provider availability', { tag: 'Pages', session: true, note: 'Requires a same-origin browser session.' });
+route('post', '/assistant/ai/usage', 'Get assistant request usage', { tag: 'Pages', session: true, note: 'Requires a same-origin browser session.' });
+route('post', '/assistant/ai/chat', 'Stream an assistant response', { tag: 'Pages', session: true, body: object, content: text('text/plain'), note: 'Requires a same-origin browser session. Changes require separate user confirmation.' });
+route('post', '/assistant/ai/pending', 'List proposed assistant actions', { tag: 'Pages', session: true, note: 'Requires a same-origin browser session.' });
+route('post', '/assistant/ai/action', 'Confirm or cancel a proposed assistant action', { tag: 'Pages', session: true, body: object, note: 'Requires a same-origin browser session and an unexpired action proposal.' });
+for (const path of ['/assistant/ai/config', '/assistant/ai/usage', '/assistant/ai/chat', '/assistant/ai/pending', '/assistant/ai/action']) paths[path].post.security = [{ SessionCookie: [] }];
+route('post', '/assistant/projects/upload', 'Upload a project ZIP', { tag: 'Pages', admin: true, params: [{ name: 'name', in: 'query', required: true, schema: string }], status: '201', note: 'Requires a same-origin administrator browser session. ZIP uploads are limited to 50 MB.', errors: ['400', '401', '403', '413', '415'] });
+paths['/assistant/projects/upload'].post.requestBody = { required: true, content: { 'application/zip': { schema: { type: 'string', format: 'binary' } } } };
+paths['/assistant/projects/upload'].post.security = [{ SessionCookie: [] }];
+for (const [action, summary] of [['repository', 'Create or reuse the project repository'], ['commit', 'Commit project files'], ['build', 'Build the project image'], ['release', 'Publish the project release'], ['enroll', 'Enroll the project image and create an instance'], ['status', 'Get project deployment status']]) {
+  const path = `/assistant/projects/{id}/${action}`;
+  route('post', path, summary, { tag: 'Pages', admin: true, note: 'Requires a same-origin administrator browser session and a project owned by the signed-in user.', errors: ['401', '403', '404', '409'] });
+  paths[path].post.security = [{ SessionCookie: [] }];
+}
+route('get', '/admin/assistant-settings', 'Get assistant configuration status', { tag: 'Pages', admin: true });
+route('post', '/admin/assistant-settings', 'Save assistant configuration', { tag: 'Pages', admin: true, body: object, note: 'Requires a same-origin request. Existing API keys are not returned.' });
 route('get', '/api/error-pages/404', 'Render the branded 404 page', { tag: 'Pages', status: '404', content: text() });
 route('get', '/metrics', 'Get Prometheus metrics', { tag: 'System', content: text('text/plain') });
 route('get', '/openapi.json', 'Get this OpenAPI document', { tag: 'System' });
+route('get', '/mcp-tools.json', 'Get the public MCP tool reference', { tag: 'Pages' });
 route('get', '/.well-known/oauth-protected-resource/mcp', 'Discover MCP authorization configuration', {
   tag: 'System',
   response: { type: 'object', required: ['resource', 'authorization_servers', 'bearer_methods_supported'], properties: { resource: { type: 'string', format: 'uri' }, authorization_servers: { type: 'array', items: { type: 'string', format: 'uri' } }, bearer_methods_supported: { type: 'array', items: string } } },

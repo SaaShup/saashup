@@ -14,12 +14,12 @@
 <body class="catalog-page assistant-page">
   <main class="main assistant-shell">
     <nav class="order-page-menu" aria-label="Account pages">
+      <a href="/assistant" aria-label="AI assistant" title="AI assistant" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.5 5.5L19 10l-5.5 1.5L12 17l-1.5-5.5L5 10l5.5-1.5z"></path><path d="M19 16l.7 2.3L22 19l-2.3.7L19 22l-.7-2.3L16 19l2.3-.7z"></path></svg></a>
       <a href="/order" aria-label="My instances" title="My instances"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14"></path><path d="M5 12h14"></path><path d="M5 18h14"></path><path d="M8 6v.01"></path><path d="M8 12v.01"></path><path d="M8 18v.01"></path></svg></a>
       <a href="/enroll" class="hidden" aria-label="My images" title="My images"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"></rect><circle cx="9" cy="10" r="1.5"></circle><path d="M20 15l-4-4-7 8"></path></svg></a>
       <a href="/catalog" aria-label="Catalog" title="Catalog"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1"></rect><rect x="14" y="4" width="6" height="6" rx="1"></rect><rect x="4" y="14" width="6" height="6" rx="1"></rect><rect x="14" y="14" width="6" height="6" rx="1"></rect></svg></a>
-      <a href="/admin" id="adminLink" class="hidden" aria-label="Admin" title="Admin"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8z"></path><path d="M3 12h3"></path><path d="M18 12h3"></path><path d="M12 3v3"></path><path d="M12 18v3"></path><path d="M5.6 5.6l2.1 2.1"></path><path d="M16.3 16.3l2.1 2.1"></path><path d="M18.4 5.6l-2.1 2.1"></path><path d="M7.7 16.3l-2.1 2.1"></path></svg></a>
       <a href="/payment-methods" class="hidden" aria-label="Payment methods" title="Payment methods"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M3 10h18"></path></svg></a>
-      <a href="/assistant" aria-label="AI assistant" title="AI assistant" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.5 5.5L19 10l-5.5 1.5L12 17l-1.5-5.5L5 10l5.5-1.5z"></path><path d="M19 16l.7 2.3L22 19l-2.3.7L19 22l-.7-2.3L16 19l2.3-.7z"></path></svg></a>
+      <a href="/admin" id="adminLink" class="hidden" aria-label="Admin" title="Admin"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8z"></path><path d="M3 12h3"></path><path d="M18 12h3"></path><path d="M12 3v3"></path><path d="M12 18v3"></path><path d="M5.6 5.6l2.1 2.1"></path><path d="M16.3 16.3l2.1 2.1"></path><path d="M18.4 5.6l-2.1 2.1"></path><path d="M7.7 16.3l-2.1 2.1"></path></svg></a>
     </nav>
     <div class="top-left-bar">
       <a href="https://saashup.com" class="brand-badge" target="_blank" rel="noreferrer noopener">
@@ -40,20 +40,41 @@
     </div>
 
     <section class="assistant-main" aria-labelledby="assistant-title">
-      <div class="assistant-intro"><span class="assistant-mark" aria-hidden="true">✦</span><p class="assistant-eyebrow">YOUR LOCAL ASSISTANT</p><h1 id="assistant-title">How can I help?</h1></div>
+      <div class="assistant-intro"><span class="assistant-mark" aria-hidden="true">✦</span><p class="assistant-eyebrow">YOUR SAASHUP ASSISTANT</p><h1 id="assistant-title">How can I help?</h1></div>
       <div id="connectionError" class="connection-error hidden" role="alert">
         <span id="modelStatus"></span>
         <button id="loadModel" type="button">Retry connection</button>
       </div>
+      <div class="assistant-conversation-tools"><button type="button" id="clearChat" class="assistant-clear-chat">Clear chat</button></div>
       <div id="conversation" class="conversation" role="log" aria-live="polite" aria-label="Conversation"></div>
-      <form id="chatForm" class="composer"><label class="sr-only" for="prompt">Message</label><textarea id="prompt" rows="2" placeholder="Ask anything about your instances…" disabled></textarea><button type="submit" id="sendMessage" disabled>Send <span aria-hidden="true">↑</span></button></form>
-      <p class="assistant-footnote">Conversations stay in this browser session.</p>
+      <form id="chatForm" class="composer"><button type="button" id="addProject" class="assistant-add-project hidden" aria-label="Add project ZIP" title="Add project ZIP">+</button><label class="sr-only" for="prompt">Message</label><textarea id="prompt" rows="2" placeholder="Ask anything about your instances…" disabled></textarea><button type="submit" id="sendMessage" disabled>Send <span aria-hidden="true">↑</span></button></form>
+      <div id="assistantUsage" class="assistant-usage hidden" aria-live="polite">
+        <div class="assistant-usage-heading"><span>Daily AI requests</span><span id="assistantUsageText"></span></div>
+        <progress id="assistantUsageBar" aria-label="Daily AI requests used" value="0" max="100"></progress>
+        <small>Resets daily at midnight UTC.</small>
+      </div>
+      <p class="assistant-footnote"><span id="assistantMode">Conversations stay in this browser session.</span></p>
     </section>
     <footer class="app-footer order-footer">
       <span data-brand-footer>SaaShup © 2026</span>
       <span data-app-version></span>
     </footer>
   </main>
+  <dialog id="addProjectDialog" class="project-dialog" aria-labelledby="addProjectTitle">
+    <div class="project-dialog-header"><h2 id="addProjectTitle">Add a project</h2><button type="button" id="closeProjectDialog" class="project-dialog-close" aria-label="Close">&times;</button></div>
+    <p>Choose your project ZIP and a name for its repository.</p>
+    <form id="addProjectForm">
+      <label for="projectName">Name</label>
+      <input id="projectName" name="projectName" type="text" placeholder="my-project" maxlength="100" pattern="[a-z0-9]+((\.|__|_|-+)[a-z0-9]+)*" title="Use lowercase letters and numbers, with dots, hyphens or underscores between words." autocomplete="off" required>
+      <label for="projectArchive">Project ZIP</label>
+      <input id="projectArchive" name="projectArchive" type="file" accept=".zip,application/zip" required>
+      <p class="project-version">First release: <strong>v1.0.0</strong></p>
+      <p class="project-notice">Maximum ZIP size: 50 MB. SaaShup will inspect your application after upload.</p>
+      <p class="project-notice">All uploaded files, including configuration files, will be committed to a private repository.</p>
+      <p id="projectUploadStatus" class="project-notice" role="status" aria-live="polite"></p>
+      <div class="project-dialog-actions"><button type="button" id="cancelProjectDialog" class="project-cancel">Cancel</button><button type="button" id="retryProjectRepository" class="hidden">Retry</button><button type="submit" id="uploadProject">Upload and deploy</button></div>
+    </form>
+  </dialog>
   <script src="/js/version.js"></script>
   <script src="/js/conversation-engine.js"></script>
   <script type="module" src="/js/assistant.js"></script>

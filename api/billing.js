@@ -1,6 +1,9 @@
 const { calculateMonthlyPeak } = require('../lib/billing-peak');
 const { associationKey } = require('./payment-customers');
 function registerBillingRoutes(app, { authorization, store, customerStore, stripeSettings, drafts, inventory, now = () => new Date() }) {
+  function rejectAmbiguousOwnership() {
+    throw Object.assign(new Error('Billing ownership requires review.'), { status: 409 });
+  }
   async function aliasesFor(identity) {
     const account = stripeSettings.read();
     const customer = (await customerStore.read()).stripe_customers?.[associationKey(identity, account)] || {};
@@ -26,7 +29,7 @@ function registerBillingRoutes(app, { authorization, store, customerStore, strip
       const customers = (await customerStore.read()).stripe_customers || {};
       for (const [otherKey, other] of Object.entries(customers)) {
         if (otherKey === key || other.account_id !== account.accountId || other.mode !== account.mode) continue;
-        if (other.customer_id && other.customer_id === customers[key]?.customer_id || [other.email, ...(Array.isArray(other.emails) ? other.emails : [])].some(email => aliases.has(String(email || '').trim().toLowerCase()))) throw Object.assign(new Error('Billing ownership requires review.'), { status: 409 });
+        (other.customer_id && other.customer_id === customers[key]?.customer_id || [other.email, ...(Array.isArray(other.emails) ? other.emails : [])].some(email => aliases.has(String(email || '').trim().toLowerCase()))) && rejectAmbiguousOwnership();
       }
     }
     return result;
