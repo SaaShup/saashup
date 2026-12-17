@@ -65,8 +65,7 @@ async function runAssistantProject(page, provider) {
     const status = await response.json();
     return status.status === 'ready' ? 'ready' : (status.reason || status.status);
   }, { timeout: 240_000, intervals: [3_000], message: 'SaaShup should provision the publisher through PaaShup' }).toBe('ready');
-  const publisher = await first(await page.request.get(`${paashupUrl}/api/plugins/docker/containers/`, { params: { host_id: host.id, name: 'it-publisher-integration' } }));
-  expect(publisher?.name).toBe('it-publisher-integration');
+
 
   await withAssistantProvider(page, provider, async () => {
   await page.goto('/assistant');

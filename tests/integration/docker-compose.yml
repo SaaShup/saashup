@@ -262,8 +262,10 @@ services:
       ASSISTANT_DAILY_REQUEST_LIMIT: ${INTEGRATION_ASSISTANT_DAILY_REQUEST_LIMIT:-100}
       SESSION_SECRET: integration-only
       PUBLIC_IMAGE: false
-      PUBLISHER_CONTAINER_NAME: it-publisher-integration
-      PUBLISHER_FORGEJO_URL: http://integration-keycloak:3003/forge
+      FORGEJO_URL: http://integration-keycloak:3003/forge
+      FORGEJO_REGISTRY: 127.0.0.1:${INTEGRATION_FORGE_PORT:-3003}
+      FORGEJO_PUBLISHER_USERNAME: integration-publisher
+      FORGEJO_PUBLISHER_PASSWORD: ${INTEGRATION_FORGE_PUBLISHER_PASSWORD:-integration-only}
       BRANDING_LIMIT: 5
       NODE_TLS_REJECT_UNAUTHORIZED: 0
     depends_on:
@@ -275,8 +277,11 @@ services:
         condition: service_started
       forge-bootstrap:
         condition: service_completed_successfully
+    group_add:
+      - "${DOCKER_SOCK_GID:-999}"
     volumes:
       - integration-app-data:/data
+      - /var/run/docker.sock:/var/run/docker.sock:rw
 
 volumes:
   integration-app-data:

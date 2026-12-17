@@ -35,7 +35,7 @@ async function mcpToolDocumentation(publisherEnabled, { serverFactory = createMc
       tools.push(...page.tools);
       cursor = page.nextCursor;
     } while (cursor);
-    return tools.map(tool => ({ ...tool, access: ownerTools.has(tool.name) ? 'authenticated user (subject to ownership)' : 'administrator', ...(tool.name === 'publish_project' && { available: Boolean(publisherEnabled) }) }));
+    return tools.map(tool => ({ ...tool, access: 'administrator', ...(tool.name === 'publish_project' && { available: Boolean(publisherEnabled) }) }));
   } finally {
     await client.close();
     await server.close();
@@ -203,6 +203,7 @@ function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, 
     }
     if (!req.authUser?.email) return res.status(403).json({ detail: 'A verified email is required' });
     const admin = isAdminAllowed(req);
+    if (!browser && !admin) return res.status(403).json({ detail: 'Administrator access is required for external MCP connections' });
     const address = req.socket.localAddress?.includes(':') && !req.socket.localAddress.includes('.') ? '[::1]' : '127.0.0.1';
     const port = req.socket.localPort;
     const { publisherSecret, publisherUrl } = getPublisher();

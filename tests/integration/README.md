@@ -8,7 +8,7 @@ This suite runs the app against a local Docker integration stack:
 - `integration-keycloak`: one Keycloak instance and realm for Saashup authentication and Paashup plugin tests.
 - `integration-prometheus` and `integration-grafana`: local service metrics and a provisioned Prometheus data source.
 - `integration-forgejo`: a local Forgejo registry and repository server.
-- `it-publisher-integration`: the administrator-only publisher created by SaaShup through PaaShup after the integration host and Forgejo registry are configured. Compose does not create it.
+- SaaShup runs the project build helper in its own container, with the integration Docker socket and Forge account.
 
 It is intentionally separate from the normal unit/e2e/CI tests because it pulls
 real images and creates real Docker containers on the local machine.

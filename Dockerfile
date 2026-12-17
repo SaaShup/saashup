@@ -1,5 +1,7 @@
 FROM node:24-alpine
 
+RUN apk add --no-cache git docker-cli
+
 ENV NODE_ENV=production \
     DATAPATH=/data \
     APPPATH=/usr/src/app \
@@ -29,8 +31,6 @@ ENV NODE_ENV=production \
     ASSISTANT_OPENAI_BASE_URL="" \
     ASSISTANT_DAILY_REQUEST_LIMIT=100 \
     ASSISTANT_MAX_OUTPUT_TOKENS=1024 \
-    PUBLISHER_CONTAINER_NAME=saashup-publisher \
-    PUBLISHER_NETWORK="" \
     PUBLISHER_FORGEJO_URL="" \
     SESSION_SECRET="" 
 
@@ -45,7 +45,7 @@ COPY api ./api
 COPY addto ./addto
 COPY docs/mcp-management.md ./docs/mcp-management.md
 COPY docs/local-deploy.md ./docs/local-deploy.md
-COPY scripts/local-forge-publish.cjs ./scripts/local-forge-publish.cjs
+COPY scripts/*.cjs ./scripts/
 COPY Dockerfile ./Dockerfile
 COPY server.js ./server.js
 

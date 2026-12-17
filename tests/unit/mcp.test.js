@@ -35,14 +35,8 @@ describe('MCP endpoint', () => {
   it('requires a verified bearer token and rejects browser origins', async () => {
     await send(rpc('tools/list')).expect(401);
     await send(rpc('tools/list')).set('Authorization', 'Bearer invalid').expect(401);
-    const ownerList = await send(rpc('tools/list')).set('Authorization', `Bearer ${await token('user@example.com')}`).expect(200);
-    const names = ownerList.body.result.tools.map((tool) => tool.name);
-    expect(names).toContain('post_restart');
-    expect(names).toContain('post_delete');
-    expect(names).not.toContain('get_admin_config');
-    expect(names).not.toContain('publish_project');
-    const denied = await send(rpc('tools/call', { name: 'post_recreate', arguments: {} })).set('Authorization', `Bearer ${await token('user@example.com')}`).expect(200);
-    expect(denied.body.error || denied.body.result?.isError).toBeTruthy();
+    await send(rpc('tools/list')).set('Authorization', `Bearer ${await token('user@example.com')}`).expect(403);
+    await send(rpc('tools/call', { name: 'post_restart', arguments: {} })).set('Authorization', `Bearer ${await token('user@example.com')}`).expect(403);
     await send(rpc('tools/list')).set('Authorization', `Bearer ${await token('admin@example.com', false)}`).expect(403);
     await send(rpc('tools/list')).set('Authorization', `Bearer ${await token()}`).set('Origin', 'https://attacker.example').expect(403);
   });
@@ -77,14 +71,12 @@ describe('MCP endpoint', () => {
     expect(localGuide.body.result.contents[0].text).toContain('Forgejo');
     const spec = await send(rpc('resources/read', { uri: 'saashup://docs/openapi' })).set('Authorization', admin).expect(200);
     expect(JSON.parse(spec.body.result.contents[0].text).paths['/instances']).toBeDefined();
-    const denied = await send(rpc('resources/read', { uri: 'saashup://docs/management' })).set('Authorization', owner).expect(200);
-    expect(denied.body.error).toBeTruthy();
+    await send(rpc('resources/read', { uri: 'saashup://docs/management' })).set('Authorization', owner).expect(403);
     const deploy = await send(rpc('prompts/get', { name: 'deploy_to_saashup' })).set('Authorization', admin).expect(200);
     expect(deploy.body.result.messages[0].content.text).toContain('saashup://docs/local-deploy');
     const publisher = await send(rpc('resources/read', { uri: 'saashup://scripts/local-forge-publish.cjs' })).set('Authorization', admin).expect(200);
     expect(publisher.body.result.contents[0].text).toContain('FORGEJO_TOKEN');
-    const ownerPrompt = await send(rpc('prompts/get', { name: 'deploy_to_saashup' })).set('Authorization', owner).expect(200);
-    expect(ownerPrompt.body.error).toBeTruthy();
+    await send(rpc('prompts/get', { name: 'deploy_to_saashup' })).set('Authorization', owner).expect(403);
   });
   it('forwards project publishing to the local publisher and reports failures', async () => {
     const auth = `Bearer ${await token()}`;
@@ -138,13 +130,6 @@ describe('MCP endpoint', () => {
     const result = await send(rpc('tools/call', { name: 'delete_enroll_template_name', arguments: { path: { name: '..' } } })).set('Authorization', `Bearer ${await token()}`).expect(200);
     expect(result.body.result.isError).toBe(true);
     expect(result.body.result.content[0].text).toContain('Invalid path parameter');
-  });
-  it('forces owner template requests to the owner scope and escapes path parameters', async () => {
-    const owner = `Bearer ${await token('user@example.com')}`;
-    const scoped = await send(rpc('tools/call', { name: 'get_templates', arguments: { query: { owner_only: 'false', include_workflows: 'true', profile: 'prod' } } })).set('Authorization', owner).expect(200);
-    expect(JSON.parse(JSON.parse(scoped.body.result.content[0].text).body).query).toEqual({ owner_only: 'true', profile: 'prod' });
-    const renamed = await send(rpc('tools/call', { name: 'put_enroll_template_name', arguments: { path: { name: 'my app' }, body: { version: 'v2' } } })).set('Authorization', owner).expect(200);
-    expect(JSON.parse(JSON.parse(renamed.body.result.content[0].text).body)).toEqual({ name: 'my app', body: { version: 'v2' } });
   });
   it('is unavailable when OIDC is disabled', async () => {
     const disabled = express();
@@ -217,7 +202,7 @@ test('tool documentation follows pagination and its server cannot invoke tools',
     expect(list).toHaveBeenNthCalledWith(1, {});
     expect(list).toHaveBeenNthCalledWith(2, { cursor: 'second' });
     expect(docs).toEqual([
-      expect.objectContaining({ name: 'get_version', access: 'authenticated user (subject to ownership)' }),
+      expect.objectContaining({ name: 'get_version', access: 'administrator' }),
       expect.objectContaining({ name: 'publish_project', access: 'administrator', available: false }),
     ]);
     expect(() => blockedApi()).toThrow('Documentation cannot invoke tools');

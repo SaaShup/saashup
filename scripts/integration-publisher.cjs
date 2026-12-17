@@ -18,7 +18,7 @@ const baseUrl = (process.env.FORGEJO_URL || 'http://127.0.0.1:3003').replace(/\/
 const registry = process.env.FORGEJO_REGISTRY || '127.0.0.1:3003';
 if (!/^[a-z0-9][a-z0-9._-]*$/i.test(username) || !/^[a-z0-9][a-z0-9.:-]*$/i.test(registry)) throw Error('Invalid publisher configuration');
 if (!key || (!password && !configuredToken)) throw Error('Publisher credentials are required');
-const tokenFile = '/publisher-data/forge-token-v2';
+const tokenFile = path.join(process.env.DATAPATH || '/publisher-data', 'forge-token-v2');
 let busy = false;
 let draining = false;
 async function forgeToken() {
@@ -65,7 +65,7 @@ http.createServer(async (req, res) => {
     try {
       const response = await fetch(`${baseUrl}/api/v1/user`, { headers: { authorization: `token ${await forgeToken()}` }, signal: AbortSignal.timeout(5000) });
       if (!response.ok || String((await response.json()).login || '').toLowerCase() !== username.toLowerCase()) return reply(503, { status: 'waiting' });
-      return reply(200, { status: 'ready', busy, draining, version: require('./package.json').version });
+      return reply(200, { status: 'ready', busy, draining, version: require('../package.json').version });
     } catch { return reply(503, { status: 'waiting' }); }
   }
   if (req.method === 'POST' && ['/drain', '/resume'].includes(url.pathname) && req.headers.authorization === `Bearer ${key}`) {
@@ -170,7 +170,7 @@ http.createServer(async (req, res) => {
     for (const file of files) { const dest = path.join(dir, file.path); fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, file.content); }
     await run('git', ['add', '-f', '--all'], { cwd: dir, env });
     await run('git', ['-c', 'user.name=SaaShup Publisher', '-c', 'user.email=publisher@local.test', 'commit', '--allow-empty', '-m', `Publish ${version}`], { cwd: dir, env });
-    const output = await run('node', ['/app/publish.cjs', input.repository, version], { cwd: dir, env: { ...env, FORGEJO_TOKEN: token, FORGEJO_URL: baseUrl, FORGEJO_REGISTRY: registry, FORGEJO_ALLOW_REMOTE: '1' } });
+    const output = await run('node', [path.join(__dirname, 'local-forge-publish.cjs'), input.repository, version], { cwd: dir, env: { ...env, FORGEJO_TOKEN: token, FORGEJO_URL: baseUrl, FORGEJO_REGISTRY: registry, FORGEJO_ALLOW_REMOTE: '1' } });
     const result = JSON.parse(output.trim().split('\n').at(-1));
     reply(200, result);
   } catch (e) { reply(500, { detail: String(e.message || 'Publishing failed').slice(0, 1000) }); }

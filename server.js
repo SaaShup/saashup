@@ -64,9 +64,9 @@ const { createTemplateCatalogHelpers } = require("./lib/template-catalog");
 const env = loadEnv(process.env, __dirname);
 const app = express();
 const publisherRuntime = {
-  publisherSecret: process.env.PUBLISHER_SHARED_SECRET || process.env.INTEGRATION_PUBLISHER_SECRET || '',
-  publisherUrl: (process.env.PUBLISHER_URL || 'http://127.0.0.1:18888').replace(/\/+$/, ''),
-  publisherImagePrefix: process.env.PUBLISHER_IMAGE_PREFIX || '127.0.0.1:3003/integration-publisher',
+  publisherSecret: '',
+  publisherUrl: 'http://127.0.0.1:18888',
+  publisherImagePrefix: '',
 };
 const getPublisher = () => ({ ...publisherRuntime });
 const {
@@ -1642,10 +1642,8 @@ if (require.main === module) {
       startMonthlyBilling(billingMonthlyJob);
       if (!publisherRuntime.publisherSecret) {
         try {
-          const { publisherSecret, startPublisherRuntime } = require('./lib/publisher-runtime');
-          const secret = publisherSecret(dataPath);
-          const provisioner = require('./lib/publisher-provision').createPublisherProvisioner({ selectedProfileConfig, PaaShupClient, ensureImageOnHost, requestContainerOperation, waitForContainerConfigured, delay, configureDelayMs: createConfigureDelayMs, recreateDelayMs: createRecreateDelayMs, imageVersion: packageJson.version, secret, hostname: require('node:os').hostname(), containerName: process.env.PUBLISHER_CONTAINER_NAME || undefined, networkName: process.env.PUBLISHER_NETWORK || '', forgeUrl: process.env.PUBLISHER_FORGEJO_URL || '' });
-          startPublisherRuntime({ provisioner, runtime: publisherRuntime, secret });
+          const { startLocalBuildRuntime } = require('./lib/local-build-runtime');
+          startLocalBuildRuntime({ dataPath, runtime: publisherRuntime });
         } catch (error) { console.error(`Publisher setup failed: ${error.message}`); }
       }
     }))

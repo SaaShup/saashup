@@ -29,7 +29,7 @@ describe('OpenAPI document', () => {
     await request(app).get('/mcp-docs.html').expect('Content-Type', /html/).expect(200);
     const response = await request(app).get('/mcp-tools.json').expect(200);
     const tools = response.body.tools;
-    expect(tools.find(tool => tool.name === 'get_instances')).toMatchObject({ access: 'authenticated user (subject to ownership)', inputSchema: { type: 'object' } });
+    expect(tools.find(tool => tool.name === 'get_instances')).toMatchObject({ access: 'administrator', inputSchema: { type: 'object' } });
     expect(tools.find(tool => tool.name === 'publish_project')).toMatchObject({ access: 'administrator', available: expect.any(Boolean), inputSchema: { type: 'object' } });
     expect(tools.some(tool => tool.name.startsWith('post_assistant_projects'))).toBe(false);
   });

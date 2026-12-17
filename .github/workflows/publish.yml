@@ -58,27 +58,6 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Compute publisher image tags
-        id: publisher-meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/saashup/publisher
-          tags: |
-            type=semver,pattern=v{{version}}
-            type=semver,pattern=v{{major}}.{{minor}}
-            type=semver,pattern=v{{major}}
-
-      - name: Build and push publisher
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: scripts/integration-publisher.Dockerfile
-          push: true
-          tags: ${{ steps.publisher-meta.outputs.tags }}
-          labels: ${{ steps.publisher-meta.outputs.labels }}
-          cache-from: type=gha,scope=publisher
-          cache-to: type=gha,mode=max,scope=publisher
-
   upgrade-webhook:
     name: Notify upgrade webhook
     needs: publish

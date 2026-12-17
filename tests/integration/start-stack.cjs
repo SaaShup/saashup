@@ -76,10 +76,6 @@ async function main() {
   const localEnvFile = path.join(__dirname, '.env.integration');
   const localValues = fs.existsSync(localEnvFile) ? parseEnv(fs.readFileSync(localEnvFile, 'utf8')) : {};
   const assistantEnv = assistantEnvironment(process.env, localValues);
-  const version = require('../../package.json').version;
-  const publisherBuild = spawnSync('sudo', ['docker', 'build', '-f', 'scripts/integration-publisher.Dockerfile', '-t', `ghcr.io/saashup/publisher:v${version}`, '.'], { stdio: 'inherit' });
-  if (publisherBuild.error) throw publisherBuild.error;
-  if (publisherBuild.status !== 0) throw new Error('Cannot build the integration publisher image.');
   const selected = {};
   for (const image of images) {
     selected[image.variable] = process.env[image.variable] || latestStable(await registryTags(image));
@@ -87,7 +83,7 @@ async function main() {
   }
   const preserve = ['DOCKER_SOCK_GID', 'INTEGRATION_ASSISTANT_AI_PROVIDER', 'INTEGRATION_ASSISTANT_AI_MODEL', 'INTEGRATION_OPENAI_API_KEY', 'INTEGRATION_ANTHROPIC_API_KEY', 'INTEGRATION_OPENAI_BASE_URL', 'INTEGRATION_ASSISTANT_DAILY_REQUEST_LIMIT', ...images.map(image => image.variable)].join(',');
   const result = spawnSync('sudo', [`--preserve-env=${preserve}`, 'docker', 'compose', '-f', 'tests/integration/docker-compose.yml', 'up', '-d', '--build', '--remove-orphans'], {
-    env: { ...process.env, ...assistantEnv, ...selected }, stdio: 'inherit',
+    env: { ...process.env, DOCKER_SOCK_GID: process.env.DOCKER_SOCK_GID || String(fs.statSync('/var/run/docker.sock').gid), ...assistantEnv, ...selected }, stdio: 'inherit',
   });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;
