@@ -49,6 +49,60 @@ function request(body = {}, profile = "prod", query = {}) {
 }
 
 describe("registry webhook route helper", () => {
+  test("accepts immediately and processes the webhook only after the requested delay", async () => {
+    vi.useFakeTimers();
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const { deps, handler } = createRoute();
+      const res = response();
+      await handler(request({}, 'prod', { delay: '300s', images_to_keep: '1' }), res);
+      expect(res.statusCode).toBe(202);
+      expect(res.body).toEqual({ status: 'accepted' });
+      expect(deps.logLine).toHaveBeenCalledWith('REGISTRY_WEBHOOK : delay profile=prod seconds=300');
+      expect(consoleLog).toHaveBeenCalledWith('REGISTRY_WEBHOOK : delay profile=prod seconds=300');
+      expect(deps.recreateContainers).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(299999);
+      expect(deps.recreateContainers).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(deps.recreateContainers).toHaveBeenCalledOnce();
+      expect(deps.recreateContainers).toHaveBeenCalledWith(expect.objectContaining({ image: 'saashup/tile', version: 'v2.0.0', images_to_keep: 1 }));
+    } finally { consoleLog.mockRestore(); vi.useRealTimers(); }
+  });
+  test('validates delay syntax and the 600-second maximum before accepting', async () => {
+    vi.useFakeTimers();
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      for (const delay of ['', '-1s', '601s', '1m', '1.5s', '1ss', ['1s', '2s']]) {
+        const { deps, handler } = createRoute();
+        const res = response();
+        await handler(request({}, 'prod', { delay }), res);
+        expect(res.statusCode, String(delay)).toBe(400);
+        expect(deps.recreateContainers).not.toHaveBeenCalled();
+      }
+      const maximum = createRoute();
+      const res = response();
+      await maximum.handler(request({}, 'prod', { delay: '600' }), res);
+      expect(res.statusCode).toBe(202);
+      await vi.advanceTimersByTimeAsync(599999);
+      expect(maximum.deps.recreateContainers).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(maximum.deps.recreateContainers).toHaveBeenCalledOnce();
+      const zero = createRoute();
+      await zero.handler(request({}, 'prod', { delay: '0s' }), response());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(zero.deps.recreateContainers).toHaveBeenCalledOnce();
+      expect(zero.deps.logLine).toHaveBeenCalledWith('REGISTRY_WEBHOOK : delay profile=prod seconds=0');
+      expect(consoleLog).toHaveBeenCalledWith('REGISTRY_WEBHOOK : delay profile=prod seconds=0');
+    } finally { consoleLog.mockRestore(); vi.useRealTimers(); }
+  });
+  test("rejects the webhook if template passwords cannot be loaded", async () => {
+    const { deps, handler } = createRoute({ templatesForRequest: vi.fn().mockRejectedValue(new Error('offline')) });
+    const res = response();
+    await handler(request(), res);
+    expect(res.statusCode).toBe(503);
+    expect(deps.registryWebhookAllowed).not.toHaveBeenCalled();
+    expect(deps.recreateContainers).not.toHaveBeenCalled();
+  });
   test("falls back to local webhook templates and order ready sender", async () => {
     const { deps, handler } = createRoute({
       templatesForRequest: undefined,
@@ -59,7 +113,7 @@ describe("registry webhook route helper", () => {
     });
     const res = response();
 
-    handler(request(), res);
+    await handler(request(), res);
 
     expect(res.statusCode).toBe(202);
     await vi.waitFor(() => expect(deps.sendOrderReadyEmail).toHaveBeenCalledWith(
@@ -86,7 +140,7 @@ describe("registry webhook route helper", () => {
       }),
     });
 
-    handler(request(), response());
+    await handler(request(), response());
 
     await vi.waitFor(() => expect(deps.sendImageUpgradeEmail).toHaveBeenCalledTimes(2));
     expect(deps.sendImageUpgradeEmail).toHaveBeenCalledWith(
@@ -113,7 +167,7 @@ describe("registry webhook route helper", () => {
       }),
     });
 
-    handler(request({}, ""), response());
+    await handler(request({}, ""), response());
 
     await vi.waitFor(() => expect(deps.sendImageUpgradeEmail).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -130,7 +184,7 @@ describe("registry webhook route helper", () => {
       selectedProfileConfig: vi.fn(() => ({ tag: "tile", parallel_upgrade: true })),
     });
 
-    handler(request(), response());
+    await handler(request(), response());
 
     await vi.waitFor(() => expect(deps.recreateContainers).toHaveBeenCalledWith({
       tag: "tile",
@@ -149,7 +203,7 @@ describe("registry webhook route helper", () => {
       selectedProfileConfig: vi.fn(() => ({ tag: "tile" })),
     });
 
-    handler(request({}, "prod", { images_to_keep: "1" }), response());
+    await handler(request({}, "prod", { images_to_keep: "1" }), response());
 
     await vi.waitFor(() => expect(deps.recreateContainers).toHaveBeenCalledWith(expect.objectContaining({
       remove_old_images: true,
@@ -164,7 +218,7 @@ describe("registry webhook route helper", () => {
       }),
     });
 
-    handler(request(), response());
+    await handler(request(), response());
 
     await vi.waitFor(() => expect(deps.recreateContainers).toHaveBeenCalledWith(expect.objectContaining({
       remove_old_images: true,
@@ -178,7 +232,7 @@ describe("registry webhook route helper", () => {
     });
     const res = response();
 
-    handler(request(), res);
+    await handler(request(), res);
 
     expect(res.statusCode).toBe(403);
     expect(res.body).toEqual({ detail: "invalid webhook secret" });
@@ -194,7 +248,7 @@ describe("registry webhook route helper", () => {
       }),
     });
 
-    handler(request(), response());
+    await handler(request(), response());
 
     await vi.waitFor(() => expect(deps.logLine).toHaveBeenCalledWith(
       "EMAIL : ready notification failed for creator@example.com smtp error",
@@ -209,7 +263,7 @@ describe("registry webhook route helper", () => {
       }),
     });
 
-    latest.handler(request(), response());
+    await latest.handler(request(), response());
     await new Promise((resolve) => setImmediate(resolve));
     expect(latest.deps.recreateContainers).not.toHaveBeenCalled();
     expect(latest.deps.sendImageUpgradeEmail).not.toHaveBeenCalled();
@@ -221,7 +275,7 @@ describe("registry webhook route helper", () => {
       }),
     });
 
-    notReady.handler(request(), response());
+    await notReady.handler(request(), response());
     await vi.waitFor(() => expect(notReady.deps.recreateContainers).toHaveBeenCalled());
     await new Promise((resolve) => setImmediate(resolve));
     expect(notReady.deps.sendImageUpgradeEmail).not.toHaveBeenCalled();
@@ -230,7 +284,7 @@ describe("registry webhook route helper", () => {
   test("audits registry webhook call with its profile and events", async () => {
     const { deps, handler } = createRoute();
 
-    handler(request({ repository: { repo_name: "saashup/tile" }, push_data: { tag: "v2.0.0" } }), response());
+    await handler(request({ repository: { repo_name: "saashup/tile" }, push_data: { tag: "v2.0.0" } }), response());
 
     expect(deps.logLine).toHaveBeenCalledWith('REGISTRY_WEBHOOK : received profile=prod events=1 images=saashup/tile:v2.0.0');
   });
@@ -239,7 +293,7 @@ describe("registry webhook route helper", () => {
     const { deps, handler } = createRoute({ registryWebhookAllowed: vi.fn(() => false) });
     const res = response();
 
-    handler({ body: { repository: { repo_name: "saashup/tile" } }, params: { profile: "prod" }, originalUrl: "/registry-webhook/prod/saashup-secret%20" }, res);
+    await handler({ body: { repository: { repo_name: "saashup/tile" } }, params: { profile: "prod" }, originalUrl: "/registry-webhook/prod/saashup-secret%20" }, res);
 
     expect(res.statusCode).toBe(403);
     expect(deps.logLine).toHaveBeenCalledWith(
@@ -249,11 +303,11 @@ describe("registry webhook route helper", () => {
 
   test("audits ignored registry webhook calls without logging the request body", async () => {
     const latest = createRoute({ registryWebhookEvents: vi.fn(() => [{ image: "saashup/tile", tag: "latest" }]) });
-    latest.handler(request(), response());
+    await latest.handler(request(), response());
     expect(latest.deps.logLine).toHaveBeenCalledWith("REGISTRY_WEBHOOK : ignored profile=prod reason=latest-tag events=1 images=saashup/tile:latest");
 
     const unreadable = createRoute({ registryWebhookEvents: vi.fn(() => []) });
-    unreadable.handler(request({ unexpected: "something" }), response());
+    await unreadable.handler(request({ unexpected: "something" }), response());
     expect(unreadable.deps.logLine).toHaveBeenCalledWith('REGISTRY_WEBHOOK : received profile=prod events=0 images=none');
     expect(unreadable.deps.logLine).toHaveBeenCalledWith('REGISTRY_WEBHOOK : ignored profile=prod reason=no-events events=0 images=none');
   });
@@ -263,7 +317,7 @@ describe("registry webhook route helper", () => {
       recreateContainers: vi.fn().mockRejectedValue(new Error("registry exploded")),
     });
 
-    handler(request(), response());
+    await handler(request(), response());
 
     await vi.waitFor(() => expect(deps.logLine).toHaveBeenCalledWith("REGISTRY_WEBHOOK : failed registry exploded"));
   });

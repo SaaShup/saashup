@@ -239,8 +239,6 @@ let orderPendingFailed = false;
 let orderLastProgressStep = 0;
 let enrollmentStatusPollTimer = null;
 let mailSettings = { owner_email_configured: false };
-let registryWebhookDefaultSecret = "";
-let registryWebhookDefaultLoaded = false;
 let currentImportTab = "run";
 let templateVersionOverride = "";
 let templateNetworkOverride = "";
@@ -314,7 +312,7 @@ const profileFieldHelp = {
   },
   registry_webhook_secret: {
     title: "Registry webhook password",
-    body: "Optional template-specific password for registry webhooks that target this template image. Leave it empty to use the REGISTRY_WEBHOOK_SECRET environment default.",
+    body: "A random password is generated for each new template. You can change it before saving. Registry webhooks require the template's password.",
   },
   smtp_config: {
     title: "SMTP config",
@@ -2506,35 +2504,20 @@ function updateTestEmailVisibility() {
     : "Set APP_OWNER_EMAIL to enable test emails";
 }
 
-async function loadRegistryDefaultSecret() {
-  if (isOrderPage || isCatalogPage) return;
-  if (isEnrollPage && !currentAuthUser?.admin) return;
-  if (registryWebhookDefaultLoaded) return;
-  registryWebhookDefaultLoaded = true;
-
-  try {
-    const response = await fetch("/registry-webhook-secret", {
-      headers: { Accept: "application/json" },
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
-    registryWebhookDefaultSecret = data.default_secret || data.secret || "";
-  } catch {
-    registryWebhookDefaultSecret = "";
-  }
-
-  applyRegistryDefaultSecret();
+function randomRegistryWebhookSecret() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function applyRegistryDefaultSecret() {
-  if (!isTemplateAction() || !registryWebhookSecretInput || registryWebhookSecretInput.value || !registryWebhookDefaultSecret) return;
-  registryWebhookSecretInput.value = registryWebhookDefaultSecret;
+  if (!isTemplateAction() || !registryWebhookSecretInput || registryWebhookSecretInput.value) return;
+  if (selectedTemplateName() && createTemplates[selectedTemplateName()]) return;
+  registryWebhookSecretInput.value = randomRegistryWebhookSecret();
 }
 
 function registryWebhookSecretValue() {
-  const value = fieldValue("registry_webhook_secret");
-  if (value === registryWebhookDefaultSecret) return "";
-  return value;
+  return fieldValue("registry_webhook_secret");
 }
 
 function credentialsQuery({ includeTag = false } = {}) {
@@ -4447,7 +4430,7 @@ function setAction(actionName, { skipAutoRefresh = false } = {}) {
     refreshImages({ notify: false });
   }
   if (isCreateFormAction(actionName) && !isOrderPage && !isEnrollPage && !isCatalogPage) {
-    loadRegistryDefaultSecret();
+    applyRegistryDefaultSecret();
   }
   if (actionName === "report") {
     updateReportProfileOptions();
@@ -4522,6 +4505,7 @@ function clearActionFields() {
     syncCreateNetwork();
   }
   syncCreateVersion();
+  applyRegistryDefaultSecret();
   ensureRandomCreateInstanceName();
   syncCreateDnsName({ force: true });
   if (currentAction === "restart") setFieldValue("operate_action", "restart");
@@ -4818,12 +4802,12 @@ function openProfileHelp(key) {
 function registryWebhookHelpBody(body) {
   const profile = selectedProfileCredentials().profile || "";
   const template = selectedTemplateName();
-  const secret = fieldValue("registry_webhook_secret") || registryWebhookDefaultSecret || "";
+  const secret = fieldValue("registry_webhook_secret");
   const profileSegment = profile ? encodeURIComponent(profile) : "<config-profile>";
   const templateSegment = template ? encodeURIComponent(template) : "<template>";
   const secretSegment = secret ? `/${encodeURIComponent(secret)}` : "";
   const webhookUrl = `${window.location.origin}/registry-webhook/${profileSegment}/${templateSegment}${secretSegment}`;
-  return `${body}\n\nRegistry webhook URL:\n${webhookUrl}\n\nAdd ?images_to_keep=1, 2 or 3 to the URL to override this template's "Images to keep" setting for that webhook.`;
+  return `${body}\n\nRegistry webhook URL:\n${webhookUrl}\n\nAdd ?images_to_keep=1, 2 or 3 to override this template's "Images to keep" setting. Add delay=300s to wait 300 seconds before processing (maximum 600 seconds). Combine options with &.`;
 }
 
 function closeProfileHelp() {
@@ -5896,6 +5880,12 @@ async function saveCreateTemplate() {
   const name = (prompt("Template name", suggested) || "").trim();
   if (!name) return;
 
+  const selected = createTemplates[suggested];
+  const selectedSecret = selected && (selected.registry_webhook_secret || selected.dockerhub_webhook_secret || "");
+  if (!Object.hasOwn(createTemplates, name) && selected && fieldValue("registry_webhook_secret") === selectedSecret) {
+    setFieldValue("registry_webhook_secret", randomRegistryWebhookSecret());
+  }
+
   const priceInput = field("monthly_price");
   if (priceInput && !priceInput.disabled && !priceInput.validity.valid) {
     priceInput.reportValidity();
@@ -6031,7 +6021,7 @@ function templateWebhookUrl(name) {
   const profile = String(entry?.config_profile || entry?.profile || selectedProfileCredentials().profile || visibleConfigProfileName() || "").trim();
   if (!profile) return "";
 
-  const secret = String(entry?.registry_webhook_secret || entry?.dockerhub_webhook_secret || registryWebhookDefaultSecret || "").trim();
+  const secret = String(entry?.registry_webhook_secret || entry?.dockerhub_webhook_secret || "").trim();
   if (!secret) return "";
   return `${window.location.origin}/registry-webhook/${encodeURIComponent(profile)}/${encodeURIComponent(templateName)}/${encodeURIComponent(secret)}`;
 }
@@ -8326,7 +8316,6 @@ async function initializePage() {
       const canEnroll = configureEnrollDefaultConfig();
       if (canEnroll) {
         setImportTab("run");
-        await loadRegistryDefaultSecret();
         const pending = restorePendingEnrollment();
         if (pending) {
           setEnrollSubmitInProgress(true);

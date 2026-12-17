@@ -113,6 +113,31 @@ test("create form generates a random instance name when empty", async ({ page })
   await expect.poll(() => page.locator("#instance").inputValue()).not.toBe(firstName);
 });
 
+test("new templates get an editable unique registry webhook password", async ({ page }) => {
+  await openAdmin(page, { profiles: JSON.stringify({ production: { netbox: 'https://netbox.example.com', token: 'secret', tag: 'production' } }) });
+  await page.getByRole('link', { name: 'Template' }).click();
+  const password = page.locator('#registry_webhook_secret');
+  await expect(password).toHaveValue(/^[0-9a-f]{48}$/);
+  const first = await password.inputValue();
+  await page.locator('#clearBtn').click();
+  await expect(password).toHaveValue(/^[0-9a-f]{48}$/);
+  expect(await password.inputValue()).not.toBe(first);
+  await password.fill('my-custom-webhook-password');
+  page.once('dialog', dialog => dialog.accept('custom-password-template'));
+  await page.locator('#saveTemplateBtn').click();
+  await expect(page.locator('#notif')).toContainText('Template "custom-password-template" saved');
+  const templates = await page.evaluate(() => JSON.parse(localStorage.getItem('create_templates')));
+  expect(templates['custom-password-template'].registry_webhook_secret).toBe('my-custom-webhook-password');
+  await page.locator('#templateSelect').selectOption('custom-password-template');
+  await expect(password).toHaveValue('my-custom-webhook-password');
+  page.once('dialog', dialog => dialog.accept('copied-template'));
+  await page.locator('#saveTemplateBtn').click();
+  await expect(page.locator('#notif')).toContainText('Template "copied-template" saved');
+  const copied = await page.evaluate(() => JSON.parse(localStorage.getItem('create_templates')));
+  expect(copied['copied-template'].registry_webhook_secret).toMatch(/^[0-9a-f]{48}$/);
+  expect(copied['custom-password-template'].registry_webhook_secret).toBe('my-custom-webhook-password');
+});
+
 test("create form preloads a profile-based random instance name on page load", async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem("current_action", "create");
@@ -624,6 +649,7 @@ test("create form can import a docker run command", async ({ page }) => {
   expect(templates.guide).toMatchObject({
     log_driver: "syslog",
     log_driver_options: { "syslog-address": "udp://127.0.0.1:5514", tag: "{{.Name}}" },
+    registry_webhook_secret: expect.stringMatching(/^[0-9a-f]{48}$/),
   });
 });
 

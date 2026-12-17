@@ -81,7 +81,7 @@ route('post', '/admin/error-page-branding', 'Select error page branding', { tag:
 route('post', '/admin/brandings', 'Create or update branding', { tag: 'Configuration', admin: true, body: { type: 'object', required: ['name'], properties: { name: string, logo_upload: string, background_upload: string, logo_remove: { type: 'boolean' }, background_remove: { type: 'boolean' } }, additionalProperties: true }, errors: ['400', '409'] });
 route('delete', '/admin/brandings/{name}', 'Delete branding', { tag: 'Configuration', admin: true });
 route('get', '/branding-assets/{file}', 'Get a branding image', { tag: 'Configuration', content: { 'image/webp': { schema: { type: 'string', format: 'binary' } } }, errors: ['404'] });
-route('get', '/registry-webhook-secret', 'Get registry webhook secrets', { tag: 'Configuration', admin: true, params: query('template', 'image') });
+route('get', '/registry-webhook-secret', 'Get a template registry webhook password', { tag: 'Configuration', admin: true, params: query('template', 'image'), errors: ['401', '403', '503'] });
 route('post', '/test-email', 'Send a test email', { tag: 'Configuration', admin: true, body: object, errors: ['500'] });
 route('get', '/logs', 'Get operation logs', { tag: 'System', admin: true, content: text('text/plain') });
 route('delete', '/logs', 'Clear operation logs', { tag: 'System', admin: true });
@@ -116,7 +116,7 @@ paths['/create'].post.responses['422'] = { description: 'Instance creation faile
 paths['/recreate'].post.description += '\n\nSet wait to true to wait for all matching instances to become ready. A completed upgrade returns 200; no matching instances or an incomplete upgrade returns 422. Image and version are required when waiting.';
 paths['/recreate'].post.responses['200'] = { description: 'All matching instances are ready', content: json(operationResponse) };
 paths['/recreate'].post.responses['422'] = { description: 'No matching instances or upgrade incomplete', content: json(operationResponse) };
-for (const path of ['/registry-webhook/{profile}', '/registry-webhook/{profile}/{secret}', '/registry-webhook/{profile}/{template}/{secret}']) route('post', path, 'Accept a registry event', { tag: 'Registry webhooks', params: [...query(...['secret', 'template', 'images_to_keep'].filter((name) => !path.includes(`{${name}}`))), { name: 'X-Saashup-Webhook-Secret', in: 'header', schema: string }], body: object, status: '202', response: operationResponse, description: 'Event accepted for asynchronous processing', errors: ['403'], note: 'Authenticate with the configured webhook secret in the path, query string, or X-Saashup-Webhook-Secret header. Processing happens after the response.' });
+for (const path of ['/registry-webhook/{profile}', '/registry-webhook/{profile}/{secret}', '/registry-webhook/{profile}/{template}/{secret}']) route('post', path, 'Accept a registry event', { tag: 'Registry webhooks', params: [...query(...['secret', 'template', 'images_to_keep', 'delay'].filter((name) => !path.includes(`{${name}}`))), { name: 'X-Saashup-Webhook-Secret', in: 'header', schema: string }], body: object, status: '202', response: operationResponse, description: 'Event accepted for asynchronous processing', errors: ['400', '403', '503'], note: 'Authenticate with the template webhook password in the path, query string, or X-Saashup-Webhook-Secret header. Set delay to whole seconds from 0 to 600, optionally followed by s. Delayed work is held in memory and is lost on restart.' });
 
 module.exports = {
   openapi: '3.0.3',

@@ -384,7 +384,6 @@ function registerConfigRoutes(app, {
   publicApiGuard,
   readState,
   registrySecretForTemplate,
-  registryWebhookSecret,
   requireAdmin,
   selectedProfileConfig,
   sharedStorage,
@@ -622,10 +621,10 @@ function registerConfigRoutes(app, {
   });
   }
   app.get("/mail-settings", requireAdmin, (req, res) => res.json({ owner_email_configured: Boolean(appOwnerEmail) }));
-  app.get("/registry-webhook-secret", requireAdmin, (req, res) => {
+  app.get("/registry-webhook-secret", authorization.requireProtectedAdmin, (req, res) => {
     const template = req.query.template || "";
     const image = req.query.image || "";
-    res.json({ secret: template ? registrySecretForTemplate(template, image) : registryWebhookSecret, default_secret: registryWebhookSecret });
+    res.json({ secret: template ? registrySecretForTemplate(template, image) : "" });
   });
   app.post("/test-email", requireAdmin, async (req, res) => {
     try {
@@ -882,7 +881,9 @@ function registerConfigRoutes(app, {
         state.workflows = { ...plainObject(state.workflows), ...nextWorkflows };
         return state;
       });
-      return res.json({ name: entry.name, template: updated });
+      if (authorization.isProtectedAdmin?.(req)) return res.json({ name: entry.name, template: updated });
+      const { registry_webhook_secret, dockerhub_webhook_secret, ...safeTemplate } = updated;
+      return res.json({ name: entry.name, template: safeTemplate });
     } catch (error) {
       return res.status(error.statusCode || 502).json({ detail: error.message || "Template update failed" });
     }

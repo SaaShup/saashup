@@ -78,7 +78,6 @@ const {
   publicApiSecret,
   publicPath,
   recreateOperationSettleDelayMs,
-  registryWebhookSecret,
   turnstileSecretKey,
 } = env;
 const saashupEmailLogo = (() => {
@@ -997,7 +996,6 @@ const {
   plainObject,
   readState,
   registryWebhookEvents,
-  registryWebhookSecret,
   timingSafeStringEqual,
 });
 
@@ -1117,7 +1115,6 @@ registerConfigRoutes(app, {
   publicApiGuard,
   readState,
   registrySecretForTemplate,
-  registryWebhookSecret,
   requireAdmin,
   isAdminAllowed,
   selectedProfileConfig,
@@ -1337,6 +1334,7 @@ registerOrderRoutes(app, {
 
 registerEnrollRoutes(app, {
   currentEnrollmentUsage,
+  isProtectedAdmin: authorization.isProtectedAdmin,
 });
 
 function imagesSelectedForCleanup(images, keepCountPerHost) {

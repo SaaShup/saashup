@@ -3417,7 +3417,7 @@ describe("server routes", () => {
       .expect((res) => {
         expect(res.body).toMatchObject({ used: 3, max: 2, remaining: 0, reached: true });
         expect(res.body.instances).toEqual(expect.arrayContaining([
-          expect.objectContaining({ instance: "Tile", image: "saashup/tile", source: "netbox-template", registry_webhook_secret: "tile-secret", status: "ready", instance_count: 3 }),
+          expect.objectContaining({ instance: "Tile", image: "saashup/tile", source: "netbox-template", status: "ready", instance_count: 3 }),
           expect.objectContaining({ instance: "Install", image: "saashup/install", source: "netbox-template", status: "ready", instance_count: 0 }),
           expect.objectContaining({ instance: "Shared", image: "saashup/shared", source: "netbox-template", status: "ready", instance_count: 0 }),
         ]));
@@ -4418,7 +4418,7 @@ describe("server routes", () => {
           "curioocity-tile": { tag: "tile" },
         },
       },
-      templates: {},
+      templates: { webhook: { image: "saashup/tile", config_profile: "curioocity-guide", registry_webhook_secret: "hook-secret" } },
       order_counts: {},
       order_instances: {},
       logs: "",
@@ -4426,7 +4426,7 @@ describe("server routes", () => {
 
     await request.post("/registry-webhook").send({ push_data: { tag: "v2.0.0" }, repository: { repo_name: "saashup/tile" } }).expect(404);
     await request.post("/dockerhub/curioocity-guide").send({ push_data: { tag: "v2.0.0" }, repository: { repo_name: "saashup/tile" } }).expect(404);
-    await request.post("/registry-webhook/curioocity-guide").send({ push_data: { tag: "v2.0.0" }, repository: { repo_name: "saashup/tile" } }).expect(202);
+    await request.post("/registry-webhook/curioocity-guide").set("x-saashup-webhook-secret", "hook-secret").send({ push_data: { tag: "v2.0.0" }, repository: { repo_name: "saashup/tile" } }).expect(202);
 
     await vi.waitFor(() => {
       const imageCalls = fetchMock.mock.calls
@@ -4447,7 +4447,7 @@ describe("server routes", () => {
           prod: { tag: "tile" },
         },
       },
-      templates: {},
+      templates: { webhook: { image: "saashup/tile", config_profile: "prod", registry_webhook_secret: "hook-secret" } },
       order_counts: {},
       order_instances: {},
       logs: "",
@@ -4463,7 +4463,7 @@ describe("server routes", () => {
       .expect((res) => {
         expect(res.body.detail).toBe("login required");
       });
-    await request.post("/registry-webhook/prod")
+    await request.post("/registry-webhook/prod").set("x-saashup-webhook-secret", "hook-secret")
       .send({ push_data: { tag: "v2.0.0" }, repository: { repo_name: "saashup/tile" } })
       .expect(202)
       .expect((res) => {
@@ -4481,7 +4481,7 @@ describe("server routes", () => {
           prod: { tag: "tile" },
         },
       },
-      templates: {},
+      templates: { webhook: { image: "saashup/tile", config_profile: "prod", registry_webhook_secret: "hook-secret" } },
       order_counts: {},
       order_instances: {},
       logs: "",
@@ -4496,7 +4496,7 @@ describe("server routes", () => {
   });
 
   test("registry webhook can use a template-specific shared secret", async () => {
-    const { dataPath, request } = await loadServer({ registrySecret: "env-secret" });
+    const { dataPath, request } = await loadAuthenticatedServer({ registrySecret: "env-secret" });
     writeState(dataPath, {
       config: {
         netbox: "https://netbox.example.com",
@@ -4520,31 +4520,31 @@ describe("server routes", () => {
       .query({ template: "Tile" })
       .expect(200)
       .expect((res) => {
-        expect(res.body).toEqual({ secret: "template-secret", default_secret: "env-secret" });
+        expect(res.body).toEqual({ secret: "template-secret" });
       });
     await request.get("/registry-webhook-secret")
       .query({ template: "Tile", image: "saashup/other" })
       .expect(200)
       .expect((res) => {
-        expect(res.body).toEqual({ secret: "env-secret", default_secret: "env-secret" });
+        expect(res.body).toEqual({ secret: "" });
       });
     await request.get("/registry-webhook-secret")
       .query({ template: "Missing" })
       .expect(200)
       .expect((res) => {
-        expect(res.body).toEqual({ secret: "env-secret", default_secret: "env-secret" });
+        expect(res.body).toEqual({ secret: "" });
       });
     await request.get("/registry-webhook-secret")
       .query({ template: "Legacy" })
       .expect(200)
       .expect((res) => {
-        expect(res.body).toEqual({ secret: "dockerhub-secret", default_secret: "env-secret" });
+        expect(res.body).toEqual({ secret: "dockerhub-secret" });
       });
     await request.get("/registry-webhook-secret")
       .query({ template: "Other", image: "saashup/other" })
       .expect(200)
       .expect((res) => {
-        expect(res.body).toEqual({ secret: "other-secret", default_secret: "env-secret" });
+        expect(res.body).toEqual({ secret: "other-secret" });
       });
 
     const body = { push_data: { tag: "latest" }, repository: { repo_name: "saashup/tile" } };
@@ -4555,7 +4555,7 @@ describe("server routes", () => {
     await request.post("/registry-webhook/prod/Other/other-secret").send(body).expect(403);
     await request.post("/registry-webhook/prod/Tile/template-secret").send(body).expect(202);
     await request.post("/registry-webhook/prod").query({ template: "Tile", secret: "template-secret" }).send(body).expect(202);
-    await request.post("/registry-webhook/dev/env-secret").send(body).expect(202);
+    await request.post("/registry-webhook/dev/env-secret").send(body).expect(403);
 
     const legacyBody = { push_data: { tag: "latest" }, repository: { repo_name: "saashup/legacy" } };
     await request.post("/registry-webhook/prod/dockerhub-secret").send(legacyBody).expect(202);
@@ -4572,13 +4572,13 @@ describe("server routes", () => {
           prod: { tag: "tile" },
         },
       },
-      templates: {},
+      templates: { webhook: { image: "quay.io/acme/tile", config_profile: "prod", registry_webhook_secret: "hook-secret" } },
       order_counts: {},
       order_instances: {},
       logs: "",
     });
 
-    await request.post("/registry-webhook/prod")
+    await request.post("/registry-webhook/prod").set("x-saashup-webhook-secret", "hook-secret")
       .send({ docker_url: "quay.io/acme/tile", updated_tags: ["latest", "v2.0.0"] })
       .expect(202);
 
@@ -4633,13 +4633,13 @@ describe("server routes", () => {
           },
         },
       },
-      templates: {},
+      templates: { webhook: { image: "saashup/tile", config_profile: "prod", registry_webhook_secret: "hook-secret" } },
       order_counts: {},
       order_instances: {},
       logs: "",
     });
 
-    await request.post("/registry-webhook/prod")
+    await request.post("/registry-webhook/prod").set("x-saashup-webhook-secret", "hook-secret")
       .send({ push_data: { tag: "v2.0.0" }, repository: { repo_name: "saashup/tile" } })
       .expect(202);
 
@@ -4698,13 +4698,13 @@ describe("server routes", () => {
           },
         },
       },
-      templates: {},
+      templates: { webhook: { image: "saashup/tile", config_profile: "prod", registry_webhook_secret: "hook-secret" } },
       order_counts: {},
       order_instances: {},
       logs: "",
     });
 
-    await request.post("/registry-webhook/prod")
+    await request.post("/registry-webhook/prod").set("x-saashup-webhook-secret", "hook-secret")
       .send({ push_data: { tag: "v2.0.0" }, repository: { repo_name: "saashup/tile" } })
       .expect(202);
 
@@ -4722,13 +4722,13 @@ describe("server routes", () => {
           prod: { tag: "tile" },
         },
       },
-      templates: {},
+      templates: { webhook: { image: "registry.gitlab.com/acme/tile", config_profile: "prod", registry_webhook_secret: "hook-secret" } },
       order_counts: {},
       order_instances: {},
       logs: "",
     });
 
-    await request.post("/registry-webhook/prod").send({
+    await request.post("/registry-webhook/prod").set("x-saashup-webhook-secret", "hook-secret").send({
       events: [{
         action: "push",
         target: {
@@ -5072,7 +5072,7 @@ describe("server routes", () => {
 
     writeState(dataPath, {
       config: { netbox: "https://netbox.example.com", token: "secret", tag: "tile" },
-      templates: {},
+      templates: { webhook: { image: "saashup/tile", config_profile: "prod", registry_webhook_secret: "hook-secret" } },
       order_counts: {},
       order_instances: {},
       logs: "",
@@ -5089,8 +5089,8 @@ describe("server routes", () => {
 
     await request.post("/registry-webhook").send({ push_data: { tag: "v2.0.0" }, repository: { repo_name: "saashup/tile" } }).expect(404);
     await request.post("/dockerhub/prod").send({ push_data: { tag: "v2.0.0" }, repository: { repo_name: "saashup/tile" } }).expect(404);
-    await request.post("/registry-webhook/prod").send({ push_data: { tag: "latest" }, repository: { repo_name: "saashup/tile" } }).expect(202);
-    await request.post("/registry-webhook/prod").send({ push_data: { tag: "v2.0.0" }, repository: { repo_name: "saashup/tile" } }).expect(202);
+    await request.post("/registry-webhook/prod").set("x-saashup-webhook-secret", "hook-secret").send({ push_data: { tag: "latest" }, repository: { repo_name: "saashup/tile" } }).expect(202);
+    await request.post("/registry-webhook/prod").set("x-saashup-webhook-secret", "hook-secret").send({ push_data: { tag: "v2.0.0" }, repository: { repo_name: "saashup/tile" } }).expect(202);
     await vi.waitFor(() => expect(readState(dataPath).logs).toContain("v2.0.0"));
   });
 
@@ -5439,7 +5439,7 @@ describe("server routes", () => {
     setupPaaShupFetch(fetchMock);
     writeState(dataPath, {
       config: { netbox: "https://netbox.example.com", token: "secret", tag: "tile" },
-      templates: {},
+      templates: { webhook: { image: "saashup/tile", config_profile: "prod", registry_webhook_secret: "hook-secret" } },
       order_counts: {},
       logs: "",
     });
@@ -5463,7 +5463,7 @@ describe("server routes", () => {
       (url, options) => url.pathname === "/api/plugins/docker/images/" && (options.method || "GET") === "GET" && url.searchParams.get("version") === "v9.0.0",
       new Error("registry webhook exploded"),
     );
-    await request.post("/registry-webhook/prod").send({ push_data: { tag: "v9.0.0" }, repository: { repo_name: "saashup/tile" } }).expect(202);
+    await request.post("/registry-webhook/prod").set("x-saashup-webhook-secret", "hook-secret").send({ push_data: { tag: "v9.0.0" }, repository: { repo_name: "saashup/tile" } }).expect(202);
     await vi.waitFor(() => expect(readState(dataPath).logs).toContain("REGISTRY_WEBHOOK : failed"));
 
     rejectNextMatchingPaaShupFetch(
@@ -5698,12 +5698,12 @@ describe("server routes", () => {
           token: "secret",
           profiles: { prod: { tag: "tile", parallel_upgrade: true } },
         },
-        templates: {},
+        templates: { webhook: { image: "saashup/tile", config_profile: "prod", registry_webhook_secret: "hook-secret" } },
         order_counts: {},
         logs: "",
       });
 
-      await request.post("/registry-webhook/prod")
+      await request.post("/registry-webhook/prod").set("x-saashup-webhook-secret", "hook-secret")
         .send({ push_data: { tag: "v2.0.0" }, repository: { repo_name: "saashup/tile" } })
         .expect(202);
       await vi.waitFor(() => expect(readState(dataPath).logs).toContain("RECREATE : finished"));
@@ -5722,12 +5722,12 @@ describe("server routes", () => {
           token: "secret",
           profiles: { prod: { tag: "tile" } },
         },
-        templates: {},
+        templates: { webhook: { image: "saashup/tile", config_profile: "prod", registry_webhook_secret: "hook-secret" } },
         order_counts: {},
         logs: "",
       });
 
-      await request.post("/registry-webhook/prod")
+      await request.post("/registry-webhook/prod").set("x-saashup-webhook-secret", "hook-secret").set("x-saashup-webhook-secret", "hook-secret")
         .send({ push_data: { tag: "v2.0.0" }, repository: { repo_name: "saashup/tile" } })
         .expect(202);
       await vi.waitFor(() => expect(readState(dataPath).logs).toContain("RECREATE : finished"));
@@ -6494,6 +6494,7 @@ test('unauthenticated inventory cannot redirect stored PaaShup credentials', asy
 
 test('logs require an administrator and webhook audit excludes credentials and bodies', async () => {
   const { dataPath, request } = await loadAuthenticatedServer({ registrySecret: 'fixture-webhook-secret' });
+  writeState(dataPath, { templates: { demo: { image: 'demo/image', config_profile: 'prod', registry_webhook_secret: 'fixture-webhook-secret' } } });
   await request.post('/registry-webhook/prod/fixture-webhook-secret').send({ marker: '<script>fixture</script>', push_data: { tag: 'latest' }, repository: { repo_name: 'demo/image' } }).expect(202);
   const logs = await request.get('/logs').expect(200);
   expect(logs.headers['content-type']).toMatch(/^text\/plain/);
@@ -6526,6 +6527,46 @@ test('templates require OIDC and expose only names and profiles to non-admin use
   }
   const disabled = await loadServer({ oidcDisabled: true });
   await disabled.request.get('/templates').set('Accept', 'application/json').expect(503);
+});
+
+test('only authenticated administrators receive registry webhook passwords', async () => {
+  const { app, dataPath, request: admin, asUser } = await loadAuthenticatedServer({ fixtureEmail: 'admin@example.com' });
+  writeState(dataPath, {
+    config: { profile: 'prod', config_profile: 'prod' },
+    templates: {
+      Current: { config_profile: 'prod', image: 'example/current', creator_email: 'owner@example.com', registry_webhook_secret: 'current-secret' },
+      Legacy: { config_profile: 'prod', image: 'example/legacy', creator_email: 'owner@example.com', dockerhub_webhook_secret: 'legacy-secret' },
+    },
+    workflows: {},
+  });
+  const anonymous = supertest(app);
+  const owner = await asUser('owner@example.com');
+  const buyer = await asUser('buyer@example.com');
+  for (const client of [anonymous, owner, buyer]) {
+    for (const query of [{ profile: 'prod', owner_only: 'false' }, { profile: 'prod', all: 'true' }]) {
+      const response = await client.get('/enroll/limit').query(query).expect(200);
+      expect(response.body.instances).toHaveLength(2);
+      expect(JSON.stringify(response.body)).not.toMatch(/current-secret|legacy-secret|registry_webhook_secret|dockerhub_webhook_secret/);
+    }
+  }
+  const listing = await admin.get('/enroll/limit').query({ profile: 'prod', all: 'true' }).expect(200);
+  expect(listing.body.instances).toEqual(expect.arrayContaining([
+    expect.objectContaining({ instance: 'Current', registry_webhook_secret: 'current-secret' }),
+    expect.objectContaining({ instance: 'Legacy', registry_webhook_secret: 'legacy-secret' }),
+  ]));
+  await anonymous.get('/registry-webhook-secret').set('Accept', 'application/json').query({ template: 'Current' }).expect(401);
+  await buyer.get('/registry-webhook-secret').query({ template: 'Current' }).expect(403);
+  await owner.get('/registry-webhook-secret').query({ template: 'Current' }).expect(403);
+  await admin.get('/registry-webhook-secret').query({ template: 'Current' }).expect(200).expect(({ body }) => expect(body.secret).toBe('current-secret'));
+  for (const name of ['Current', 'Legacy']) {
+    const response = await owner.put(`/enroll/template/${name}`).query({ profile: 'prod' }).send({ version: 'v2' }).expect(200);
+    expect(JSON.stringify(response.body)).not.toMatch(/current-secret|legacy-secret|registry_webhook_secret|dockerhub_webhook_secret/);
+  }
+  expect(readState(dataPath).templates.Current.registry_webhook_secret).toBe('current-secret');
+  expect(readState(dataPath).templates.Legacy.dockerhub_webhook_secret).toBe('legacy-secret');
+  await admin.put('/enroll/template/Current').query({ profile: 'prod' }).send({ version: 'v3' }).expect(200).expect(({ body }) => expect(body.template.registry_webhook_secret).toBe('current-secret'));
+  const disabled = await loadServer({ oidcDisabled: true });
+  await disabled.request.get('/registry-webhook-secret').set('Accept', 'application/json').expect(503);
 });
 
 test('orders use saved template mounts and reject request mounts, image changes, and mixed modes', async () => {

@@ -287,7 +287,7 @@ describe("api/enroll helpers", () => {
       "prod",
       { ownerOnly: false },
     );
-    expect(res.body).toEqual({ ok: true });
+    expect(res.body).toEqual({ ok: true, instances: [] });
   });
 
   test("currentEnrollmentUsage returns empty usage for anonymous users when ownerOnly is true", async () => {
@@ -701,6 +701,10 @@ describe("api/enroll helpers", () => {
       saashup_enabled: "false",
     };
     const template = helpers.enrollmentTemplateFromData(data, {}, "prod", "owner@example.com");
+    expect(template.registry_webhook_secret).toMatch(/^[0-9a-f]{48}$/);
+    expect(helpers.enrollmentTemplateFromData(data, {}, "prod", "owner@example.com").registry_webhook_secret).not.toBe(template.registry_webhook_secret);
+    expect(helpers.enrollmentTemplateFromData({ ...data, registry_webhook_secret: 'custom-secret' }, {}, 'prod', 'owner@example.com').registry_webhook_secret).toBe('custom-secret');
+    expect(helpers.enrollmentTemplateFromData({}, { image: 'legacy/image' }, 'prod', 'owner@example.com').registry_webhook_secret).toBe('');
     expect(template).toMatchObject({
       image: "saashup/tile:2.0",
       version: "2.0",

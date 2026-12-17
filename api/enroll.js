@@ -1,3 +1,5 @@
+const { randomBytes } = require('node:crypto');
+
 function createEnrollHelpers({
   asArray,
   authUserFromRequest,
@@ -286,7 +288,7 @@ function createEnrollHelpers({
       version: data.version || existing.version || "",
       max_instances: maxInstancesValue(data.max_instances ?? existing.max_instances),
       images_to_keep: imagesToKeepValue(data.images_to_keep ?? existing.images_to_keep),
-      registry_webhook_secret: data.registry_webhook_secret || data.dockerhub_webhook_secret || existing.registry_webhook_secret || existing.dockerhub_webhook_secret || "",
+      registry_webhook_secret: data.registry_webhook_secret || data.dockerhub_webhook_secret || existing.registry_webhook_secret || existing.dockerhub_webhook_secret || (Object.keys(existing).length ? "" : randomBytes(24).toString('hex')),
       network: data.network || existing.network || "",
       log_driver: data.log_driver || existing.log_driver || "",
       log_driver_options: plainJsonObject(data.log_driver_options || existing.log_driver_options),
@@ -406,10 +408,14 @@ function createEnrollHelpers({
   }
 function registerEnrollRoutes(app, {
   currentEnrollmentUsage,
+  isProtectedAdmin = () => false,
 }) {
   app.get("/enroll/limit", async (req, res) => {
     const ownerOnly = req.query.owner_only === "false" || req.query.all === "true" ? false : true;
-    res.json(await currentEnrollmentUsage(req, req.query.profile || req.query.config_profile || "", { ownerOnly }));
+    const usage = await currentEnrollmentUsage(req, req.query.profile || req.query.config_profile || "", { ownerOnly });
+    if (isProtectedAdmin(req)) return res.json(usage);
+    const instances = (usage.instances || []).map(({ registry_webhook_secret, dockerhub_webhook_secret, ...item }) => item);
+    return res.json({ ...usage, instances });
   });
 }
 

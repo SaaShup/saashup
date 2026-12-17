@@ -92,9 +92,10 @@ test("config tab starts without a forced default profile", async ({ page }) => {
   await expect(page.locator("#smtp_config")).toHaveAttribute("type", "password");
   await page.getByRole("link", { name: "Template" }).click();
   await expect(page.locator('[data-field="registry_webhook_secret"]')).toBeVisible();
-  await expect(page.locator("#registry_webhook_secret")).toHaveValue("hook-secret");
+  await expect(page.locator("#registry_webhook_secret")).toHaveValue(/^[0-9a-f]{48}$/);
+  const generatedWebhookSecret = await page.locator("#registry_webhook_secret").inputValue();
   await expect(page.locator("#registry_webhook_secret")).toHaveAttribute("type", "password");
-  await expect(page.locator("#registry_webhook_secret")).toHaveAttribute("placeholder", "Empty uses env default");
+  await expect(page.locator("#registry_webhook_secret")).toHaveAttribute("placeholder", "Registry webhook password");
   await page.locator("#registryWebhookSecretToggle").click();
   await expect(page.locator("#registry_webhook_secret")).toHaveAttribute("type", "text");
   await expect(page.locator("#registryWebhookSecretToggle")).toHaveAttribute("aria-label", "Hide registry webhook password");
@@ -102,8 +103,10 @@ test("config tab starts without a forced default profile", async ({ page }) => {
   await expect(page.locator("#registry_webhook_secret")).toHaveAttribute("type", "password");
   await page.locator('[data-profile-help="registry_webhook_secret"]').click();
   await expect(page.locator("#profileHelpTitle")).toHaveText("Registry webhook password");
+  await expect(page.locator("#profileHelpBody")).toContainText("A random password is generated for each new template");
+  await expect(page.locator("#profileHelpBody")).toContainText("delay=300s");
   await expect(page.locator("#profileHelpBody")).toContainText("Registry webhook URL:");
-  await expect(page.locator("#profileHelpBody")).toContainText(`${new URL(page.url()).origin}/registry-webhook/<config-profile>/<template>/hook-secret`);
+  await expect(page.locator("#profileHelpBody")).toContainText(`${new URL(page.url()).origin}/registry-webhook/<config-profile>/<template>/${generatedWebhookSecret}`);
   await page.locator("#profileHelpOkBtn").click();
   await page.getByRole("link", { name: "Profiles" }).click();
   await expect(page.locator('[data-field="registry_webhook_secret"]')).toBeHidden();

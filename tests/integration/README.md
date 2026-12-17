@@ -231,7 +231,7 @@ The serial full-flow integration tests first verify Keycloak browser sign-in and
 5. Creates an order instance from that enrolled image.
 6. Verifies `/order/limit` returns the created instance.
 7. Opens `/catalog` and `/order?template=...` in Chromium to confirm the UI sees the data.
-8. When `INTEGRATION_WEBHOOK_IMAGE_VERSION` is set, triggers `/registry-webhook/<profile>/secret` and verifies the ready email is written to `tests/integration/smtp-out/messages.jsonl`.
+8. When `INTEGRATION_WEBHOOK_IMAGE_VERSION` is set, triggers the enrolled template's authenticated registry webhook and verifies the ready email is written to `tests/integration/smtp-out/messages.jsonl`.
 9. Deletes the ordered instance, deletes the enrolled instance, and removes the enrolled template.
 10. Verifies `/order/limit` and `/enroll/limit` no longer return the deleted records.
 11. When the Paashup build serves the keycloak plugin, enrolls with the `saashup.auth.*` labels and checks the instance URL is added to the realm on create and removed on delete. Skipped when `keycloak/servers/` answers `404`.

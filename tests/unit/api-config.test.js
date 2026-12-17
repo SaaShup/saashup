@@ -1060,11 +1060,11 @@ describe("api config routes", () => {
 
     const defaultSecretRes = mockResponse();
     await routes["GET /registry-webhook-secret"]({ query: {} }, defaultSecretRes);
-    expect(defaultSecretRes.body).toEqual({ secret: "default-secret", default_secret: "default-secret" });
+    expect(defaultSecretRes.body).toEqual({ secret: "" });
 
     const templateSecretRes = mockResponse();
     await routes["GET /registry-webhook-secret"]({ query: { template: "Tile" } }, templateSecretRes);
-    expect(templateSecretRes.body).toEqual({ secret: "Tile:none", default_secret: "default-secret" });
+    expect(templateSecretRes.body).toEqual({ secret: "Tile:none" });
   });
 
   test("config route redacts credentials for all users", async () => {

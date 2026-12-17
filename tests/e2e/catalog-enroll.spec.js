@@ -1188,7 +1188,7 @@ test("enroll page shows templates created by the user", async ({ page }) => {
   await expect(page.locator("#instanceForm")).toBeHidden();
 });
 
-test("enroll page copies default webhook URL for allowlisted admins when public images are disabled", async ({ page }) => {
+test("enroll page copies the template webhook URL for allowlisted admins when public images are disabled", async ({ page }) => {
   let registryWebhookSecretRequests = 0;
   await page.addInitScript(() => {
     window.__copiedText = "";
@@ -1229,7 +1229,7 @@ test("enroll page copies default webhook URL for allowlisted admins when public 
         remaining: 1,
         reached: false,
         instances: [
-          { instance: "guide-template", image: "saashup/guide", version: "v1.2.3", config_profile: "production", status: "ready", source: "template", instance_count: 0 },
+          { instance: "guide-template", image: "saashup/guide", version: "v1.2.3", config_profile: "production", registry_webhook_secret: "hook-secret", status: "ready", source: "template", instance_count: 0 },
         ],
       }),
     });
@@ -1253,7 +1253,7 @@ test("enroll page copies default webhook URL for allowlisted admins when public 
   await page.locator("#enrollInstances [data-template-webhook-copy]").click();
   await expect(page.locator("#notif")).toContainText('Webhook URL copied for "guide-template"');
   await expect.poll(() => page.evaluate(() => window.__copiedText)).toBe(`${new URL(page.url()).origin}/registry-webhook/production/guide-template/hook-secret`);
-  expect(registryWebhookSecretRequests).toBe(1);
+  expect(registryWebhookSecretRequests).toBe(0);
 });
 
 test("enroll page template name opens the order page", async ({ page }) => {
