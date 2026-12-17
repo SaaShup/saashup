@@ -34,3 +34,9 @@ test('does not create a tag if the image is missing', async () => {
   const fetchImpl = async url => url.includes('/packages/') ? { ok: false, status: 404 } : { ok: true, json: async () => ({ private: true, has_actions: false }) };
   await expect(releaseProject({ name: 'my-app', commit: 'a'.repeat(40), version: 'v1.0.0', image: '127.0.0.1:3003/integration-publisher/my-app:v1.0.0', token: 'test', fetchImpl })).rejects.toThrow('image is unavailable');
 });
+
+test('looks up the package under the configured Forgejo account and API path', async () => {
+  const fetchImpl = vi.fn(async url => url.includes('/packages/') ? { ok: false, status: 404 } : { ok: true, json: async () => ({ private: true, has_actions: false }) });
+  await expect(releaseProject({ name: 'my-app', commit: 'a'.repeat(40), version: 'v1.0.0', image: 'forge.example/builder/my-app:v1.0.0', token: 'test', baseUrl: 'https://forge.example/forge', registry: 'forge.example', username: 'builder', fetchImpl })).rejects.toThrow('image is unavailable');
+  expect(fetchImpl.mock.calls.map(([url]) => url)).toContain('https://forge.example/forge/api/v1/packages/builder/container/my-app/v1.0.0');
+});

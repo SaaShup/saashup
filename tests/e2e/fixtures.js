@@ -11,6 +11,9 @@ async function openAdmin(page, config = {}, templates = {}, instances = [
 ], handleLogs, pagePath = "/admin.html") {
   let templateStore = templates;
 
+  // Page-specific routes take precedence, so tests can model their own limits.
+  await page.context().route('**/order/limit**', route => route.fulfill({ json: { used: 0, total_used: 0, max: 1, remaining: 1, reached: false, instances: [] } }));
+
   await page.unroute("**/config").catch(() => {});
   await page.route("**/config", async (route) => {
     if (route.request().method() === "GET") {

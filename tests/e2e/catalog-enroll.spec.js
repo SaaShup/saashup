@@ -1196,8 +1196,8 @@ test("enroll page shows the known Forgejo repository only to administrators", as
     { instance: 'other', image: 'registry.example.com/owner/other', profile: 'production', status: 'ready', source: 'template' },
   ] } }));
   await openAdmin(page, { profile: 'production', profiles: JSON.stringify({ production: { netbox: 'https://netbox.example.com', token_configured: true, tag: 'production', saashup_default: true } }) }, {}, [], undefined, '/enroll.html');
-  const link = page.getByRole('link', { name: 'http://127.0.0.1:3003/integration-publisher/my-app' });
-  await expect(link).toHaveAttribute('href', 'http://127.0.0.1:3003/integration-publisher/my-app');
+  const link = page.getByRole('link', { name: 'http://127.0.0.1:3003/forge/integration-publisher/my-app' });
+  await expect(link).toHaveAttribute('href', 'http://127.0.0.1:3003/forge/integration-publisher/my-app');
   await expect(page.locator('#enrollInstances').getByText('Git repository:')).toHaveCount(1);
   admin = false;
   await page.reload();

@@ -35,7 +35,7 @@ async function main() {
   if (!membership.ok) throw new Error(`Could not add integration administrator to group: ${membership.status}`);
   for (const [clientId, port, callback] of [
     ['integration-grafana', process.env.GRAFANA_PORT || '3002', '/login/generic_oauth'],
-    ['integration-forge', process.env.FORGE_PORT || '3003', '/user/oauth2/keycloak/callback']
+    ['integration-forge', process.env.FORGE_PORT || '3003', '/forge/user/oauth2/keycloak/callback']
   ]) {
     const query = await fetch(`${endpoint}?clientId=${encodeURIComponent(clientId)}`, { headers });
     if (!query.ok) throw new Error(`Could not find ${clientId}: ${query.status}`);

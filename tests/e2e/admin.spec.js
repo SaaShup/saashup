@@ -817,11 +817,14 @@ test("delete config removes the profile and keeps it gone after reload", async (
 
 test("saving config refreshes templates for that profile", async ({ page }) => {
   const templateProfiles = [];
+  let savedConfig;
   let resolveWebhook;
   const webhookPending = new Promise((resolve) => {
     resolveWebhook = resolve;
   });
-  await page.route("**/webhook?**", async (route) => {
+  await page.route("**/webhook", async (route) => {
+    expect(route.request().method()).toBe('POST');
+    savedConfig = route.request().postDataJSON();
     await webhookPending;
     await route.fulfill({
       status: 200,
@@ -853,6 +856,7 @@ test("saving config refreshes templates for that profile", async ({ page }) => {
   resolveWebhook();
 
   await expect(page.locator("#notif")).toContainText('Config "production" saved');
+  expect(savedConfig).toMatchObject({ profile: 'production', netbox: 'https://netbox.example.com', tag: 'production' });
   await expect.poll(() => templateProfiles).toContain("");
   expect(templateProfiles).not.toContain("production");
   await expect(page.locator("#submitBtn")).toHaveText("Save config");

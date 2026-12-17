@@ -28,6 +28,20 @@ test('does not overwrite an existing version or build from an unsafe repository'
   const publicRepo = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ private: false, has_actions: false }) });
   await expect(buildProject({ name: 'my-app', commit: sha, token: 'secret', fetchImpl: publicRepo, run })).rejects.toThrow('private');
 });
+test('builds and pushes to a configured Forgejo registry and account', async () => {
+  const sha = 'a'.repeat(40);
+  const fetchImpl = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ private: true, has_actions: false }) }).mockResolvedValueOnce({ status: 404 });
+  const run = vi.fn(async (_command, args) => {
+    if (args[0] === 'clone') { fs.writeFileSync(path.join(args.at(-1), 'Dockerfile'), 'FROM scratch'); fs.writeFileSync(path.join(args.at(-1), '.dockerignore'), '.git'); }
+    if (args[0] === 'image') return '{}';
+    return '';
+  });
+  const result = await buildProject({ name: 'my-app', commit: sha, token: 'secret', baseUrl: 'https://forge.example/forge', registry: 'forge.example', username: 'builder', fetchImpl, run });
+  expect(result.image).toBe('forge.example/builder/my-app:v1.0.0');
+  expect(fetchImpl.mock.calls[0][0]).toBe('https://forge.example/forge/api/v1/repos/builder/my-app');
+  expect(fetchImpl.mock.calls[1][0]).toBe('https://forge.example/forge/api/v1/packages/builder/container/my-app/v1.0.0');
+  expect(run.mock.calls.find(([command, args]) => command === 'docker' && args[0] === 'login')[1]).toEqual(['login', 'forge.example', '--username', 'builder', '--password-stdin']);
+});
 test('waits for Forgejo to finish recognizing a newly pushed commit', async () => {
   const sha = 'a'.repeat(40);
   const fetchImpl = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ private: true, has_actions: false, empty: true }) }).mockResolvedValueOnce({ ok: true, json: async () => ({ private: true, has_actions: false, empty: false }) }).mockResolvedValueOnce({ status: 404 });

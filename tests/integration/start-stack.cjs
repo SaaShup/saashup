@@ -76,6 +76,10 @@ async function main() {
   const localEnvFile = path.join(__dirname, '.env.integration');
   const localValues = fs.existsSync(localEnvFile) ? parseEnv(fs.readFileSync(localEnvFile, 'utf8')) : {};
   const assistantEnv = assistantEnvironment(process.env, localValues);
+  const version = require('../../package.json').version;
+  const publisherBuild = spawnSync('sudo', ['docker', 'build', '-f', 'scripts/integration-publisher.Dockerfile', '-t', `ghcr.io/saashup/publisher:v${version}`, '.'], { stdio: 'inherit' });
+  if (publisherBuild.error) throw publisherBuild.error;
+  if (publisherBuild.status !== 0) throw new Error('Cannot build the integration publisher image.');
   const selected = {};
   for (const image of images) {
     selected[image.variable] = process.env[image.variable] || latestStable(await registryTags(image));

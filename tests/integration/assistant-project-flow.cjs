@@ -43,6 +43,31 @@ async function runAssistantProject(page, provider) {
   const settings = await page.request.get('/webhook', { params: { ...config, profile, config_profile: profile, profiles: JSON.stringify({ [profile]: config }) } });
   expect(settings.ok(), `Configure integration profile: HTTP ${settings.status()}`).toBeTruthy();
 
+  const forgeUrl = process.env.INTEGRATION_FORGE_URL || `http://127.0.0.1:${process.env.INTEGRATION_FORGE_PORT || '3003'}/forge`;
+  let registry = await first(await page.request.get(`${paashupUrl}/api/plugins/docker/registries/`, { params: { host_id: host.id, name: 'integration-forge' } }));
+  if (!registry) {
+    const publisherPassword = process.env.INTEGRATION_FORGE_PUBLISHER_PASSWORD || 'integration-only';
+    const publisherBasic = Buffer.from(`integration-publisher:${publisherPassword}`).toString('base64');
+    const tokenResponse = await page.request.post(`${forgeUrl}/api/v1/users/integration-publisher/tokens`, {
+      headers: { Authorization: `Basic ${publisherBasic}` },
+      data: { name: `integration-${Date.now()}`, scopes: ['write:user', 'write:repository', 'write:package'] },
+    });
+    expect(tokenResponse.ok(), `Create publisher token: HTTP ${tokenResponse.status()}`).toBeTruthy();
+    const accessToken = (await tokenResponse.json()).sha1;
+    expect(accessToken).toBeTruthy();
+    const response = await page.request.post(`${paashupUrl}/api/plugins/docker/registries/`, { data: { host: host.id, name: 'integration-forge', serveraddress: `http://127.0.0.1:${process.env.INTEGRATION_FORGE_PORT || '3003'}`, username: 'integration-publisher', password: accessToken } });
+    expect(response.ok(), `Configure Forgejo registry: HTTP ${response.status()}`).toBeTruthy();
+    registry = await response.json();
+  }
+  await expect.poll(async () => {
+    const response = await page.request.get('/admin/publisher-status');
+    if (!response.ok()) return `HTTP ${response.status()}`;
+    const status = await response.json();
+    return status.status === 'ready' ? 'ready' : (status.reason || status.status);
+  }, { timeout: 240_000, intervals: [3_000], message: 'SaaShup should provision the publisher through PaaShup' }).toBe('ready');
+  const publisher = await first(await page.request.get(`${paashupUrl}/api/plugins/docker/containers/`, { params: { host_id: host.id, name: 'it-publisher-integration' } }));
+  expect(publisher?.name).toBe('it-publisher-integration');
+
   await withAssistantProvider(page, provider, async () => {
   await page.goto('/assistant');
   await page.getByRole('button', { name: 'Add project ZIP' }).click();
@@ -74,7 +99,6 @@ async function runAssistantProject(page, provider) {
   await expect(progress).toContainText('Image enrolled and instance created', { timeout: 30_000 });
   await expect(progress).toContainText('use Git to update the repository');
 
-  const forgeUrl = process.env.INTEGRATION_FORGE_URL || `http://127.0.0.1:${process.env.INTEGRATION_FORGE_PORT || '3003'}`;
   const basic = Buffer.from(`integration-admin:integration-only`).toString('base64');
   const release = await page.request.get(`${forgeUrl}/api/v1/repos/integration-publisher/${name}/releases/tags/v1.0.0`, { headers: { Authorization: `Basic ${basic}` } });
   expect(release.ok(), `Forgejo release lookup: HTTP ${release.status()}`).toBeTruthy();
@@ -88,7 +112,7 @@ async function runAssistantProject(page, provider) {
   expect(template.ok()).toBeTruthy();
   expect((await template.json())[name]).toMatchObject({ image: `127.0.0.1:3003/integration-publisher/${name}`, version: 'v1.0.0', volumes: [{ source: '/app/data', name: `${name}-data` }] });
   await page.goto('/enroll');
-  await expect(page.getByRole('link', { name: `http://127.0.0.1:3003/integration-publisher/${name}` })).toHaveAttribute('href', `http://127.0.0.1:3003/integration-publisher/${name}`);
+  await expect(page.getByRole('link', { name: `http://127.0.0.1:3003/forge/integration-publisher/${name}` })).toHaveAttribute('href', `http://127.0.0.1:3003/forge/integration-publisher/${name}`);
   await expect.poll(async () => {
     const response = await page.request.get(`${paashupUrl}/api/plugins/docker/containers/`, { params: { name, host_id: host.id } });
     if (!response.ok()) return [];

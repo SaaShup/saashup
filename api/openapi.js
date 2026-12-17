@@ -61,6 +61,7 @@ for (const [action, summary] of [['repository', 'Create or reuse the project rep
   paths[path].post.security = [{ SessionCookie: [] }];
 }
 route('get', '/admin/assistant-settings', 'Get assistant configuration status', { tag: 'Pages', admin: true });
+route('get', '/admin/publisher-status', 'Get publisher provisioning status', { tag: 'Pages', admin: true });
 route('post', '/admin/assistant-settings', 'Save assistant configuration', { tag: 'Pages', admin: true, body: object, note: 'Requires a same-origin request. Existing API keys are not returned.' });
 route('get', '/api/error-pages/404', 'Render the branded 404 page', { tag: 'Pages', status: '404', content: text() });
 route('get', '/metrics', 'Get Prometheus metrics', { tag: 'System', content: text('text/plain') });

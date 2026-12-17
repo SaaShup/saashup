@@ -1,5 +1,12 @@
 const { createBillingSnapshotJob } = require('../../lib/billing-snapshot-job');
 
+test('does not access billing storage when no profile has payments enabled', async () => {
+  const read = vi.fn(() => { throw new Error('Storage unavailable'); });
+  const job = createBillingSnapshotJob({ readState: () => ({ config: { profiles: {} } }), parseProfiles: value => value || {}, store: { read } });
+  expect(await job.run()).toBe(false);
+  expect(read).not.toHaveBeenCalled();
+});
+
 test('captures running and stopped paid instances and never resamples a recorded day', async () => {
   const days = {}; let calls = 0;
   class Client {

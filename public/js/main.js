@@ -3713,7 +3713,7 @@ function enrollmentForgeRepositoryLink(item) {
   // Other registry images do not establish which Git service owns the source.
   const match = String(item?.image || "").match(/^127\.0\.0\.1:3003\/integration-publisher\/([a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)(?::[^/]+)?$/);
   if (!match) return "";
-  const url = `http://127.0.0.1:3003/integration-publisher/${encodeURIComponent(match[1])}`;
+  const url = `http://127.0.0.1:3003/forge/integration-publisher/${encodeURIComponent(match[1])}`;
   return `<small>Git repository: <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a></small>`;
 }
 

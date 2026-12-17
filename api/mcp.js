@@ -180,7 +180,7 @@ function sanitizeAssistantResult(name, result) {
   return response;
 }
 
-function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl = '', issuerUrl = '', bearerAudience = '', publisherSecret = '' }) {
+function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl = '', issuerUrl = '', bearerAudience = '', publisherSecret = '', publisherUrl = 'http://127.0.0.1:18888', getPublisher = () => ({ publisherSecret, publisherUrl }) }) {
   const resource = publicBaseUrl ? `${publicBaseUrl}/mcp` : '';
   const metadataUrl = publicBaseUrl ? `${publicBaseUrl}/.well-known/oauth-protected-resource/mcp` : '';
   app.get('/.well-known/oauth-protected-resource/mcp', (req, res) => {
@@ -205,6 +205,7 @@ function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, 
     const admin = isAdminAllowed(req);
     const address = req.socket.localAddress?.includes(':') && !req.socket.localAddress.includes('.') ? '[::1]' : '127.0.0.1';
     const port = req.socket.localPort;
+    const { publisherSecret, publisherUrl } = getPublisher();
     const server = createMcpServer(async (method, target, body) => {
       const response = await fetch(`http://${address}:${port}${target}`, {
         method: method.toUpperCase(),
@@ -215,7 +216,7 @@ function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, 
       });
       return { status: response.status, contentType: response.headers.get('content-type'), body: await response.text() };
     }, { admin, ...(browser && { allowedTools: assistantTools, sanitizeResult: sanitizeAssistantResult }), ...(!browser && admin && publisherSecret && { publishProject: async (body) => {
-      const response = await fetch('http://127.0.0.1:18888/publish', { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(900000) });
+      const response = await fetch(`${publisherUrl}/publish`, { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(900000) });
       return { status: response.status, body: await response.json() };
     } }) });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

@@ -63,7 +63,7 @@ async function extractProject(buffer, destination) {
   });
 }
 
-function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPath, publisherSecret = '', fetchImpl = fetch, selectedProfileConfig, guardedCreate }) {
+function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPath, publisherSecret = '', publisherUrl = 'http://127.0.0.1:18888', publisherImagePrefix = '127.0.0.1:3003/integration-publisher', getPublisher = () => ({ publisherSecret, publisherUrl, publisherImagePrefix }), fetchImpl = fetch, selectedProfileConfig, guardedCreate }) {
   const root = path.join(dataPath, 'project-uploads');
   const raw = express.raw({ type: 'application/zip', limit: MAX_ZIP_BYTES });
   const activeBuilds = new Set();
@@ -120,10 +120,11 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
     }
   });
   app.post('/assistant/projects/:id/repository', authorization.requireProtectedAdmin, async (req, res) => {
+    const { publisherSecret, publisherUrl, publisherImagePrefix } = getPublisher();
     res.set('Cache-Control', 'no-store');
     if (!req.authUser?.email || req.bearerAuthenticated) return res.status(401).json({ error: 'A browser session is required.' });
     if (!publicBaseUrl || req.get('origin') !== publicBaseUrl || req.get('sec-fetch-site') !== 'same-origin') return res.status(403).json({ error: 'Same-origin request required.' });
-    if (!publisherSecret) return res.status(503).json({ error: 'The local Forgejo publisher is not configured.' });
+    if (!publisherSecret) return res.status(503).json({ error: 'Publishing is waiting for PaaShup, Forgejo, or the publisher to become available.' });
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(req.params.id)) return res.status(404).json({ error: 'Project upload not found.' });
     const metadataPath = path.join(root, req.params.id, 'metadata.json');
     let metadata;
@@ -132,7 +133,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
     const owner = crypto.createHash('sha256').update(req.authUser.email.trim().toLowerCase()).digest('hex');
     if (metadata.owner !== owner) return res.status(404).json({ error: 'Project upload not found.' });
     try {
-      const response = await fetchImpl('http://127.0.0.1:18888/repository', { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: metadata.name }), signal: AbortSignal.timeout(30000) });
+      const response = await fetchImpl(`${publisherUrl}/repository`, { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: metadata.name }), signal: AbortSignal.timeout(30000) });
       let payload;
       try { payload = await response.json(); } catch { return res.status(502).json({ error: 'Forgejo returned an invalid response.' }); }
       if (!response.ok) return res.status([400, 409].includes(response.status) ? response.status : 502).json({ error: [400, 409].includes(response.status) ? String(payload.detail || 'Repository request failed.') : 'Could not prepare the Forgejo repository.' });
@@ -143,10 +144,11 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
     } catch { return res.status(502).json({ error: 'Could not prepare the Forgejo repository. Please retry.' }); }
   });
   app.post('/assistant/projects/:id/commit', authorization.requireProtectedAdmin, async (req, res) => {
+    const { publisherSecret, publisherUrl, publisherImagePrefix } = getPublisher();
     res.set('Cache-Control', 'no-store');
     if (!req.authUser?.email || req.bearerAuthenticated) return res.status(401).json({ error: 'A browser session is required.' });
     if (!publicBaseUrl || req.get('origin') !== publicBaseUrl || req.get('sec-fetch-site') !== 'same-origin') return res.status(403).json({ error: 'Same-origin request required.' });
-    if (!publisherSecret) return res.status(503).json({ error: 'The local Forgejo publisher is not configured.' });
+    if (!publisherSecret) return res.status(503).json({ error: 'Publishing is waiting for PaaShup, Forgejo, or the publisher to become available.' });
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(req.params.id)) return res.status(404).json({ error: 'Project upload not found.' });
     const dir = path.join(root, req.params.id);
     const metadataPath = path.join(dir, 'metadata.json');
@@ -165,7 +167,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
         archive.on('close', code => code === 0 ? resolve() : reject(new Error('Could not package project.')));
       });
       completed.catch(() => {});
-      const response = await fetchImpl(`http://127.0.0.1:18888/commit?name=${encodeURIComponent(metadata.name)}`, { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/x-tar' }, body: archive.stdout, duplex: 'half', signal: AbortSignal.timeout(120000) });
+      const response = await fetchImpl(`${publisherUrl}/commit?name=${encodeURIComponent(metadata.name)}`, { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/x-tar' }, body: archive.stdout, duplex: 'half', signal: AbortSignal.timeout(120000) });
       if (!response.ok) return res.status(response.status === 409 ? 409 : 502).json({ error: 'Could not commit the project. Please retry.' });
       const payload = await response.json();
       await completed;
@@ -189,6 +191,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
     return res.json({ name: metadata.name, preparation: metadata.preparation, repositoryReady: Boolean(metadata.repository), commit: metadata.commit || null, build, release, enrollment });
   });
   app.post('/assistant/projects/:id/enroll', authorization.requireProtectedAdmin, async (req, res) => {
+    const { publisherSecret, publisherUrl, publisherImagePrefix } = getPublisher();
     let ownsEnrollment = false;
     try {
       const project = await projectForRequest(req, res);
@@ -209,7 +212,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
       const domain = String(config.domain || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
       const instance = metadata.name.replace(/[._]+/g, '-');
       if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(instance) || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]+$/i.test(domain)) return res.status(422).json({ error: 'A valid application name and configured domain are required for enrollment.' });
-      const image = `127.0.0.1:3003/integration-publisher/${metadata.name}`;
+      const image = `${publisherImagePrefix}/${metadata.name}`;
       if (build.image !== `${image}:${build.version}`) return res.status(409).json({ error: 'The published image does not match the release.' });
       const body = { enroll_request: true, image, version: build.version, template_name: metadata.name, instance, dns_name: `${instance}.${domain}`, port_value: String(ports[0]), volume_source: volumes, volume_name: volumes.map((_volume, index) => `${instance}-data${index ? `-${index + 1}` : ''}`), max_instances: '1', traefik: true, wait: true };
       activeEnrollments.add(req.params.id); ownsEnrollment = true;
@@ -232,6 +235,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
     } catch { ownsEnrollment && activeEnrollments.delete(req.params.id); !res.headersSent && res.status(500).json({ error: 'Could not start enrollment.' }); }
   });
   app.post('/assistant/projects/:id/release', authorization.requireProtectedAdmin, async (req, res) => {
+    const { publisherSecret, publisherUrl, publisherImagePrefix } = getPublisher();
     let ownsRelease = false;
     try {
       const project = await projectForRequest(req, res);
@@ -239,8 +243,8 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
       if (activeReleases.has(req.params.id)) return res.status(409).json({ error: 'A release is already in progress.' });
       const { dir, metadata } = project;
       const build = metadata.build;
-      if (!publisherSecret) return res.status(503).json({ error: 'The local Forgejo publisher is not configured.' });
-      if (build?.status !== 'complete' || build.commit !== metadata.commit || !/^v\d+\.\d+\.\d+$/.test(build.version || '') || build.image !== `127.0.0.1:3003/integration-publisher/${metadata.name}:${build.version}`) return res.status(409).json({ error: 'Build and publish the image before creating a release.' });
+      if (!publisherSecret) return res.status(503).json({ error: 'Publishing is waiting for PaaShup, Forgejo, or the publisher to become available.' });
+      if (build?.status !== 'complete' || build.commit !== metadata.commit || !/^v\d+\.\d+\.\d+$/.test(build.version || '') || build.image !== `${publisherImagePrefix}/${metadata.name}:${build.version}`) return res.status(409).json({ error: 'Build and publish the image before creating a release.' });
       if (metadata.release?.status === 'complete' && metadata.release.commit === build.commit && metadata.release.version === build.version) return res.json(metadata.release);
       activeReleases.add(req.params.id); ownsRelease = true;
       metadata.release = { status: 'running', commit: build.commit, version: build.version };
@@ -250,7 +254,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
         try {
           let response, payload;
           for (let attempt = 0; attempt < 20; attempt++) {
-            response = await fetchImpl('http://127.0.0.1:18888/release', { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: metadata.name, commit: build.commit, version: build.version, image: build.image }), signal: AbortSignal.timeout(120000) });
+            response = await fetchImpl(`${publisherUrl}/release`, { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: metadata.name, commit: build.commit, version: build.version, image: build.image }), signal: AbortSignal.timeout(120000) });
             payload = await response.json();
             if (response.status !== 409 || payload.detail !== 'A project operation is already in progress.' || attempt === 19) break;
             await new Promise(resolve => setTimeout(resolve, 500));
@@ -265,6 +269,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
     } catch { ownsRelease && activeReleases.delete(req.params.id); !res.headersSent && res.status(500).json({ error: 'Could not start the release.' }); }
   });
   app.post('/assistant/projects/:id/build', authorization.requireProtectedAdmin, async (req, res) => {
+    const { publisherSecret, publisherUrl, publisherImagePrefix } = getPublisher();
     let project, ownsBuild = false;
     try {
       project = await projectForRequest(req, res);
@@ -272,7 +277,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
       if (activeBuilds.has(req.params.id) || activeReleases.has(req.params.id) || activeEnrollments.has(req.params.id)) return res.status(409).json({ error: 'A project operation is already in progress.' });
       activeBuilds.add(req.params.id);
       ownsBuild = true;
-      if (!publisherSecret) { activeBuilds.delete(req.params.id); return res.status(503).json({ error: 'The local Forgejo publisher is not configured.' }); }
+      if (!publisherSecret) { activeBuilds.delete(req.params.id); return res.status(503).json({ error: 'Publishing is waiting for PaaShup, Forgejo, or the publisher to become available.' }); }
       const { dir, metadata } = project;
       if (metadata.preparation?.status === 'needs_information') { activeBuilds.delete(req.params.id); return res.status(422).json({ error: 'This project needs more information before it can be built.' }); }
       if (metadata.repository?.name !== metadata.name || !/^[0-9a-f]{40,64}$/.test(metadata.commit || '')) { activeBuilds.delete(req.params.id); return res.status(409).json({ error: 'Commit the project before building.' }); }
@@ -285,13 +290,13 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
         try {
           let response, payload;
           for (let attempt = 0; attempt < 20; attempt++) {
-            response = await fetchImpl('http://127.0.0.1:18888/build', { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: metadata.name, commit: metadata.commit }), signal: AbortSignal.timeout(900000) });
+            response = await fetchImpl(`${publisherUrl}/build`, { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: metadata.name, commit: metadata.commit }), signal: AbortSignal.timeout(900000) });
             payload = await response.json();
             if (response.status !== 409 || payload.detail !== 'A project operation is already in progress.' || attempt === 19) break;
             await new Promise(resolve => setTimeout(resolve, 500));
           }
           response.ok || rejectBuildResponse(payload);
-          if (payload.name !== metadata.name || payload.commit !== metadata.commit || !/^v\d+\.\d+\.\d+$/.test(payload.version || '') || payload.image !== `127.0.0.1:3003/integration-publisher/${metadata.name}:${payload.version}`) throw new Error('The publisher returned an invalid response.');
+          if (payload.name !== metadata.name || payload.commit !== metadata.commit || !/^v\d+\.\d+\.\d+$/.test(payload.version || '') || payload.image !== `${publisherImagePrefix}/${metadata.name}:${payload.version}`) throw new Error('The publisher returned an invalid response.');
           const settings = payload.settings;
           if (!settings || !Array.isArray(settings.ports) || settings.ports.length > 32 || settings.ports.some(port => !Number.isInteger(port) || port < 1 || port > 65535) || !Array.isArray(settings.volumes) || settings.volumes.length > 20 || settings.volumes.some(value => typeof value !== 'string' || value.length > 512 || !value.startsWith('/') || value === '/' || path.posix.normalize(value) !== value || value.includes('\0'))) throw new Error('The publisher returned invalid image settings.');
           metadata.build = { status: 'complete', commit: payload.commit, version: payload.version, image: payload.image, settings }; 

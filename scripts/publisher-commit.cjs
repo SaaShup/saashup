@@ -39,16 +39,16 @@ function validateCheckout(root) {
   }
   walk(root, 0);
 }
-async function commitProject({ source, name, token, fetchImpl = fetch, baseUrl = 'http://127.0.0.1:3003', remoteUrl }) {
+async function commitProject({ source, name, token, fetchImpl = fetch, baseUrl = 'http://127.0.0.1:3003', username = 'integration-publisher', remoteUrl }) {
   if (typeof name !== 'string' || name.length > 100 || !repositoryName.test(name)) throw Error('Invalid repository name.');
   validateSource(source);
-  const response = await fetchImpl(`${baseUrl}/api/v1/repos/integration-publisher/${encodeURIComponent(name)}`, { headers: { authorization: `token ${token}` }, signal: AbortSignal.timeout(15000) });
+  const response = await fetchImpl(`${baseUrl}/api/v1/repos/${encodeURIComponent(username)}/${encodeURIComponent(name)}`, { headers: { authorization: `token ${token}` }, signal: AbortSignal.timeout(15000) });
   if (!response.ok) throw Error('Repository is unavailable.');
   const repo = await response.json();
   if (repo.private !== true || repo.has_actions !== false || repo.permissions?.push === false) throw Error('Repository must be private, writable and have Actions disabled.');
-  const remote = remoteUrl || `${baseUrl}/integration-publisher/${encodeURIComponent(name)}.git`;
+  const remote = remoteUrl || `${baseUrl}/${encodeURIComponent(username)}/${encodeURIComponent(name)}.git`;
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'saashup-commit-'));
-  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`integration-publisher:${token}`).toString('base64')}` };
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`${username}:${token}`).toString('base64')}` };
   try {
     if (repo.empty === true) {
       await run('git', ['init', '-b', 'main'], { cwd: work, env });

@@ -75,7 +75,7 @@ describe('project ZIP upload', () => {
     app.use((req, _res, next) => { if (req.get('x-user')) req.authUser = { email: req.get('x-email') || 'admin@example.com' }; next(); });
     fetchImpl = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ name: 'my-project', created: true }) });
     guardedCreate = vi.fn(async (_req, res) => res.status(200).json({ status: 'finished' }));
-    registerProjectUploadRoutes(app, { dataPath: dir, selectedProfileConfig: () => ({ domain: 'example.test' }), guardedCreate, publisherSecret: 'internal-secret', fetchImpl, publicBaseUrl: 'https://app.example', authorization: { requireProtectedAdmin: (req, res, next) => req.get('x-user') === 'admin' ? next() : res.sendStatus(403) } });
+    registerProjectUploadRoutes(app, { dataPath: dir, selectedProfileConfig: () => ({ domain: 'example.test' }), guardedCreate, publisherSecret: 'internal-secret', publisherUrl: 'http://publisher.internal:18888', fetchImpl, publicBaseUrl: 'https://app.example', authorization: { requireProtectedAdmin: (req, res, next) => req.get('x-user') === 'admin' ? next() : res.sendStatus(403) } });
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
   const upload = () => request(app).post('/assistant/projects/upload?name=my-project').set('x-user', 'admin').set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Content-Type', 'application/zip');
@@ -161,6 +161,7 @@ describe('project ZIP upload', () => {
     const result = await request(app).post(endpoint).set('x-user', 'admin').set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').send({}).expect(200);
     expect(result.body).toEqual({ name: 'my-project', created: true });
     expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({ name: 'my-project' });
+    expect(fetchImpl.mock.calls[0][0]).toBe('http://publisher.internal:18888/repository');
     const stored = JSON.parse(fs.readFileSync(path.join(dir, 'project-uploads', uploaded.body.id, 'metadata.json'), 'utf8'));
     expect(stored.repository).toEqual({ name: 'my-project' });
     expect(JSON.stringify(result.body)).not.toContain('internal-secret');

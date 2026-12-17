@@ -13,10 +13,11 @@ async function main() {
   }
   const token = process.env.FORGEJO_TOKEN;
   if (!token) throw new Error('Set FORGEJO_TOKEN to a local Forgejo access token with repository, package and release permissions.');
-  const forge = new URL(process.env.FORGEJO_URL || 'http://127.0.0.1:3003');
-  if (!['http:', 'https:'].includes(forge.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(forge.hostname) || forge.username || forge.password || forge.pathname !== '/' || forge.search || forge.hash) {
-    throw new Error('FORGEJO_URL must be the origin of the local integration Forgejo on a loopback address.');
+  const forge = new URL(process.env.FORGEJO_URL || 'http://127.0.0.1:3003/forge');
+  if (!['http:', 'https:'].includes(forge.protocol) || (process.env.FORGEJO_ALLOW_REMOTE !== '1' && !['127.0.0.1', 'localhost', '[::1]'].includes(forge.hostname)) || forge.username || forge.password || !/^\/(?:[A-Za-z0-9._~-]+\/?)*$/.test(forge.pathname) || forge.pathname.split('/').includes('..') || forge.search || forge.hash) {
+    throw new Error('FORGEJO_URL must be a valid local Forgejo URL on a loopback address.');
   }
+  const forgeBase = forge.origin + forge.pathname.replace(/\/+$/, '');
   const run = (command, args, options = {}) => {
     const result = spawnSync(command, args, { encoding: 'utf8', ...options });
     if (result.error) throw result.error;
@@ -32,7 +33,7 @@ async function main() {
   run('git', ['check-ref-format', `refs/tags/${version}`]);
   if (run('git', ['tag', '--list', version])) throw new Error(`Local tag ${version} already exists; choose a new version.`);
   const api = async (method, endpoint, body, allowPendingRelease = false) => {
-    const response = await fetch(new URL(endpoint, forge), { method, headers: { Authorization: `token ${token}`, Accept: 'application/json', ...(body && { 'Content-Type': 'application/json' }) }, ...(body && { body: JSON.stringify(body) }), signal: AbortSignal.timeout(30000), redirect: 'error' });
+    const response = await fetch(`${forgeBase}${endpoint}`, { method, headers: { Authorization: `token ${token}`, Accept: 'application/json', ...(body && { 'Content-Type': 'application/json' }) }, ...(body && { body: JSON.stringify(body) }), signal: AbortSignal.timeout(30000), redirect: 'error' });
     const text = await response.text();
     let data; try { data = JSON.parse(text); } catch { data = null; }
     if (!response.ok && response.status !== 404 && !(allowPendingRelease && response.status === 422 && /repo(?:sitory)? is empty/i.test(data?.message || ''))) throw new Error(`Forgejo ${method} ${endpoint} failed (${response.status}): ${String(data?.message || '').slice(0, 300)}`);
@@ -42,8 +43,10 @@ async function main() {
   const user = userResponse.data?.login;
   if (userResponse.status !== 200 || !imageComponent.test((user || '').toLowerCase())) throw new Error('The authenticated Forgejo username is missing or cannot be used in a Docker image name.');
   const owner = user.toLowerCase();
-  const remote = `${forge.origin}/${encodeURIComponent(user)}/${encodeURIComponent(repo)}.git`;
-  const image = `${forge.host}/${owner}/${repo}`;
+  const remote = `${forgeBase}/${encodeURIComponent(user)}/${encodeURIComponent(repo)}.git`;
+  const registry = process.env.FORGEJO_REGISTRY || forge.host;
+  if (!/^[a-z0-9][a-z0-9.:-]*$/i.test(registry)) throw new Error('Invalid registry address.');
+  const image = `${registry}/${owner}/${repo}`;
   const packageVersion = await api('GET', `/api/v1/packages/${encodeURIComponent(user)}/container/${encodeURIComponent(repo)}/${encodeURIComponent(version)}`);
   if (packageVersion.status === 200) throw new Error(`Image version ${version} already exists in Forgejo; choose a new version.`);
   if (packageVersion.status !== 404) throw new Error('Could not check the existing image version.');
@@ -67,7 +70,7 @@ async function main() {
     if (existing.data?.permissions?.push === false) throw new Error('The Forgejo account cannot push to this repository.');
     const remoteTags = run('git', ['ls-remote', '--tags', remote, `refs/tags/${version}`], { env: gitEnv });
     if (remoteTags) throw new Error(`Remote tag ${version} already exists; choose a new version.`);
-    run('docker', ['login', forge.host, '--username', user, '--password-stdin'], { env: dockerEnv, input: `${token}\n` });
+    run('docker', ['login', registry, '--username', user, '--password-stdin'], { env: dockerEnv, input: `${token}\n` });
     console.error('Publishing source and image to local Forgejo...');
     run('git', ['push', remote, `HEAD:refs/heads/${branch}`], { env: gitEnv, stdio: ['ignore', 'inherit', 'inherit'] });
     run('docker', ['push', `${image}:${version}`], { env: dockerEnv, stdio: ['ignore', 'inherit', 'inherit'] });
@@ -80,7 +83,7 @@ async function main() {
       await new Promise(resolve => setTimeout(resolve, 1000));
     }
     if (release.status !== 201) throw new Error('Forgejo did not create the release.');
-    console.log(JSON.stringify({ repository: `${forge.origin}/${user}/${repo}`, commit: sha, branch, version, image, image_ref: `${image}:${version}`, release: release.data?.html_url || null }));
+    console.log(JSON.stringify({ repository: `${forgeBase}/${user}/${repo}`, commit: sha, branch, version, image, image_ref: `${image}:${version}`, release: release.data?.html_url || null }));
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

@@ -63,6 +63,12 @@ const { createTemplateCatalogHelpers } = require("./lib/template-catalog");
 
 const env = loadEnv(process.env, __dirname);
 const app = express();
+const publisherRuntime = {
+  publisherSecret: process.env.PUBLISHER_SHARED_SECRET || process.env.INTEGRATION_PUBLISHER_SECRET || '',
+  publisherUrl: (process.env.PUBLISHER_URL || 'http://127.0.0.1:18888').replace(/\/+$/, ''),
+  publisherImagePrefix: process.env.PUBLISHER_IMAGE_PREFIX || '127.0.0.1:3003/integration-publisher',
+};
+const getPublisher = () => ({ ...publisherRuntime });
 const {
   adminAllowedEmails,
   appOwnerEmail,
@@ -1113,7 +1119,10 @@ registerConfigRoutes(app, {
   plainObject,
   profilesWithSingleDefault,
   publicApiGuard,
-  publisherSecret: process.env.INTEGRATION_PUBLISHER_SECRET || '',
+  publisherSecret: process.env.PUBLISHER_SHARED_SECRET || process.env.INTEGRATION_PUBLISHER_SECRET || '',
+  publisherUrl: (process.env.PUBLISHER_URL || 'http://127.0.0.1:18888').replace(/\/+$/, ''),
+  publisherImagePrefix: process.env.PUBLISHER_IMAGE_PREFIX || '127.0.0.1:3003/integration-publisher',
+  getPublisher,
   readState,
   registrySecretForTemplate,
   requireAdmin,
@@ -1560,13 +1569,17 @@ const { guardedCreate } = registerOperationRoutes(app, {
   waitForRequest,
 });
 
-require("./api/mcp").registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl, issuerUrl: oidc.issuerUrl, bearerAudience: oidc.bearerAudience, publisherSecret: process.env.INTEGRATION_PUBLISHER_SECRET || '' });
-require("./api/project-upload").registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPath, selectedProfileConfig, guardedCreate, publisherSecret: process.env.INTEGRATION_PUBLISHER_SECRET || '' });
+require("./api/mcp").registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl, issuerUrl: oidc.issuerUrl, bearerAudience: oidc.bearerAudience, getPublisher });
+require("./api/project-upload").registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPath, selectedProfileConfig, guardedCreate, getPublisher });
 const assistantSettings = require("./api/assistant-settings").createAssistantSettings({ dataPath });
 require("./api/assistant-settings").registerAssistantSettingsRoutes(app, { authorization, settings: assistantSettings, publicBaseUrl });
 require("./api/assistant-ai").registerAssistantAiRoutes(app, { oidcAuth, publicBaseUrl, dataPath, getSettings: assistantSettings.effective, isAdminAllowed });
+app.get('/admin/publisher-status', authorization.requireProtectedAdmin, (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json(publisherRuntime.status || { status: publisherRuntime.publisherSecret ? 'ready' : 'waiting', reason: '' });
+});
 app.get('/mcp-tools.json', async (_req, res) => {
-  try { res.json({ tools: await require('./api/mcp').mcpToolDocumentation(Boolean(process.env.INTEGRATION_PUBLISHER_SECRET)) }); }
+  try { res.json({ tools: await require('./api/mcp').mcpToolDocumentation(Boolean(getPublisher().publisherSecret)) }); }
   catch { res.status(500).json({ error: 'Unable to load MCP tool documentation.' }); }
 });
 
@@ -1627,6 +1640,14 @@ if (require.main === module) {
       console.log(`${packageJson.name} listening on ${env.port}`);
       startBillingSnapshots(billingSnapshotJob);
       startMonthlyBilling(billingMonthlyJob);
+      if (!publisherRuntime.publisherSecret) {
+        try {
+          const { publisherSecret, startPublisherRuntime } = require('./lib/publisher-runtime');
+          const secret = publisherSecret(dataPath);
+          const provisioner = require('./lib/publisher-provision').createPublisherProvisioner({ selectedProfileConfig, PaaShupClient, ensureImageOnHost, requestContainerOperation, waitForContainerConfigured, delay, configureDelayMs: createConfigureDelayMs, recreateDelayMs: createRecreateDelayMs, imageVersion: packageJson.version, secret, hostname: require('node:os').hostname(), containerName: process.env.PUBLISHER_CONTAINER_NAME || undefined, networkName: process.env.PUBLISHER_NETWORK || '', forgeUrl: process.env.PUBLISHER_FORGEJO_URL || '' });
+          startPublisherRuntime({ provisioner, runtime: publisherRuntime, secret });
+        } catch (error) { console.error(`Publisher setup failed: ${error.message}`); }
+      }
     }))
     .catch((error) => { console.error(`Shared storage initialization or migration failed: ${error.message}`); process.exitCode = 1; });
 }

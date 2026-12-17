@@ -12,19 +12,19 @@ function execute(command, args, options = {}) {
     child.on('close', code => code === 0 ? resolve(output.trim()) : reject(new Error('Repository access failed.')));
   });
 }
-async function releaseProject({ name, commit, version, image, token, fetchImpl = fetch, run = execute, baseUrl = 'http://127.0.0.1:3003', remoteUrl }) {
-  if (typeof name !== 'string' || name.length > 100 || !/^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$/.test(name) || !/^[0-9a-f]{40,64}$/.test(commit || '') || !/^v\d+\.\d+\.\d+$/.test(version || '') || image !== `127.0.0.1:3003/integration-publisher/${name}:${version}`) throw new Error('Invalid release details.');
+async function releaseProject({ name, commit, version, image, token, fetchImpl = fetch, run = execute, baseUrl = 'http://127.0.0.1:3003', username = 'integration-publisher', registry = '127.0.0.1:3003', remoteUrl }) {
+  if (typeof name !== 'string' || name.length > 100 || !/^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$/.test(name) || !/^[0-9a-f]{40,64}$/.test(commit || '') || !/^v\d+\.\d+\.\d+$/.test(version || '') || image !== `${registry}/${username}/${name}:${version}`) throw new Error('Invalid release details.');
   const headers = { authorization: `token ${token}` };
-  const api = `${baseUrl}/api/v1/repos/integration-publisher/${encodeURIComponent(name)}`;
+  const api = `${baseUrl}/api/v1/repos/${encodeURIComponent(username)}/${encodeURIComponent(name)}`;
   const request = (url, options = {}) => fetchImpl(url, { ...options, headers: { ...headers, ...options.headers }, signal: AbortSignal.timeout(15000) });
   const repoResponse = await request(api);
   if (!repoResponse.ok) throw new Error('Repository is unavailable.');
   const repo = await repoResponse.json();
   if (repo.private !== true || repo.has_actions !== false || repo.permissions?.push === false) throw new Error('Repository must be private, writable and have Actions disabled.');
-  const pkg = await request(`${baseUrl}/api/v1/packages/integration-publisher/container/${encodeURIComponent(name)}/${encodeURIComponent(version)}`);
+  const pkg = await request(`${baseUrl}/api/v1/packages/${encodeURIComponent(username)}/container/${encodeURIComponent(name)}/${encodeURIComponent(version)}`);
   if (!pkg.ok) throw new Error('The built image is unavailable in the registry.');
-  const remote = remoteUrl || `${baseUrl}/integration-publisher/${encodeURIComponent(name)}.git`;
-  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`integration-publisher:${token}`).toString('base64')}` };
+  const remote = remoteUrl || `${baseUrl}/${encodeURIComponent(username)}/${encodeURIComponent(name)}.git`;
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`${username}:${token}`).toString('base64')}` };
   const ref = `refs/tags/${version}`;
   async function tagCommit() {
     const output = await run('git', ['ls-remote', '--tags', remote, ref, `${ref}^{}`], { env });
