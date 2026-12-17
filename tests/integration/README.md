@@ -266,8 +266,8 @@ missing. Set `INTEGRATION_OPENAI_TEST_MODEL` or `INTEGRATION_ANTHROPIC_TEST_MODE
 `claude-haiku-4-5` model for the Anthropic test. Do not commit API keys.
 
 `mcp-oauth.spec.js` exercises protected-resource discovery, a Keycloak authorization
-code login with PKCE, a refresh-token exchange, and MCP tool permissions for an
-administrator and a buyer. It runs with the regular integration suite. The realm
+code login with PKCE, a refresh-token exchange, administrator access to MCP tools,
+and denial of external MCP access for a buyer. It runs with the regular integration suite. The realm
 fixture's `saashup-mcp-integration` client and its localhost callback are for
 this test only.
 

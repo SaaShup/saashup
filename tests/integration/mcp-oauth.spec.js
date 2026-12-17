@@ -38,11 +38,17 @@ for (const [username, admin] of [['admin', true], ['demo', false]]) {
     const refresh = await request.post(discovery.token_endpoint, { form: { grant_type: 'refresh_token', client_id: clientId, refresh_token: tokens.refresh_token } });
     expect(refresh.status()).toBe(200);
     const refreshed = await refresh.json();
-    const rpc = await request.post(resource, { headers: { Authorization: `Bearer ${refreshed.access_token}`, Accept: 'application/json, text/event-stream' }, data: { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} } });
-    expect(rpc.status()).toBe(200);
-    const names = (await rpc.json()).result.tools.map(tool => tool.name);
-    expect(names.includes('get_admin_config')).toBe(admin);
-    expect(names).toContain('get_instances');
+    for (const accessToken of [tokens.access_token, refreshed.access_token]) {
+      const rpc = await request.post(resource, { headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json, text/event-stream' }, data: { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} } });
+      expect(rpc.status()).toBe(admin ? 200 : 403);
+      if (admin) {
+        const names = (await rpc.json()).result.tools.map(tool => tool.name);
+        expect(names).toContain('get_admin_config');
+        expect(names).toContain('get_instances');
+      } else {
+        expect((await rpc.json()).detail).toMatch(/administrator/i);
+      }
+    }
     const revoke = await request.post(discovery.revocation_endpoint, { form: { client_id: clientId, token: refreshed.refresh_token, token_type_hint: 'refresh_token' } });
     expect(revoke.status()).toBe(200);
     const afterRevocation = await request.post(discovery.token_endpoint, { form: { grant_type: 'refresh_token', client_id: clientId, refresh_token: refreshed.refresh_token } });
