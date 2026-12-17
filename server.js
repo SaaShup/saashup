@@ -1113,6 +1113,7 @@ registerConfigRoutes(app, {
   plainObject,
   profilesWithSingleDefault,
   publicApiGuard,
+  publisherSecret: process.env.INTEGRATION_PUBLISHER_SECRET || '',
   readState,
   registrySecretForTemplate,
   requireAdmin,

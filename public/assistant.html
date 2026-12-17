@@ -26,6 +26,7 @@
         <img src="saashup_logo.svg" alt="SaaShup logo" aria-hidden="true">
         <span>SaaShup</span>
       </a>
+      <div class="assistant-account">
       <div class="auth-user order-auth hidden" id="authUser">
         <div class="auth-avatar" id="authAvatar" aria-hidden="true">?</div>
         <div class="auth-copy">
@@ -36,6 +37,8 @@
           <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v9"></path><path d="M7.05 6.35a8 8 0 1 0 9.9 0"></path></svg>
         </button>
       </div>
+      <button type="button" id="clearChat" class="assistant-clear-chat">Clear chat</button>
+      </div>
       <button type="button" class="theme-toggle order-theme" data-theme-toggle aria-label="Toggle theme" title="Toggle theme">☾</button>
     </div>
 
@@ -45,7 +48,6 @@
         <span id="modelStatus"></span>
         <button id="loadModel" type="button">Retry connection</button>
       </div>
-      <div class="assistant-conversation-tools"><button type="button" id="clearChat" class="assistant-clear-chat">Clear chat</button></div>
       <div id="conversation" class="conversation" role="log" aria-live="polite" aria-label="Conversation"></div>
       <form id="chatForm" class="composer"><button type="button" id="addProject" class="assistant-add-project hidden" aria-label="Add project ZIP" title="Add project ZIP">+</button><label class="sr-only" for="prompt">Message</label><textarea id="prompt" rows="2" placeholder="Ask anything about your instances…" disabled></textarea><button type="submit" id="sendMessage" disabled>Send <span aria-hidden="true">↑</span></button></form>
       <div id="assistantUsage" class="assistant-usage hidden" aria-live="polite">
@@ -71,9 +73,16 @@
       <p class="project-version">First release: <strong>v1.0.0</strong></p>
       <p class="project-notice">Maximum ZIP size: 50 MB. SaaShup will inspect your application after upload.</p>
       <p class="project-notice">All uploaded files, including configuration files, will be committed to a private repository.</p>
-      <p id="projectUploadStatus" class="project-notice" role="status" aria-live="polite"></p>
-      <div class="project-dialog-actions"><button type="button" id="cancelProjectDialog" class="project-cancel">Cancel</button><button type="button" id="retryProjectRepository" class="hidden">Retry</button><button type="submit" id="uploadProject">Upload and deploy</button></div>
+      <p id="projectInputStatus" class="project-notice" role="alert"></p>
+      <div class="project-dialog-actions"><button type="button" id="cancelProjectDialog" class="project-cancel">Cancel</button><button type="submit" id="uploadProject">Upload and deploy</button></div>
     </form>
+  </dialog>
+  <dialog id="projectProgressDialog" class="project-dialog" aria-labelledby="projectProgressTitle">
+    <div class="project-dialog-header"><h2 id="projectProgressTitle">Deploying your project</h2></div>
+    <progress id="projectProgress" max="6" value="0" aria-label="Deployment progress"></progress>
+    <p id="projectUploadStatus" class="project-notice" role="status" aria-live="polite"></p>
+    <p id="projectGitAdvice" class="project-notice hidden">Your project is in Forgejo. You can use Git to update the repository for future deployments; publishing a new image is still required.</p>
+    <div class="project-dialog-actions"><button type="button" id="retryProjectRepository" class="hidden">Retry</button><button type="button" id="closeProjectProgress" class="project-cancel" disabled>Close</button></div>
   </dialog>
   <script src="/js/version.js"></script>
   <script src="/js/conversation-engine.js"></script>

@@ -1598,3 +1598,41 @@ test('administrators may update and delete another owner’s template', async ()
   expect(deleted.statusCode).toBe(200);
   expect(getState().templates.theirs).toBeUndefined();
 });
+
+test('deleting an enrolled Forgejo image archives its repository as best effort', async () => {
+  for (const fail of [false, true]) {
+    const publisherFetch = vi.fn(async () => { if (fail) throw new Error('offline'); return { ok: true, json: async () => ({ status: 'archived', name: 'app_20261217T143000Z' }) }; });
+    const fixture = createRoutes({ publisherSecret: 'fixture-secret', publisherFetch, enrollmentTemplateDeleteUsage: async () => ({ total: 0 }) });
+    fixture.setState({ config: {}, templates: { app: { image: '127.0.0.1:3003/integration-publisher/app', creator_email: 'owner@example.com' } }, workflows: {} });
+    const res = mockResponse();
+    await fixture.routes['DELETE /enroll/template/:name']({ params: { name: 'app' }, query: { profile: 'prod' } }, res);
+    expect(res.body).toMatchObject({ deleted: true, forge_archive: fail ? { status: 'failed' } : { status: 'archived', name: 'app_20261217T143000Z' } });
+    expect(fixture.getState().templates.app).toBeUndefined();
+    expect(JSON.parse(publisherFetch.mock.calls[0][1].body)).toEqual({ name: 'app' });
+  }
+});
+
+test('does not archive a Forgejo repository used by another template', async () => {
+  const publisherFetch = vi.fn();
+  const image = '127.0.0.1:3003/integration-publisher/app';
+  const fixture = createRoutes({ publisherSecret: 'fixture-secret', publisherFetch, enrollmentTemplateDeleteUsage: async () => ({ total: 0 }) });
+  fixture.setState({ config: {}, templates: { app: { image }, other: { image: `${image}:v1` } }, workflows: {} });
+  const res = mockResponse();
+  await fixture.routes['DELETE /enroll/template/:name']({ params: { name: 'app' }, query: { profile: 'prod' } }, res);
+  expect(res.body).toMatchObject({ deleted: true, forge_archive: { status: 'in_use' } });
+  expect(publisherFetch).not.toHaveBeenCalled();
+});
+
+test('does not archive a Forgejo repository used in a hidden profile', async () => {
+  const image = '127.0.0.1:3003/integration-publisher/app';
+  const publisherFetch = vi.fn();
+  const fixture = createRoutes({
+    publisherSecret: 'fixture-secret', publisherFetch, enrollmentTemplateDeleteUsage: async () => ({ total: 0 }),
+    templatesForRequest: async (_req, profile) => profile === 'hidden' ? { other: { image } } : { app: { image } },
+  });
+  fixture.setState({ config: { profiles: { hidden: { saashup_visible: false } } }, templates: {}, workflows: {} });
+  const res = mockResponse();
+  await fixture.routes['DELETE /enroll/template/:name']({ params: { name: 'app' }, query: { profile: 'prod' } }, res);
+  expect(res.body).toMatchObject({ deleted: true, forge_archive: { status: 'in_use' } });
+  expect(publisherFetch).not.toHaveBeenCalled();
+});

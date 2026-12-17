@@ -67,11 +67,27 @@ function saveHistory() {
   try { sessionStorage.setItem(historyKey, JSON.stringify(history.slice(-30))); } catch { /* Continue without browser storage. */ }
 }
 
+function renderAssistantText(element, text) {
+  element.replaceChildren();
+  const links = /\[([^\]\n]+)\]\(\/enroll\)|(^|[\s(])\/enroll(?=$|[\s.,!?):])/g;
+  let start = 0;
+  for (const match of text.matchAll(links)) {
+    element.append(document.createTextNode(text.slice(start, match.index) + (match[2] || '')));
+    const link = document.createElement('a');
+    link.href = '/enroll';
+    link.textContent = match[1] || '/enroll';
+    element.append(link);
+    start = match.index + match[0].length;
+  }
+  element.append(document.createTextNode(text.slice(start)));
+}
+
 function message(role, text) {
   const follow = role === 'user' || conversation.getBoundingClientRect().bottom <= window.innerHeight + 120;
   const element = document.createElement('div');
   element.className = `message ${role}`;
-  element.textContent = text;
+  if (role === 'assistant') renderAssistantText(element, text);
+  else element.textContent = text;
   conversation.append(element);
   if (follow) element.scrollIntoView({ block: 'nearest' });
   return element;
@@ -198,6 +214,11 @@ void connectAssistant();
 
 addProject.addEventListener('click', () => addProjectDialog.showModal());
 const projectUploadStatus = document.getElementById('projectUploadStatus');
+const projectInputStatus = document.getElementById('projectInputStatus');
+const projectProgressDialog = document.getElementById('projectProgressDialog');
+const projectProgress = document.getElementById('projectProgress');
+const projectGitAdvice = document.getElementById('projectGitAdvice');
+const closeProjectProgress = document.getElementById('closeProjectProgress');
 const uploadProject = document.getElementById('uploadProject');
 const retryProjectRepository = document.getElementById('retryProjectRepository');
 let projectUploading = false;
@@ -207,7 +228,12 @@ let projectProgressKey = '';
 document.getElementById('closeProjectDialog').addEventListener('click', () => { if (!projectUploading) addProjectDialog.close(); });
 document.getElementById('cancelProjectDialog').addEventListener('click', () => { if (!projectUploading) addProjectDialog.close(); });
 addProjectDialog.addEventListener('cancel', event => { if (projectUploading) event.preventDefault(); });
-addProjectDialog.addEventListener('close', () => { addProjectForm.reset(); projectUploadStatus.textContent = ''; stagedProject = null; projectRepositoryReady = false; retryProjectRepository.classList.add('hidden'); if (projectProgressKey) { try { sessionStorage.removeItem(projectProgressKey); } catch { /* Continue without browser storage. */ } } });
+addProjectDialog.addEventListener('close', () => { addProjectForm.reset(); projectInputStatus.textContent = ''; });
+projectProgressDialog.addEventListener('cancel', event => { if (projectUploading) event.preventDefault(); });
+closeProjectProgress.addEventListener('click', () => { if (!projectUploading) projectProgressDialog.close(); });
+projectProgressDialog.addEventListener('close', () => { stagedProject = null; projectRepositoryReady = false; retryProjectRepository.classList.add('hidden'); projectGitAdvice.classList.add('hidden'); projectProgress.value = 0; if (projectProgressKey) { try { sessionStorage.removeItem(projectProgressKey); } catch { /* Continue without browser storage. */ } } });
+function projectStatus(message, step) { projectUploadStatus.textContent = message; if (step !== undefined) projectProgress.value = step; }
+function projectBusy(busy) { projectUploading = busy; uploadProject.disabled = busy; retryProjectRepository.disabled = busy; closeProjectProgress.disabled = busy; }
 async function pollProjectBuild() {
   for (;;) {
     const response = await fetch(`/assistant/projects/${encodeURIComponent(stagedProject.id)}/status`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
@@ -220,14 +246,14 @@ async function pollProjectBuild() {
     }
     if (build?.status === 'failed' || build?.status === 'interrupted') throw new Error(build.error || 'Image build failed.');
     if (build?.status !== 'running') throw new Error('No active build was found.');
-    projectUploadStatus.textContent = 'Building and publishing the image. This can take a few minutes…';
+    projectStatus('Building and publishing the image. This can take a few minutes…', 3);
     await new Promise(resolve => setTimeout(resolve, 1500));
   }
 }
 async function finishProjectRelease(initial) {
   let project = initial;
   if (!project?.release || ['failed', 'interrupted'].includes(project.release.status)) {
-    projectUploadStatus.textContent = 'Image published. Creating the version tag and release…';
+    projectStatus('Image published. Creating the version tag and release…', 4);
     const response = await fetch(`/assistant/projects/${encodeURIComponent(stagedProject.id)}/release`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     const release = await response.json();
     if (!response.ok) throw new Error(release.error || 'Unable to start the release.');
@@ -240,7 +266,7 @@ async function finishProjectRelease(initial) {
     }
     if (['failed', 'interrupted'].includes(project.release?.status)) throw new Error(project.release.error || 'Release failed.');
     if (project.release?.status !== 'running') throw new Error('No active release was found.');
-    projectUploadStatus.textContent = 'Image published. Creating the version tag and release…';
+    projectStatus('Image published. Creating the version tag and release…', 4);
     await new Promise(resolve => setTimeout(resolve, 1500));
     const response = await fetch(`/assistant/projects/${encodeURIComponent(stagedProject.id)}/status`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     project = await response.json();
@@ -250,7 +276,7 @@ async function finishProjectRelease(initial) {
 async function finishProjectEnrollment(initial) {
   let project = initial;
   if (!project?.enrollment) {
-    projectUploadStatus.textContent = 'Release created. Enrolling the image and creating its first instance…';
+    projectStatus('Release created. Enrolling the image and creating its first instance…', 5);
     const response = await fetch(`/assistant/projects/${encodeURIComponent(stagedProject.id)}/enroll`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     const enrollment = await response.json();
     if (!response.ok) throw new Error(enrollment.error || 'Unable to start enrollment.');
@@ -260,12 +286,13 @@ async function finishProjectEnrollment(initial) {
     const enrollment = project.enrollment;
     if (enrollment?.status === 'complete') {
       retryProjectRepository.classList.add('hidden');
-      projectUploadStatus.textContent = `Image enrolled and instance created: ${enrollment.dnsName}.`;
+      projectStatus(`Image enrolled and instance created: ${enrollment.dnsName}.`, 6);
+      projectGitAdvice.classList.remove('hidden');
       return;
     }
     if (['failed', 'interrupted'].includes(enrollment?.status)) throw new Error(enrollment.error || 'Enrollment failed. Check the enrollment page.');
     if (enrollment?.status !== 'running') throw new Error('No active enrollment was found.');
-    projectUploadStatus.textContent = 'Enrolling the image and creating its first instance. This can take a few minutes…';
+    projectStatus('Enrolling the image and creating its first instance. This can take a few minutes…', 5);
     await new Promise(resolve => setTimeout(resolve, 1500));
     const response = await fetch(`/assistant/projects/${encodeURIComponent(stagedProject.id)}/status`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     project = await response.json();
@@ -274,18 +301,18 @@ async function finishProjectEnrollment(initial) {
 }
 async function prepareProjectRepository() {
   if (!projectRepositoryReady) {
-    projectUploadStatus.textContent = 'Upload checked. Preparing the Forgejo repository…';
+    projectStatus('Upload checked. Preparing the Forgejo repository…', 1);
     const response = await fetch(`/assistant/projects/${encodeURIComponent(stagedProject.id)}/repository`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Unable to prepare repository.');
     projectRepositoryReady = true;
   }
-  projectUploadStatus.textContent = 'Repository ready. Committing your project files…';
+  projectStatus('Repository ready. Committing your project files…', 2);
   const response = await fetch(`/assistant/projects/${encodeURIComponent(stagedProject.id)}/commit`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || 'Unable to commit project.');
   if (stagedProject.preparation?.status === 'needs_information') throw new Error(stagedProject.preparation.notes?.join(' ') || 'This project needs more information before it can be built.');
-  projectUploadStatus.textContent = 'Project committed. Starting the image build…';
+  projectStatus('Project committed. Starting the image build…', 3);
   const buildResponse = await fetch(`/assistant/projects/${encodeURIComponent(stagedProject.id)}/build`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
   const build = await buildResponse.json();
   if (!buildResponse.ok) throw new Error(build.error || 'Unable to start the build.');
@@ -295,22 +322,23 @@ async function prepareProjectRepository() {
 }
 retryProjectRepository.addEventListener('click', async () => {
   if (!stagedProject || projectUploading) return;
-  projectUploading = true; uploadProject.disabled = true; retryProjectRepository.disabled = true;
+  projectBusy(true);
   try { await prepareProjectRepository(); }
   catch (error) { projectUploadStatus.textContent = `Project not yet deployed: ${error.message}`; }
-  finally { projectUploading = false; uploadProject.disabled = false; retryProjectRepository.disabled = false; }
+  finally { projectBusy(false); }
 });
 addProjectForm.addEventListener('submit', async event => {
   event.preventDefault();
   if (projectUploading) return;
   const file = document.getElementById('projectArchive').files[0];
-  if (!file || !file.name.toLowerCase().endsWith('.zip')) { projectUploadStatus.textContent = 'Choose a ZIP file.'; return; }
-  if (file.size > 50 * 1024 * 1024) { projectUploadStatus.textContent = 'ZIP exceeds the 50 MB upload limit.'; return; }
-  projectUploading = true;
-  uploadProject.disabled = true;
-  projectUploadStatus.textContent = 'Uploading and checking your project…';
+  if (!file || !file.name.toLowerCase().endsWith('.zip')) { projectInputStatus.textContent = 'Choose a ZIP file.'; return; }
+  if (file.size > 50 * 1024 * 1024) { projectInputStatus.textContent = 'ZIP exceeds the 50 MB upload limit.'; return; }
+  const name = document.getElementById('projectName').value.trim();
+  projectBusy(true);
+  addProjectDialog.close();
+  projectStatus('Uploading and checking your project…', 0);
+  projectProgressDialog.showModal();
   try {
-    const name = document.getElementById('projectName').value.trim();
     const response = await fetch(`/assistant/projects/upload?name=${encodeURIComponent(name)}`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/zip' }, body: file });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Unable to upload project.');
@@ -320,7 +348,7 @@ addProjectForm.addEventListener('submit', async event => {
     try { await prepareProjectRepository(); }
     catch (error) { retryProjectRepository.classList.remove('hidden'); projectUploadStatus.textContent = `Project not yet deployed: ${error.message}`; }
   } catch (error) { projectUploadStatus.textContent = error.message || 'Unable to upload project.'; }
-  finally { projectUploading = false; uploadProject.disabled = false; }
+  finally { projectBusy(false); }
 });
 void accountReady.then(async email => {
   if (!email || addProject.classList.contains('hidden')) return;
@@ -334,15 +362,16 @@ void accountReady.then(async email => {
     const project = await response.json();
     stagedProject = { id, name: project.name, preparation: project.preparation };
     projectRepositoryReady = Boolean(project.repositoryReady);
-    addProjectDialog.showModal();
+    projectProgressDialog.showModal();
     if (project.build?.status === 'running' || project.build?.status === 'complete') {
-      projectUploading = true; uploadProject.disabled = true;
-      try { const status = await pollProjectBuild(); if (['failed', 'interrupted'].includes(status.release?.status)) throw new Error(status.release.error || 'Release failed.'); const released = await finishProjectRelease(status); await finishProjectEnrollment(released); } finally { projectUploading = false; uploadProject.disabled = false; }
+      projectBusy(true);
+      try { const status = await pollProjectBuild(); if (['failed', 'interrupted'].includes(status.release?.status)) throw new Error(status.release.error || 'Release failed.'); const released = await finishProjectRelease(status); await finishProjectEnrollment(released); } finally { projectBusy(false); }
     } else {
+      projectBusy(false);
       retryProjectRepository.classList.remove('hidden');
       projectUploadStatus.textContent = project.build?.error || 'Project upload saved. Continue when ready.';
     }
-  } catch (error) { retryProjectRepository.classList.remove('hidden'); projectUploadStatus.textContent = error.message || 'Unable to check project status.'; }
+  } catch (error) { projectBusy(false); if (stagedProject) retryProjectRepository.classList.remove('hidden'); projectUploadStatus.textContent = error.message || 'Unable to check project status.'; if (!projectProgressDialog.open) projectProgressDialog.showModal(); }
 });
 
 clearChat.addEventListener('click', () => {
@@ -395,13 +424,13 @@ form.addEventListener('submit', async (event) => {
         const { value, done } = await reader.read();
         if (done) break;
         answer += decoder.decode(value, { stream: true });
-        reply.textContent = answer;
+        renderAssistantText(reply, answer);
       }
       answer += decoder.decode();
       const hasPending = await showPendingActions();
       if (!answer.trim() && hasPending) answer = 'Please review the proposed action.';
       if (!answer.trim()) { reply.remove(); throw new Error('The AI provider returned no response. Please try again.'); }
-      reply.textContent = answer;
+      renderAssistantText(reply, answer);
       working.textContent = 'Activity: Response received.';
       history.push({ role: 'assistant', content: answer });
       saveHistory();

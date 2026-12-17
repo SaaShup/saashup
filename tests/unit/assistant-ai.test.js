@@ -64,8 +64,14 @@ describe('model-backed assistant', () => {
     await send('/assistant/ai/chat').send({ messages: [{ role: 'user', content: 'Show my instances' }] }).expect(200);
     expect(captured.options.tools.propose_enroll_image).toBeUndefined();
     expect(captured.options.tools.propose_update_template).toBeUndefined();
+    expect(captured.options.system).toContain('Project ZIP upload and image enrollment are administrator-only');
     await send('/assistant/ai/chat').set('x-user', 'admin').set('Cookie', 'session=admin').send({ messages: [{ role: 'user', content: 'Enroll an image' }] }).expect(200);
     expect(captured.options.system).toContain('an administrator');
+    expect(captured.options.system).toContain('upload a project ZIP using the + button');
+    expect(captured.options.system).toContain('select the ZIP, enter a name, and choose Upload and deploy');
+    expect(captured.options.system).toContain('published container image');
+    expect(captured.options.system).toContain('My images / Enroll page at /enroll');
+    expect(captured.options.system).toContain('mention both the ZIP and published-image options');
     await captured.options.tools.propose_enroll_image.execute({ image: 'example/app', version: 'v1', template: 'app', instance: 'app-demo' });
     expect(fetchImpl).not.toHaveBeenCalled();
     const list = await send('/assistant/ai/pending').set('x-user', 'admin').set('Cookie', 'session=admin').send({}).expect(200);

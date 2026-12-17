@@ -5,7 +5,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { nextVersion } = require('./publisher-version.cjs');
-const { ensureRepository } = require('./publisher-repository.cjs');
+const { ensureRepository, archiveRepository } = require('./publisher-repository.cjs');
 const { commitProject } = require('./publisher-commit.cjs');
 const { receiveProject } = require('./publisher-tar.cjs');
 const { buildProject } = require('./publisher-build.cjs');
@@ -54,7 +54,19 @@ function safeFiles(files) {
 http.createServer(async (req, res) => {
   const reply = (status, data) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(data)); };
   const url = new URL(req.url, 'http://localhost');
-  if (req.method !== 'POST' || !['/publish', '/repository', '/commit', '/build', '/release'].includes(url.pathname) || req.headers.authorization !== `Bearer ${key}`) return reply(403, { detail: 'Forbidden' });
+  if (req.method !== 'POST' || !['/publish', '/repository', '/commit', '/build', '/release', '/archive'].includes(url.pathname) || req.headers.authorization !== `Bearer ${key}`) return reply(403, { detail: 'Forbidden' });
+  if (url.pathname === '/archive') {
+    if (busy) return reply(409, { detail: 'A project operation is already in progress.' });
+    busy = true;
+    try {
+      let body = '';
+      for await (const chunk of req) { body += chunk; if (Buffer.byteLength(body) > 1024) return reply(413, { detail: 'Request too large.' }); }
+      const input = JSON.parse(body);
+      if (!input || Object.keys(input).some(field => field !== 'name')) return reply(400, { detail: 'Invalid request.' });
+      return reply(200, await archiveRepository({ name: input.name, token: await forgeToken() }));
+    } catch (error) { return reply(error.status || 502, { detail: error.status ? error.message : 'Could not archive the Forgejo repository.' }); }
+    finally { busy = false; }
+  }
   if (req.url === '/repository') {
     try {
       let body = '';

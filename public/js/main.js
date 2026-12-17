@@ -3596,8 +3596,16 @@ function syncEnrollmentStatusPolling() {
   }
 }
 
+let lastNavigationOrderCount;
+let lastNavigationEnrollmentCount;
 function renderOrderInstances(instances = orderInstanceCards, limit = orderInstanceLimit) {
   if (!orderInstances) return;
+
+  if (!orderTemplateName && Number.isFinite(Number(limit?.total_used ?? limit?.used))) {
+    const count = Number(limit.total_used ?? limit.used);
+    if (lastNavigationOrderCount !== undefined && lastNavigationOrderCount !== count) window.dispatchEvent(new Event('saashup:inventory-changed'));
+    lastNavigationOrderCount = count;
+  }
 
   orderInstanceCards = Array.isArray(instances) ? instances : [];
   orderInstanceLimit = {
@@ -3641,6 +3649,10 @@ function renderOrderInstances(instances = orderInstanceCards, limit = orderInsta
 function renderEnrollmentInstances(instances = enrollmentCards, limit = enrollmentLimit) {
   if (!enrollInstances) return;
 
+  const count = Number(limit?.used ?? instances.length);
+  if (lastNavigationEnrollmentCount !== undefined && lastNavigationEnrollmentCount !== count) window.dispatchEvent(new Event('saashup:inventory-changed'));
+  lastNavigationEnrollmentCount = count;
+
   enrollmentCards = Array.isArray(instances) ? instances : [];
   enrollmentLimit = {
     max: Number(limit?.max || 0),
@@ -3670,6 +3682,7 @@ function renderEnrollmentInstances(instances = enrollmentCards, limit = enrollme
           <span class="order-instance-copy">
             ${isEnrollmentTemplateCard(item) ? enrollmentTemplateTitle(item) : orderInstanceNameLink(item.instance, item.dns_name)}
             <small>${escapeHtml(item.image || "SaaShup template")}</small>
+            ${enrollmentForgeRepositoryLink(item)}
             <small class="${orderInstanceStatusTextClass(item)}">${orderInstanceStatusText(item)}</small>
           </span>
           ${isEnrollmentTemplateTerminal(item) ? `
@@ -3692,6 +3705,16 @@ function renderEnrollmentInstances(instances = enrollmentCards, limit = enrollme
     </div>
   `;
   syncEnrollmentStatusPolling();
+}
+
+function enrollmentForgeRepositoryLink(item) {
+  if (!currentAuthUser?.admin) return "";
+  // The integration publisher uses this fixed registry and repository owner.
+  // Other registry images do not establish which Git service owns the source.
+  const match = String(item?.image || "").match(/^127\.0\.0\.1:3003\/integration-publisher\/([a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)(?::[^/]+)?$/);
+  if (!match) return "";
+  const url = `http://127.0.0.1:3003/integration-publisher/${encodeURIComponent(match[1])}`;
+  return `<small>Git repository: <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a></small>`;
 }
 
 function isEnrollmentTemplateCard(item) {
@@ -3918,8 +3941,15 @@ async function deleteEnrollTemplate(name) {
       const data = await response.json().catch(() => ({}));
       throw new Error(data.detail || `Delete failed (${response.status})`);
     }
+    const result = await response.json().catch(() => ({}));
     await refreshEnrollLimit();
-    setNotice(`Template "${templateName}" deleted`, "success");
+    const archive = result.forge_archive;
+    const archiveMessage = archive?.status === 'archived' ? ` Forgejo repository archived as ${archive.name}.`
+      : archive?.status === 'rename_only' ? ` Forgejo repository renamed to ${archive.name}, but could not be archived.`
+      : archive?.status === 'in_use' ? ' Forgejo repository kept because another template uses the image.'
+      : archive?.status === 'not_found' ? ' No matching Forgejo repository was found.'
+      : archive ? ' Forgejo repository could not be archived.' : '';
+    setNotice(`Template "${templateName}" deleted.${archiveMessage}`, archive && ['failed', 'unavailable', 'rename_only'].includes(archive.status) ? 'error' : 'success');
   } catch (error) {
     renderEnrollmentInstances(previousCards, previousLimit);
     await refreshEnrollLimit({ showLoading: false, updateNotice: false });

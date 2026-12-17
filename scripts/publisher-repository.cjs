@@ -24,4 +24,24 @@ async function ensureRepository({ name, token, fetchImpl = fetch, baseUrl = 'htt
   if (repo.private !== true || repo.permissions?.push === false) throw Object.assign(new Error('The repository must be private and writable.'), { status: 409 });
   return { name, created };
 }
-module.exports = { ensureRepository };
+async function archiveRepository({ name, token, fetchImpl = fetch, baseUrl = 'http://127.0.0.1:3003', now = new Date() }) {
+  if (typeof name !== 'string' || name.length > 100 || !repositoryName.test(name)) throw Object.assign(new Error('Invalid repository name.'), { status: 400 });
+  const timestamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  const archivedName = `${name}_${timestamp}`;
+  const url = `${baseUrl}/api/v1/repos/integration-publisher/${encodeURIComponent(name)}`;
+  const headers = { authorization: `token ${token}`, 'content-type': 'application/json' };
+  const get = await fetchImpl(url, { headers, signal: AbortSignal.timeout(15000) });
+  if (get.status === 404) return { status: 'not_found' };
+  if (!get.ok) throw new Error('Could not access the Forgejo repository.');
+  const repo = await get.json();
+  if (repo.private !== true || repo.permissions?.admin === false || repo.archived === true) throw new Error('The repository is not eligible for automatic archiving.');
+  const renamed = await fetchImpl(url, { method: 'PATCH', headers, body: JSON.stringify({ name: archivedName }), signal: AbortSignal.timeout(15000) });
+  if (!renamed.ok) throw new Error('Could not rename the Forgejo repository.');
+  const archiveUrl = `${baseUrl}/api/v1/repos/integration-publisher/${encodeURIComponent(archivedName)}`;
+  let archived;
+  try { archived = await fetchImpl(archiveUrl, { method: 'PATCH', headers, body: JSON.stringify({ archived: true }), signal: AbortSignal.timeout(15000) }); }
+  catch { return { status: 'rename_only', name: archivedName }; }
+  if (!archived.ok) return { status: 'rename_only', name: archivedName };
+  return { status: 'archived', name: archivedName };
+}
+module.exports = { ensureRepository, archiveRepository };

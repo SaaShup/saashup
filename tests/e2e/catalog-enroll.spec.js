@@ -1188,6 +1188,23 @@ test("enroll page shows templates created by the user", async ({ page }) => {
   await expect(page.locator("#instanceForm")).toBeHidden();
 });
 
+test("enroll page shows the known Forgejo repository only to administrators", async ({ page }) => {
+  let admin = true;
+  await page.route('**/session/user', route => route.fulfill({ json: { email: 'user@example.com', admin, public_image: true } }));
+  await page.route('**/enroll/limit*', route => route.fulfill({ json: { used: 2, max: 2, remaining: 0, reached: true, instances: [
+    { instance: 'my-app', image: '127.0.0.1:3003/integration-publisher/my-app', profile: 'production', status: 'ready', source: 'template' },
+    { instance: 'other', image: 'registry.example.com/owner/other', profile: 'production', status: 'ready', source: 'template' },
+  ] } }));
+  await openAdmin(page, { profile: 'production', profiles: JSON.stringify({ production: { netbox: 'https://netbox.example.com', token_configured: true, tag: 'production', saashup_default: true } }) }, {}, [], undefined, '/enroll.html');
+  const link = page.getByRole('link', { name: 'http://127.0.0.1:3003/integration-publisher/my-app' });
+  await expect(link).toHaveAttribute('href', 'http://127.0.0.1:3003/integration-publisher/my-app');
+  await expect(page.locator('#enrollInstances').getByText('Git repository:')).toHaveCount(1);
+  admin = false;
+  await page.reload();
+  await expect(page.locator('#enrollInstances')).toContainText('my-app');
+  await expect(link).toHaveCount(0);
+});
+
 test("enroll page copies the template webhook URL for allowlisted admins when public images are disabled", async ({ page }) => {
   let registryWebhookSecretRequests = 0;
   await page.addInitScript(() => {

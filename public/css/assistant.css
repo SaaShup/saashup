@@ -21,12 +21,13 @@ body.assistant-page .order-footer{position:static;width:100%;margin-top:24px}
 .assistant-usage progress{display:block;width:100%;height:7px;margin:7px 0 5px;accent-color:var(--primary)}
 .assistant-usage small{font-size:11px}
 
-.assistant-conversation-tools{display:flex;justify-content:flex-end;margin-top:18px}
+.assistant-account{position:fixed;top:18px;right:18px;z-index:10;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+body.assistant-page .assistant-account .order-auth{position:static}
+@media(max-width:720px){body.assistant-page .assistant-account{position:static;grid-column:2;grid-row:1;min-width:0;align-items:stretch}body.assistant-page .assistant-account .assistant-clear-chat{align-self:flex-end}}
 .assistant-clear-chat{border:1px solid var(--border);border-radius:10px;padding:8px 12px;background:var(--panel);color:var(--text);font:inherit;font-size:12px;font-weight:700;cursor:pointer}
 .assistant-clear-chat:hover{border-color:var(--primary);color:var(--primary)}
 .assistant-clear-chat:disabled{opacity:.5;cursor:not-allowed}
 
-.assistant-conversation-tools{gap:10px}
 .composer .assistant-add-project{display:grid;place-items:center;flex:none;width:40px;height:40px;padding:0;border:1px solid var(--border);border-radius:50%;background:var(--button-soft);color:var(--text);font:inherit;font-size:24px;line-height:1;cursor:pointer}
 .composer .assistant-add-project:hover{border-color:var(--primary);color:var(--primary)}
 .composer .assistant-add-project.hidden{display:none}
@@ -45,3 +46,4 @@ body.assistant-page .order-footer{position:static;width:100%;margin-top:24px}
 .project-dialog-actions button{border:0;border-radius:10px;padding:10px 14px;background:var(--primary);color:white;font:inherit;font-size:13px;font-weight:700}
 .project-dialog-actions .project-cancel{border:1px solid var(--border);background:var(--button-soft);color:var(--text);cursor:pointer}
 .project-dialog-actions button:disabled{opacity:.5;cursor:not-allowed}
+#projectProgress{width:100%;height:10px;margin:20px 0 8px;accent-color:var(--primary)}

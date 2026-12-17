@@ -51,6 +51,9 @@ async function runAssistantProject(page, provider) {
   await dialog.getByLabel('Project ZIP').setInputFiles(path.join(__dirname, 'fixtures', 'assistant-rest-demo-volume.zip'));
   const uploadPromise = page.waitForResponse(response => response.url().includes('/assistant/projects/upload?') && response.request().method() === 'POST');
   await dialog.getByRole('button', { name: 'Upload and deploy' }).click();
+  await expect(dialog).toBeHidden();
+  const progress = page.getByRole('dialog', { name: 'Deploying your project' });
+  await expect(progress).toBeVisible();
   const upload = await uploadPromise;
   expect(upload.status()).toBe(201);
   await expect.poll(() => page.evaluate(() => sessionStorage.getItem('saashup-project-progress:admin@local.test')), { timeout: 15_000 }).toBeTruthy();
@@ -68,7 +71,8 @@ async function runAssistantProject(page, provider) {
   expect(project.build).toMatchObject({ status: 'complete', version: 'v1.0.0', image: `127.0.0.1:3003/integration-publisher/${name}:v1.0.0` });
   expect(project.release).toMatchObject({ status: 'complete', version: 'v1.0.0', commit: project.build.commit });
   expect(project.enrollment).toMatchObject({ status: 'complete', version: 'v1.0.0', instance: name });
-  await expect(dialog).toContainText('Image enrolled and instance created', { timeout: 30_000 });
+  await expect(progress).toContainText('Image enrolled and instance created', { timeout: 30_000 });
+  await expect(progress).toContainText('use Git to update the repository');
 
   const forgeUrl = process.env.INTEGRATION_FORGE_URL || `http://127.0.0.1:${process.env.INTEGRATION_FORGE_PORT || '3003'}`;
   const basic = Buffer.from(`integration-admin:integration-only`).toString('base64');
@@ -83,6 +87,8 @@ async function runAssistantProject(page, provider) {
   const template = await page.request.get('/templates', { params: { profile } });
   expect(template.ok()).toBeTruthy();
   expect((await template.json())[name]).toMatchObject({ image: `127.0.0.1:3003/integration-publisher/${name}`, version: 'v1.0.0', volumes: [{ source: '/app/data', name: `${name}-data` }] });
+  await page.goto('/enroll');
+  await expect(page.getByRole('link', { name: `http://127.0.0.1:3003/integration-publisher/${name}` })).toHaveAttribute('href', `http://127.0.0.1:3003/integration-publisher/${name}`);
   await expect.poll(async () => {
     const response = await page.request.get(`${paashupUrl}/api/plugins/docker/containers/`, { params: { name, host_id: host.id } });
     if (!response.ok()) return [];
@@ -120,7 +126,12 @@ async function runAssistantProject(page, provider) {
 
   const templateDeletion = await page.request.delete(`/enroll/template/${encodeURIComponent(name)}`, { params: { profile } });
   expect(templateDeletion.ok(), `Delete template: HTTP ${templateDeletion.status()}`).toBeTruthy();
-  expect(await templateDeletion.json()).toMatchObject({ deleted: true, template: name });
+  const deletedTemplate = await templateDeletion.json();
+  expect(deletedTemplate).toMatchObject({ deleted: true, template: name, forge_archive: { status: 'archived' } });
+  expect(deletedTemplate.forge_archive.name).toMatch(new RegExp(`^${name}_[0-9]{8}T[0-9]{6}Z$`));
+  const archived = await page.request.get(`${forgeUrl}/api/v1/repos/integration-publisher/${deletedTemplate.forge_archive.name}`, { headers: { Authorization: `Basic ${basic}` } });
+  expect(archived.ok()).toBeTruthy();
+  expect((await archived.json()).archived).toBe(true);
   await expect.poll(async () => {
     const response = await page.request.get('/templates', { params: { profile } });
     if (!response.ok()) throw new Error(`Template list failed: HTTP ${response.status()}`);

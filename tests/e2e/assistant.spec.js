@@ -23,6 +23,57 @@ async function send(page, text) {
   await page.getByLabel('Message').press('Enter');
 }
 
+test('shows account navigation counts and the image enrollment limit', async ({ page }) => {
+  await mockAssistant(page);
+  await page.route('**/order/limit', route => route.fulfill({ json: { used: 2, total_used: 2 } }));
+  await page.route('**/enroll/limit**', route => route.fulfill({ json: route.request().url().includes('owner_only=false')
+    ? { instances: [{ instance: 'one' }, { instance: 'two' }, { instance: 'three' }] }
+    : { used: 1, max: 1, reached: true, instances: [{ instance: 'one' }] } }));
+  await page.goto('/assistant');
+  await expect(page.locator('a[href="/order"] .navigation-count')).toHaveText('2');
+  await expect(page.locator('a[href="/enroll"] .navigation-count')).toHaveText('1');
+  await expect(page.locator('a[href="/enroll"] .navigation-count')).toHaveClass(/limit-reached/);
+  await expect(page.locator('a[href="/catalog"] .navigation-count')).toHaveText('3');
+  await expect(page.locator('a[href="/catalog"] .navigation-count')).not.toHaveClass(/limit-reached/);
+});
+
+test('marks instance count red only when all available templates are at their limits', async ({ page }) => {
+  await mockAssistant(page);
+  let secondReached = false;
+  await page.route('**/order/limit**', route => {
+    const template = new URL(route.request().url()).searchParams.get('template');
+    return route.fulfill({ json: template ? { reached: template === 'one' || secondReached } : { used: 2, total_used: 2 } });
+  });
+  await page.route('**/enroll/limit**', route => route.fulfill({ json: route.request().url().includes('owner_only=false')
+    ? { instances: ['one', 'two'].map(instance => ({ instance, image: 'app', version: 'v1', profile: 'default' })) }
+    : { used: 1, max: 2, reached: false, instances: [] } }));
+  await page.goto('/assistant');
+  const badge = page.locator('a[href="/order"] .navigation-count');
+  await expect(badge).toHaveText('2');
+  await expect(badge).not.toHaveClass(/limit-reached/);
+  secondReached = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('saashup:inventory-changed')));
+  await expect(badge).toHaveClass(/limit-reached/);
+  secondReached = false;
+  await page.evaluate(() => window.dispatchEvent(new Event('saashup:inventory-changed')));
+  await expect(badge).not.toHaveClass(/limit-reached/);
+});
+
+test('makes the assistant enrollment link clickable and restores it from history', async ({ page }) => {
+  await mockAssistant(page);
+  await page.route('**/assistant/ai/config', route => route.fulfill({ json: { enabled: true, provider: 'openai' } }));
+  await page.route('**/assistant/ai/chat', route => route.fulfill({ contentType: 'text/plain', body: 'Visit [My images / Enroll](/enroll) or /enroll. <script>alert(1)</script>' }));
+  await page.goto('/assistant');
+  await expect(page.getByLabel('Message')).toBeEnabled();
+  await send(page, 'How do I enroll an image?');
+  const reply = page.locator('.message.assistant').last();
+  await expect(reply.getByRole('link', { name: 'My images / Enroll' })).toHaveAttribute('href', '/enroll');
+  await expect(reply.getByRole('link', { name: '/enroll' })).toHaveAttribute('href', '/enroll');
+  await expect(reply.locator('script')).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('.message.assistant').last().getByRole('link', { name: 'My images / Enroll' })).toHaveAttribute('href', '/enroll');
+});
+
 test('uses the configured AI assistant and sends prior conversation on follow-up', async ({ page }) => {
   const toolCalls = await mockAssistant(page);
   const messages = [];
@@ -34,6 +85,9 @@ test('uses the configured AI assistant and sends prior conversation on follow-up
   });
   await page.goto('/assistant');
   await expect(page.getByLabel('Message')).toBeEnabled();
+  const accountBox = await page.locator('#authUser').boundingBox();
+  const clearBox = await page.getByRole('button', { name: 'Clear chat' }).boundingBox();
+  expect(clearBox.y).toBeGreaterThanOrEqual(accountBox.y + accountBox.height);
   await expect(page.locator('#assistantUsageText')).toHaveText('0 of 100 used · 100 left');
   await send(page, 'How many instances do I have?');
   await expect(page.locator('.message.assistant')).toContainText('You have one instance.');
@@ -191,15 +245,20 @@ test('administrator can upload a project ZIP', async ({ page }) => {
   await expect(dialog).toContainText('v1.0.0');
   await expect(dialog).toContainText('Maximum ZIP size: 50 MB');
   await dialog.getByRole('button', { name: 'Upload and deploy' }).click();
-  await expect(dialog).toContainText('Building and publishing the image');
+  await expect(dialog).toBeHidden();
+  const progress = page.getByRole('dialog', { name: 'Deploying your project' });
+  await expect(progress).toContainText('Building and publishing the image');
+  await expect(progress.locator('progress')).toHaveAttribute('value', '3');
   await page.reload();
-  await expect(dialog).toContainText('Building and publishing the image');
+  await expect(progress).toContainText('Building and publishing the image');
   buildComplete = true;
-  await expect(dialog).toContainText('Image enrolled and instance created: my-project.example.test.');
+  await expect(progress).toContainText('Image enrolled and instance created: my-project.example.test.');
+  await expect(progress).toContainText('use Git to update the repository');
+  await expect(progress.locator('progress')).toHaveAttribute('value', '6');
   expect(uploaded.method()).toBe('POST');
   expect(uploaded.headers()['content-type']).toBe('application/zip');
-  await dialog.getByRole('button', { name: 'Cancel' }).click();
-  await expect(dialog).toBeHidden();
+  await progress.getByRole('button', { name: 'Close' }).click();
+  await expect(progress).toBeHidden();
 });
 
 test('buyers do not see the add project button', async ({ page }) => {
@@ -229,9 +288,10 @@ test('can retry repository creation without uploading the project again', async 
   await dialog.getByLabel('Name', { exact: true }).fill('my-project');
   await dialog.getByLabel('Project ZIP').setInputFiles({ name: 'my-project.zip', mimeType: 'application/zip', buffer: Buffer.from('zip placeholder') });
   await dialog.getByRole('button', { name: 'Upload and deploy' }).click();
-  await expect(dialog).toContainText('Project not yet deployed');
-  await dialog.getByRole('button', { name: 'Retry', exact: true }).click();
-  await expect(dialog).toContainText('Image enrolled and instance created: my-project.example.test.');
+  const progress = page.getByRole('dialog', { name: 'Deploying your project' });
+  await expect(progress).toContainText('Project not yet deployed');
+  await progress.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(progress).toContainText('Image enrolled and instance created: my-project.example.test.');
   expect(uploads).toBe(1);
   expect(attempts).toBe(2);
 });
@@ -249,6 +309,6 @@ test('does not build a project when its startup needs more information', async (
   await dialog.getByLabel('Name', { exact: true }).fill('my-project');
   await dialog.getByLabel('Project ZIP').setInputFiles({ name: 'app.zip', mimeType: 'application/zip', buffer: Buffer.from('zip placeholder') });
   await dialog.getByRole('button', { name: 'Upload and deploy' }).click();
-  await expect(dialog).toContainText('Could not determine how to start this application.');
+  await expect(page.getByRole('dialog', { name: 'Deploying your project' })).toContainText('Could not determine how to start this application.');
   expect(builds).toBe(0);
 });
