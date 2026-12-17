@@ -54,4 +54,7 @@ RUN mkdir -p /data && chown -R node:node /data /usr/src/app
 USER node
 EXPOSE 1880
 
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 \
+  CMD ["node", "-e", "const req = require('node:http').get({ hostname: '127.0.0.1', port: process.env.PORT || 1880, path: '/version', timeout: 4000 }, res => { res.resume(); process.exitCode = res.statusCode === 200 ? 0 : 1; }); req.on('timeout', () => req.destroy()); req.on('error', () => { process.exitCode = 1; });"]
+
 CMD ["node", "server.js"]
