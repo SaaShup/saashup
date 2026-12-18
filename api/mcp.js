@@ -46,7 +46,10 @@ async function mcpToolDocumentation(publisherEnabled, { serverFactory = createMc
 // to MCP clients. Unknown fields continue to be validated by the API itself.
 function bodySchema(schema) {
   if (schema?.$ref) return bodySchema(spec.components.schemas[schema.$ref.split('/').pop()]);
-  if (schema?.oneOf) return z.union(schema.oneOf.map(bodySchema));
+  if (schema?.oneOf) {
+    const result = z.union(schema.oneOf.map(bodySchema));
+    return schema.description ? result.describe(schema.description) : result;
+  }
   let result;
   if (schema?.enum) result = z.enum(schema.enum);
   else if (schema?.type === 'string') result = z.string();
@@ -67,7 +70,7 @@ function bodySchema(schema) {
 
 function createMcpServer(callApi, { admin = true, allowedTools, sanitizeResult, publishProject } = {}) {
   const server = new McpServer({ name: 'saashup', version }, admin && !allowedTools ? {
-    instructions: 'SaaShup enrollment requires an explicit existing image version tag other than latest; an untagged image defaults to latest. Verify the tag exists in the registry or ask the user; never invent a version. For requests to deploy a project to the local integration stack, use the publish_project tool when available, then follow saashup://docs/local-deploy for enrollment or upgrades. Never run project tests or CI unless requested.',
+    instructions: 'SaaShup enrollment requires an explicit existing image version tag other than latest; an untagged image defaults to latest. Verify the tag exists in the registry or ask the user; never invent a version. Before enrollment, call get_config to list available profiles: use the only profile automatically, ask the user to select when there are multiple profiles, and report when none exist. Include the selected profile in the request. When enrolling a web image, provide port_value as its internal listening port for Traefik; consult the image documentation or configuration, or ask the user if unknown. The standard nginx image listens on port 80. For requests to deploy a project to the local integration stack, use the publish_project tool when available, then follow saashup://docs/local-deploy for enrollment or upgrades. Never run project tests or CI unless requested.',
   } : undefined);
   for (const { path, method, op, name } of operations()) {
     if (!admin && !ownerTools.has(name) && !(allowedTools && name === 'post_create')) continue;
@@ -149,7 +152,7 @@ function createMcpServer(callApi, { admin = true, allowedTools, sanitizeResult, 
   return server;
 }
 
-const assistantTools = new Set(['get_version', 'get_session_user', 'get_templates', 'get_instances', 'post_create', 'post_restart', 'post_delete', 'put_enroll_template_name', 'delete_enroll_template_name']);
+const assistantTools = new Set(['get_config', 'get_version', 'get_session_user', 'get_templates', 'get_instances', 'post_create', 'post_restart', 'post_delete', 'put_enroll_template_name', 'delete_enroll_template_name']);
 
 // Only send fields needed for display to the browser. API responses can contain
 // container environment variables, registry credentials and other secrets.
@@ -163,7 +166,9 @@ function sanitizeAssistantResult(name, result) {
   if (name === 'post_restart' && (data?.status === 'finished' || data?.status === 'timeout')) {
     body = { status: data.status, events: Array.isArray(data.events) ? data.events.filter((event) => ['requested', 'ready', 'timeout'].includes(event)).slice(0, 3) : [] };
   } else if (result.status >= 400) body = { error: 'Request failed.' };
-  else if (name === 'get_instances') {
+  else if (name === 'get_config') {
+    body = { profiles: Object.keys(data?.profiles || {}) };
+  } else if (name === 'get_instances') {
     body = (Array.isArray(data) ? data : []).map((item) => ({
       instance: text(item?.instance) || text(item?.display) || text(item?.name),
       status: field(item?.status), image: field(item?.image),

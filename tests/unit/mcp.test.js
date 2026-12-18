@@ -21,6 +21,7 @@ describe('MCP endpoint', () => {
     app.get('/admin/config', (req, res) => req.authUser?.email === 'admin@example.com' ? res.json({ ok: true }) : res.status(403).json({ detail: 'forbidden' }));
     app.get('/templates', (req, res) => res.json({ query: req.query }));
     app.post('/schema-fixture', (req, res) => res.json(req.body));
+    app.post('/create', (req, res) => res.json(req.body));
     app.put('/enroll/template/:name', (req, res) => res.json({ name: req.params.name, body: req.body }));
     registerMcpRoutes(app, { oidcAuth: auth, adminAllowedEmails: ['admin@example.com'], isAdminAllowed: (req) => req.authUser?.email === 'admin@example.com', publisherSecret: 'test-secret' });
   });
@@ -49,6 +50,7 @@ describe('MCP endpoint', () => {
     const response = await send(rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } })).set('Authorization', `Bearer ${await token()}`).expect(200);
     expect(response.body.result.instructions).toMatch(/other than latest/i);
     expect(response.body.result.instructions).toMatch(/never invent a version/i);
+    expect(response.body.result.instructions).toMatch(/port_value.*internal listening port/i);
   });
   it('lists API tools and forwards the caller token to the API', async () => {
     const auth = `Bearer ${await token()}`;
@@ -71,12 +73,15 @@ describe('MCP endpoint', () => {
     expect(create.description).toMatch(/other than latest/i);
     expect(create.inputSchema.properties.body.properties.version.description).toMatch(/other than latest/i);
     expect(create.description).toMatch(/verify.*tag/i);
+    expect(create.description).toMatch(/port_value.*internal listening port/i);
+    expect(create.inputSchema.properties.body.properties.port_value.description).toMatch(/internal container listening port/i);
     const resources = await send(rpc('resources/list')).set('Authorization', admin).expect(200);
     expect(resources.body.result.resources.map((item) => item.uri)).toEqual(expect.arrayContaining(['saashup://docs/management', 'saashup://docs/openapi']));
     const guide = await send(rpc('resources/read', { uri: 'saashup://docs/management' })).set('Authorization', admin).expect(200);
     expect(guide.body.result.contents[0].text).toContain('post_restart');
     expect(guide.body.result.contents[0].text).toMatch(/other than `latest`/i);
     expect(guide.body.result.contents[0].text).toMatch(/do not invent a tag/i);
+    expect(guide.body.result.contents[0].text).toMatch(/port_value.*internal container listening port/i);
     const localGuide = await send(rpc('resources/read', { uri: 'saashup://docs/local-deploy' })).set('Authorization', admin).expect(200);
     expect(localGuide.body.result.contents[0].text).toContain('Forgejo');
     const spec = await send(rpc('resources/read', { uri: 'saashup://docs/openapi' })).set('Authorization', admin).expect(200);
@@ -87,6 +92,12 @@ describe('MCP endpoint', () => {
     const publisher = await send(rpc('resources/read', { uri: 'saashup://scripts/local-forge-publish.cjs' })).set('Authorization', admin).expect(200);
     expect(publisher.body.result.contents[0].text).toContain('FORGEJO_TOKEN');
     await send(rpc('prompts/get', { name: 'deploy_to_saashup' })).set('Authorization', owner).expect(403);
+  });
+  it('forwards the internal web port in an enrollment request', async () => {
+    const body = { enroll_request: true, image: 'nginx', version: '1.27', port_value: '80', traefik: true };
+    const response = await send(rpc('tools/call', { name: 'post_create', arguments: { body } })).set('Authorization', `Bearer ${await token()}`).expect(200);
+    expect(response.body.result.isError).toBe(false);
+    expect(JSON.parse(JSON.parse(response.body.result.content[0].text).body)).toEqual(body);
   });
   it('forwards project publishing to the local publisher and reports failures', async () => {
     const auth = `Bearer ${await token()}`;

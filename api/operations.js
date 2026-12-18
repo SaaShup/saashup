@@ -1,3 +1,5 @@
+const { resolveEnrollmentProfile } = require('../lib/enrollment-profile');
+
 function registerOperationRoutes(app, {
   paymentGuard,
   paymentInventory,
@@ -136,6 +138,29 @@ function registerOperationRoutes(app, {
   async function createHandler(req, res) {
     if (oidcAuth.enabled && !authorization.isAdmin(req) && ![true, "true"].includes(req.body.order_request) && ![true, "true"].includes(req.body.enroll_request)) {
       return res.status(403).json({ detail: "Administrator access required" });
+    }
+    const enrolling = req.body.enroll_request === true || req.body.enroll_request === 'true';
+    if (enrolling && (req.body.order_request === true || req.body.order_request === 'true')) return res.status(400).json({ code: 'invalid_creation_mode', detail: 'Choose either order or enrollment' });
+    if (enrolling && !(canCreatePublicImage?.(req) || isAdminAllowed?.(req))) return res.status(403).json({ code: 'public_image_disabled', detail: 'Only administrators can create or enroll images.' });
+    if (enrolling && bindPayloadsFromForm(req.body).length) return res.status(400).json({ code: 'bind_mount_not_allowed', detail: 'Bind mounts are not allowed for enrollment. Use a named Docker volume like flowg-data:/data.' });
+    if (enrolling) {
+      let resolved;
+      try { resolved = resolveEnrollmentProfile(selectedProfileConfig, req.body.profile || req.body.config_profile); }
+      catch (error) { return res.status(error.status || 500).json({ code: error.code, detail: error.message, ...(error.profiles && { profiles: error.profiles }) }); }
+      req.body.profile = req.body.config_profile = resolved.name;
+      if (req.body.traefik !== false && req.body.traefik !== 'false') {
+        const raw = String(req.body.dns_name || req.body.instance || '').trim();
+        const domain = String(resolved.config.domain || '').trim().replace(/^\.+|\.+$/g, '');
+        if (raw) {
+          let hostname, suffix;
+          try { const url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`); hostname = url.hostname; suffix = `${url.pathname === '/' ? '' : url.pathname}${url.search}${url.hash}`; }
+          catch { return res.status(400).json({ code: 'enrollment_dns_invalid', detail: 'Enter a valid DNS name.' }); }
+          if (!hostname.includes('.')) {
+            if (!domain) return res.status(400).json({ code: 'enrollment_domain_required', detail: 'The selected profile needs a domain for this instance.' });
+            req.body.dns_name = `${hostname}.${domain}${suffix}`;
+          }
+        }
+      }
     }
     let data = selectedProfileConfig(req.body);
     if (oidcAuth.enabled && !authorization.isAdmin(req)) {

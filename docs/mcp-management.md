@@ -10,6 +10,10 @@ The external `/mcp` endpoint requires an administrator's bearer token and enforc
 
 ## Create and operate containers
 
+Before enrollment, use `get_config` to identify available profiles. Automatically select the sole available profile; if multiple are available, ask the administrator to choose; if none exist, request configuration. Include the chosen `profile` in `post_create`. SaaShup derives the DNS name from that profile’s domain when none is supplied.
+
+For a web application enrollment, provide `body.port_value` as the application’s **internal container listening port**, for example `"80"` for the standard nginx image. Traefik routes to the first port; this is not the public host port. Consult the specific image version’s documentation or configuration, and ask the user if the listening port is unknown. A Dockerfile `EXPOSE` entry is a hint, not proof that the application actually listens there.
+
 Enrollment requires an explicit image version tag other than `latest`. Untagged images default to `latest` and must not be used for enrollment. Find and verify a published version tag in the registry, or ask the user for one; do not invent a tag. Use `get_registry_lookup` to check a candidate image reference.
 
 - To order a container from an existing enabled template, call `post_create` with `body.order_request: true`, `body.order_template`, `body.instance`, and, if needed, `body.profile` and `body.dns_name`. The saved template supplies the image and version. Orders cannot specify mounts, and order templates containing mounts are rejected. Set `body.wait: true` when a completion result is needed.

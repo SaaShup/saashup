@@ -1636,11 +1636,11 @@ function renderWorkflow() {
 
 function updateImportProfileOptions() {
   if (!importProfileSelect) return;
-
-  const profileNames = knownProfileNames();
-  const names = profileNames.length ? profileNames : [""];
-  importProfileSelect.replaceChildren(...names.map((name) => new Option(profileLabel(name), name)));
-  importProfileSelect.value = names.includes(currentConfigProfile) ? currentConfigProfile : names[0] || "";
+  const names = knownProfileNames();
+  const previous = importProfileSelect.value;
+  importProfileSelect.replaceChildren(...(names.length > 1 ? [new Option('Select a profile', '')] : []), ...names.map(name => new Option(profileLabel(name), name)));
+  importProfileSelect.value = names.length === 1 ? names[0] : (names.includes(previous) ? previous : '');
+  document.getElementById('enrollProfileField')?.classList.toggle('hidden', names.length <= 1);
 }
 
 function syncTemplateActions() {
@@ -4726,13 +4726,14 @@ function updateEnrollSubmitState({ notify = true } = {}) {
     ? validateEnrollComposeText(dockerComposeInput?.value || "", { notify })
     : validateEnrollRunText(dockerRunInput?.value || "", { notify });
   const available = !enrollmentLimit.reached;
-  if (submitBtn) submitBtn.disabled = !valid || !available;
+  const profileSelected = knownProfileNames().length === 1 || (knownProfileNames().length > 1 && Boolean(importProfileSelect?.value));
+  if (submitBtn) submitBtn.disabled = !valid || !available || !profileSelected;
   if (dockerRunInput) dockerRunInput.disabled = !available;
   if (dockerComposeInput) dockerComposeInput.disabled = !available;
   importTabButtons.forEach((button) => {
     button.disabled = !available;
   });
-  return valid && available;
+  return valid && available && profileSelected;
 }
 
 function setEnrollCheckingImage(checking) {
@@ -4780,8 +4781,9 @@ async function refreshEnrollLimit({ showLoading = true, updateNotice = true } = 
 
 function applyEnrollProfileSelection() {
   if (!isEnrollPage || !importProfileSelect) return;
-  applyProfileToFields(importProfileSelect.value || currentConfigProfile, { syncNetwork: false });
+  if (importProfileSelect.value) applyProfileToFields(importProfileSelect.value, { syncNetwork: false });
   refreshEnrollLimit();
+  updateEnrollSubmitState({ notify: false });
 }
 
 function configureEnrollDefaultConfig() {
@@ -4791,8 +4793,7 @@ function configureEnrollDefaultConfig() {
   const profileName = (Object.hasOwn(knownProfileEntries(), sessionProfile) ? sessionProfile : "")
     || visibleConfigProfileName();
   updateImportProfileOptions();
-  if (importProfileSelect) importProfileSelect.value = profileName;
-  if (profileName && currentConfigProfile !== profileName) applyProfileToFields(profileName, { syncNetwork: false });
+  if (profileName && knownProfileNames().length === 1 && currentConfigProfile !== profileName) applyProfileToFields(profileName, { syncNetwork: false });
 
   if (!profileName) {
     hideEnrollLoading();
@@ -7172,6 +7173,11 @@ async function submitAction(config, submitter) {
   restoreBindReadOnly();
   const credentials = selectedProfileCredentials();
   let createdInstanceFqdn = "";
+
+  if (isEnrollPage && knownProfileNames().length > 1 && !importProfileSelect?.value) {
+    setNotice("Select a profile before enrolling the image.", "error", false);
+    return;
+  }
 
   if (isEnrollPage && !canCreatePublicImage()) {
     hidePublicImageForm();

@@ -1,3 +1,4 @@
+const { resolveEnrollmentProfile } = require('../lib/enrollment-profile');
 const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
@@ -234,13 +235,16 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
       const ports = settings.ports;
       const volumes = settings.volumes;
       if (ports.length !== 1) return res.status(422).json({ error: 'The application port could not be determined. Enroll the image manually with its web port.' });
-      const config = selectedProfileConfig({});
+      let resolved;
+      try { resolved = resolveEnrollmentProfile(selectedProfileConfig, req.body?.profile); }
+      catch (error) { return res.status(error.status || 500).json({ error: error.message, code: error.code, ...(error.profiles && { profiles: error.profiles }) }); }
+      const config = resolved.config;
       const domain = String(config.domain || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
       const instance = metadata.name.replace(/[._]+/g, '-');
       if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(instance) || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]+$/i.test(domain)) return res.status(422).json({ error: 'A valid application name and configured domain are required for enrollment.' });
       const image = `${publisherImagePrefix}/${metadata.name}`;
       if (build.image !== `${image}:${build.version}`) return res.status(409).json({ error: 'The published image does not match the release.' });
-      const body = { enroll_request: true, image, version: build.version, template_name: metadata.name, instance, dns_name: `${instance}.${domain}`, port_value: String(ports[0]), volume_source: volumes, volume_name: volumes.map((_volume, index) => `${instance}-data${index ? `-${index + 1}` : ''}`), max_instances: '1', traefik: true, wait: true };
+      const body = { enroll_request: true, profile: resolved.name, image, version: build.version, template_name: metadata.name, instance, dns_name: `${instance}.${domain}`, port_value: String(ports[0]), volume_source: volumes, volume_name: volumes.map((_volume, index) => `${instance}-data${index ? `-${index + 1}` : ''}`), max_instances: '1', traefik: true, wait: true };
       activeEnrollments.add(req.params.id); ownsEnrollment = true;
       metadata.enrollment = { status: 'running', version: build.version, instance, dnsName: body.dns_name };
       await saveMetadata(dir, metadata);
