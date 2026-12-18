@@ -655,6 +655,11 @@ describe("server helpers", () => {
     ]);
     expect(registryWebhookEvents({ repository: { repo_name: "saashup/app" } })).toEqual([]);
     expect(registryWebhookEvents({ push_data: { tag: "1.0.0" } })).toEqual([]);
+    const packageEvent = { action: 'created', package: { type: 'container', owner: { login: 'saashup-publisher' }, name: 'lav', version: 'v1.1.0', html_url: 'https://c3.paashup.cloud/forge/saashup-publisher/-/packages/container/lav/v1.1.0' } };
+    expect(registryWebhookEvents(packageEvent)).toEqual([{ image: 'c3.paashup.cloud/saashup-publisher/lav', tag: 'v1.1.0' }]);
+    expect(registryWebhookEvents({ ...packageEvent, action: 'deleted' })).toEqual([]);
+    expect(registryWebhookEvents({ ...packageEvent, package: { ...packageEvent.package, type: 'npm' } })).toEqual([]);
+    expect(registryWebhookEvents({ ...packageEvent, package: { ...packageEvent.package, html_url: 'invalid' } })).toEqual([]);
   });
 
   test("rejects registry webhooks when no template secret matches", () => {

@@ -303,7 +303,7 @@ async function finishProjectEnrollment(initial) {
     const enrollment = project.enrollment;
     if (enrollment?.status === 'complete') {
       retryProjectRepository.classList.add('hidden');
-      projectStatus(`Image enrolled and instance created: ${enrollment.dnsName}.`, 6);
+      projectStatus(`Image enrolled and instance created: ${enrollment.dnsName}.${enrollment.webhook === 'failed' ? ' Automatic Forgejo updates could not be configured.' : ''}`, 6);
       projectGitAdvice.classList.remove('hidden');
       return;
     }
@@ -319,9 +319,10 @@ async function finishProjectEnrollment(initial) {
 async function prepareProjectRepository() {
   if (!projectRepositoryReady) {
     projectStatus('Upload checked. Preparing the Forgejo repository…', 1);
-    const response = await fetch(`/assistant/projects/${encodeURIComponent(stagedProject.id)}/repository`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const response = await fetch(`/assistant/projects/${encodeURIComponent(stagedProject.id)}/repository`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: stagedProject.profile || '' }) });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Unable to prepare repository.');
+    stagedProject.deployment = result.deployment;
     projectRepositoryReady = true;
   }
   projectStatus('Repository ready. Committing your project files…', 2);
@@ -334,8 +335,17 @@ async function prepareProjectRepository() {
   const build = await buildResponse.json();
   if (!buildResponse.ok) throw new Error(build.error || 'Unable to start the build.');
   await pollProjectBuild();
-  await finishProjectRelease();
-  await finishProjectEnrollment();
+  const released = await finishProjectRelease();
+  await finishProjectDeployment(released);
+}
+async function finishProjectDeployment(project) {
+  if ((project?.deployment || stagedProject.deployment)?.mode === 'update') {
+    retryProjectRepository.classList.add('hidden');
+    projectStatus(`Image ${project.release?.version || ''} published. Forgejo will notify SaaShup to upgrade existing instances.`, 6);
+    projectGitAdvice.classList.remove('hidden');
+    return;
+  }
+  await finishProjectEnrollment(project);
 }
 retryProjectRepository.addEventListener('click', async () => {
   if (!stagedProject || projectUploading) return;
@@ -381,12 +391,12 @@ void accountReady.then(async email => {
     const response = await fetch(`/assistant/projects/${encodeURIComponent(id)}/status`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     if (!response.ok) { sessionStorage.removeItem(projectProgressKey); return; }
     const project = await response.json();
-    stagedProject = { id, name: project.name, preparation: project.preparation, profile: sessionStorage.getItem(`${projectProgressKey}:profile`) || "" };
+    stagedProject = { id, name: project.name, preparation: project.preparation, deployment: project.deployment, profile: sessionStorage.getItem(`${projectProgressKey}:profile`) || "" };
     projectRepositoryReady = Boolean(project.repositoryReady);
     projectProgressDialog.showModal();
     if (project.build?.status === 'running' || project.build?.status === 'complete') {
       projectBusy(true);
-      try { const status = await pollProjectBuild(); if (['failed', 'interrupted'].includes(status.release?.status)) throw new Error(status.release.error || 'Release failed.'); const released = await finishProjectRelease(status); await finishProjectEnrollment(released); } finally { projectBusy(false); }
+      try { const status = await pollProjectBuild(); if (['failed', 'interrupted'].includes(status.release?.status)) throw new Error(status.release.error || 'Release failed.'); const released = await finishProjectRelease(status); await finishProjectDeployment(released); } finally { projectBusy(false); }
     } else {
       projectBusy(false);
       retryProjectRepository.classList.remove('hidden');

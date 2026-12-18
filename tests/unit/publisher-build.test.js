@@ -18,7 +18,27 @@ test('builds the exact committed revision and publishes a versioned image', asyn
   expect(calls.find(call => call.args.includes('checkout')).args).toContain(sha);
   expect(calls.find(call => call.command === 'docker' && call.args[0] === 'build').args).toContain(`org.opencontainers.image.revision=${sha}`);
   expect(calls.find(call => call.args[0] === 'login').options.input).toBe('secret\n');
-  expect(calls.at(-1).args).toEqual(['push', result.image]);
+  expect(calls.at(-2).args).toEqual(['push', result.image]);
+  expect(calls.at(-1).args).toEqual(['image', 'rm', result.image]);
+});
+test('keeps build success when local cleanup fails and skips cleanup when push fails', async () => {
+  const sha = 'a'.repeat(40);
+  const fetchImpl = () => vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ private: true, has_actions: false }) }).mockResolvedValueOnce({ status: 404 });
+  const runner = failing => vi.fn(async (_command, args) => {
+    if (args[0] === 'clone') { fs.writeFileSync(path.join(args.at(-1), 'Dockerfile'), 'FROM scratch'); fs.writeFileSync(path.join(args.at(-1), '.dockerignore'), '.git'); }
+    if (args[0] === 'image' && args[1] === 'inspect') return '{}';
+    if (args[0] === failing || (failing === 'rm' && args[0] === 'image' && args[1] === 'rm')) throw new Error('docker failure');
+    return '';
+  });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const cleanupFailure = runner('rm');
+    await expect(buildProject({ name: 'my-app', commit: sha, token: 'secret', fetchImpl: fetchImpl(), run: cleanupFailure })).resolves.toMatchObject({ version: 'v1.0.0' });
+    expect(warn).toHaveBeenCalledOnce();
+    const pushFailure = runner('push');
+    await expect(buildProject({ name: 'my-app', commit: sha, token: 'secret', fetchImpl: fetchImpl(), run: pushFailure })).rejects.toThrow('docker failure');
+    expect(pushFailure.mock.calls.some(([, args]) => args[0] === 'image' && args[1] === 'rm')).toBe(false);
+  } finally { warn.mockRestore(); }
 });
 test('does not overwrite an existing version or build from an unsafe repository', async () => {
   const sha = 'a'.repeat(40), run = vi.fn().mockResolvedValue('');

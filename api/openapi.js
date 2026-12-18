@@ -52,13 +52,13 @@ route('post', '/assistant/ai/chat', 'Stream an assistant response', { tag: 'Page
 route('post', '/assistant/ai/pending', 'List proposed assistant actions', { tag: 'Pages', session: true, note: 'Requires a same-origin browser session.' });
 route('post', '/assistant/ai/action', 'Confirm or cancel a proposed assistant action', { tag: 'Pages', session: true, body: object, note: 'Requires a same-origin browser session and an unexpired action proposal.' });
 for (const path of ['/assistant/ai/config', '/assistant/ai/usage', '/assistant/ai/chat', '/assistant/ai/pending', '/assistant/ai/action']) paths[path].post.security = [{ SessionCookie: [] }];
-route('post', '/assistant/projects/upload', 'Upload a project ZIP', { tag: 'Pages', admin: true, params: [{ name: 'name', in: 'query', required: true, schema: string }], status: '201', note: 'Requires a same-origin administrator browser session. ZIP uploads are limited to 50 MB.', errors: ['400', '401', '403', '413', '415'] });
+route('post', '/assistant/projects/upload', 'Upload a project ZIP', { tag: 'Pages', admin: true, params: [{ name: 'name', in: 'query', required: true, schema: string }], status: '201', note: 'Requires an administrator bearer token or a same-origin administrator browser session. ZIP uploads are limited to 50 MiB.', errors: ['400', '401', '403', '413', '415'] });
 paths['/assistant/projects/upload'].post.requestBody = { required: true, content: { 'application/zip': { schema: { type: 'string', format: 'binary' } } } };
-paths['/assistant/projects/upload'].post.security = [{ SessionCookie: [] }];
+paths['/assistant/projects/upload'].post.security = [{ SessionCookie: [] }, { KeycloakBearer: [] }];
 for (const [action, summary] of [['repository', 'Create or reuse the project repository'], ['commit', 'Commit project files'], ['build', 'Build the project image'], ['release', 'Publish the project release'], ['enroll', 'Enroll the project image and create an instance'], ['status', 'Get project deployment status']]) {
   const path = `/assistant/projects/{id}/${action}`;
-  route('post', path, summary, { tag: 'Pages', admin: true, note: 'Requires a same-origin administrator browser session and a project owned by the signed-in user.', errors: ['401', '403', '404', '409'] });
-  paths[path].post.security = [{ SessionCookie: [] }];
+  route('post', path, summary, { tag: 'Pages', admin: true, note: 'Requires an administrator bearer token or same-origin administrator browser session and a project owned by the signed-in user.', errors: ['401', '403', '404', '409'] });
+  paths[path].post.security = [{ SessionCookie: [] }, { KeycloakBearer: [] }];
 }
 route('get', '/admin/assistant-settings', 'Get assistant configuration status', { tag: 'Pages', admin: true });
 route('get', '/admin/publisher-status', 'Get publisher provisioning status', { tag: 'Pages', admin: true });

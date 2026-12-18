@@ -68,12 +68,29 @@ async function extractProject(buffer, destination) {
   });
 }
 
-function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPath, publisherSecret = '', publisherUrl = 'http://127.0.0.1:18888', publisherImagePrefix = '127.0.0.1:3003/integration-publisher', uploadLogger = console, getPublisher = () => ({ publisherSecret, publisherUrl, publisherImagePrefix }), fetchImpl = fetch, selectedProfileConfig, guardedCreate }) {
+function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, webhookBaseUrl = publicBaseUrl, dataPath, publisherSecret = '', publisherUrl = 'http://127.0.0.1:18888', publisherImagePrefix = '127.0.0.1:3003/integration-publisher', uploadLogger = console, getPublisher = () => ({ publisherSecret, publisherUrl, publisherImagePrefix }), fetchImpl = fetch, selectedProfileConfig, guardedCreate, templatesForRequest }) {
   const root = path.join(dataPath, 'project-uploads');
   const raw = express.raw({ type: 'application/zip', limit: MAX_ZIP_BYTES });
   const activeBuilds = new Set();
   const activeReleases = new Set();
   const activeEnrollments = new Set();
+  async function configureProjectWebhook(req, name, profile, template) {
+    const secret = String(template.registry_webhook_secret || template.dockerhub_webhook_secret || '');
+    if (!secret || !webhookBaseUrl) throw new Error('The template webhook is not configured.');
+    const { publisherSecret, publisherUrl } = getPublisher();
+    const url = `${webhookBaseUrl.replace(/\/+$/, '')}/registry-webhook/${encodeURIComponent(profile)}/${encodeURIComponent(name)}/${encodeURIComponent(secret)}?delay=5s`;
+    const response = await fetchImpl(`${publisherUrl}/webhook`, { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/json' }, body: JSON.stringify({ name, version: template.version, url }), signal: AbortSignal.timeout(30000) });
+    if (!response.ok) throw new Error('Could not configure the Forgejo webhook.');
+  }
+  function authorizeProjectRequest(req, res) {
+    if (!req.authUser?.email) { res.status(401).json({ error: 'Authentication is required.' }); return false; }
+    if (req.bearerAuthenticated) {
+      if (req.get('origin')) { res.status(403).json({ error: 'Browser origins are not supported for bearer requests.' }); return false; }
+      return true;
+    }
+    if (!publicBaseUrl || req.get('origin') !== publicBaseUrl || req.get('sec-fetch-site') !== 'same-origin') { res.status(403).json({ error: 'Same-origin request required.' }); return false; }
+    return true;
+  }
   async function saveMetadata(dir, metadata) {
     const temp = path.join(dir, `.metadata-${crypto.randomUUID()}.tmp`);
     try { await fsp.writeFile(temp, JSON.stringify(metadata), { mode: 0o600, flag: 'wx' }); await fsp.rename(temp, path.join(dir, 'metadata.json')); }
@@ -81,8 +98,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
   }
   async function projectForRequest(req, res) {
     res.set('Cache-Control', 'no-store');
-    if (!req.authUser?.email || req.bearerAuthenticated) { res.status(401).json({ error: 'A browser session is required.' }); return null; }
-    if (!publicBaseUrl || req.get('origin') !== publicBaseUrl || req.get('sec-fetch-site') !== 'same-origin') { res.status(403).json({ error: 'Same-origin request required.' }); return null; }
+    if (!authorizeProjectRequest(req, res)) return null;
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(req.params.id)) { res.status(404).json({ error: 'Project upload not found.' }); return null; }
     const dir = path.join(root, req.params.id);
     let metadata;
@@ -94,8 +110,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
   }
   app.post('/assistant/projects/upload', authorization.requireProtectedAdmin, (req, res, next) => {
     res.set('Cache-Control', 'no-store');
-    if (!req.authUser?.email || req.bearerAuthenticated) return res.status(401).json({ error: 'A browser session is required.' });
-    if (!publicBaseUrl || req.get('origin') !== publicBaseUrl || req.get('sec-fetch-site') !== 'same-origin') return res.status(403).json({ error: 'Same-origin request required.' });
+    if (!authorizeProjectRequest(req, res)) return;
     if (!req.is('application/zip')) return res.status(415).json({ error: 'Upload a ZIP file.' });
     if (typeof req.query.name !== 'string' || req.query.name.length > 100 || !/^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$/.test(req.query.name)) return res.status(400).json({ error: 'Use a lowercase name with letters, numbers, dots, hyphens or underscores between words.' });
     next();
@@ -140,8 +155,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
   app.post('/assistant/projects/:id/repository', authorization.requireProtectedAdmin, async (req, res) => {
     const { publisherSecret, publisherUrl, publisherImagePrefix } = getPublisher();
     res.set('Cache-Control', 'no-store');
-    if (!req.authUser?.email || req.bearerAuthenticated) return res.status(401).json({ error: 'A browser session is required.' });
-    if (!publicBaseUrl || req.get('origin') !== publicBaseUrl || req.get('sec-fetch-site') !== 'same-origin') return res.status(403).json({ error: 'Same-origin request required.' });
+    if (!authorizeProjectRequest(req, res)) return;
     if (!publisherSecret) return res.status(503).json({ error: 'Publishing is waiting for PaaShup, Forgejo, or the publisher to become available.' });
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(req.params.id)) return res.status(404).json({ error: 'Project upload not found.' });
     const metadataPath = path.join(root, req.params.id, 'metadata.json');
@@ -150,6 +164,11 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
     catch { return res.status(404).json({ error: 'Project upload not found.' }); }
     const owner = crypto.createHash('sha256').update(req.authUser.email.trim().toLowerCase()).digest('hex');
     if (metadata.owner !== owner) return res.status(404).json({ error: 'Project upload not found.' });
+    let resolved;
+    if (templatesForRequest && selectedProfileConfig) {
+      try { resolved = resolveEnrollmentProfile(selectedProfileConfig, req.body?.profile); }
+      catch (error) { return res.status(error.status || 500).json({ error: error.message, code: error.code, ...(error.profiles && { profiles: error.profiles }) }); }
+    }
     try {
       const response = await fetchImpl(`${publisherUrl}/repository`, { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: metadata.name }), signal: AbortSignal.timeout(30000) });
       let payload;
@@ -157,15 +176,24 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
       if (!response.ok) return res.status([400, 409].includes(response.status) ? response.status : 502).json({ error: [400, 409].includes(response.status) ? String(payload.detail || 'Repository request failed.') : 'Could not prepare the Forgejo repository.' });
       if (payload.name !== metadata.name || typeof payload.created !== 'boolean') return res.status(502).json({ error: 'Forgejo returned an invalid response.' });
       metadata.repository = { name: payload.name };
+      if (resolved) {
+        const templates = await templatesForRequest(req, resolved.name, { ownerOnly: false });
+        const template = templates[metadata.name];
+        if (template) {
+          if (template.image !== `${publisherImagePrefix}/${metadata.name}`) return res.status(409).json({ error: 'An existing template with this name uses a different image.' });
+          if (template.status && template.status !== 'ready') return res.status(409).json({ error: 'The existing enrollment is not ready. Check its status before publishing an update.' });
+          await configureProjectWebhook(req, metadata.name, resolved.name, template);
+          metadata.deployment = { mode: 'update', profile: resolved.name };
+        } else metadata.deployment = { mode: 'new', profile: resolved.name };
+      }
       await saveMetadata(path.join(root, req.params.id), metadata);
-      return res.json({ name: payload.name, created: payload.created });
+      return res.json({ name: payload.name, created: payload.created, ...(metadata.deployment && { deployment: metadata.deployment }) });
     } catch { return res.status(502).json({ error: 'Could not prepare the Forgejo repository. Please retry.' }); }
   });
   app.post('/assistant/projects/:id/commit', authorization.requireProtectedAdmin, async (req, res) => {
     const { publisherSecret, publisherUrl, publisherImagePrefix } = getPublisher();
     res.set('Cache-Control', 'no-store');
-    if (!req.authUser?.email || req.bearerAuthenticated) return res.status(401).json({ error: 'A browser session is required.' });
-    if (!publicBaseUrl || req.get('origin') !== publicBaseUrl || req.get('sec-fetch-site') !== 'same-origin') return res.status(403).json({ error: 'Same-origin request required.' });
+    if (!authorizeProjectRequest(req, res)) return;
     if (!publisherSecret) return res.status(503).json({ error: 'Publishing is waiting for PaaShup, Forgejo, or the publisher to become available.' });
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(req.params.id)) return res.status(404).json({ error: 'Project upload not found.' });
     const dir = path.join(root, req.params.id);
@@ -215,7 +243,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
     const enrolling = before[2] || activeEnrollments.has(req.params.id);
     if (enrolling && enrollment && enrollment.status !== 'running') enrollment = { status: 'running', instance: enrollment.instance };
     else if (enrollment?.status === 'running' && !enrolling) enrollment = { status: 'interrupted', error: 'Enrollment status is unknown after a restart. Check the enrollment page and instance list before trying again.' };
-    return res.json({ name: metadata.name, preparation: metadata.preparation, repositoryReady: Boolean(metadata.repository), commit: metadata.commit || null, build, release, enrollment });
+    return res.json({ name: metadata.name, preparation: metadata.preparation, repositoryReady: Boolean(metadata.repository), deployment: metadata.deployment || null, commit: metadata.commit || null, build, release, enrollment });
   });
   app.post('/assistant/projects/:id/enroll', authorization.requireProtectedAdmin, async (req, res) => {
     const { publisherSecret, publisherUrl, publisherImagePrefix } = getPublisher();
@@ -224,6 +252,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
       const project = await projectForRequest(req, res);
       if (!project) return;
       const { dir, metadata } = project;
+      if (metadata.deployment?.mode === 'update') return res.status(409).json({ error: 'The existing project is updated by its Forgejo webhook; do not create another instance.' });
       if (activeEnrollments.has(req.params.id)) return res.status(409).json({ error: 'Enrollment is already in progress.' });
       const build = metadata.build, release = metadata.release;
       if (build?.status !== 'complete' || release?.status !== 'complete' || release.commit !== metadata.commit || release.version !== build.version || build.commit !== metadata.commit) return res.status(409).json({ error: 'Publish the image and release before enrollment.' });
@@ -258,6 +287,14 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
           await guardedCreate(internalReq, internalRes);
           if (statusCode !== 200 || result?.status !== 'finished') throw new Error(result?.detail || 'Enrollment or instance creation failed. Check the enrollment page and instance list.');
           metadata.enrollment = { status: 'complete', version: build.version, instance, dnsName: body.dns_name };
+          if (templatesForRequest) {
+            try {
+              const templates = await templatesForRequest(req, resolved.name, { ownerOnly: false });
+              if (!templates[metadata.name]) throw new Error('Template not found.');
+              await configureProjectWebhook(req, metadata.name, resolved.name, templates[metadata.name]);
+              metadata.enrollment.webhook = 'configured';
+            } catch { metadata.enrollment.webhook = 'failed'; }
+          }
         } catch (error) { metadata.enrollment = { status: 'failed', version: build.version, instance, dnsName: body.dns_name, error: String(error.message || 'Enrollment failed.').slice(0, 500) }; }
         try { await saveMetadata(dir, metadata); } catch { /* Do not retry an uncertain create automatically. */ }
         finally { activeEnrollments.delete(req.params.id); }

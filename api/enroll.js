@@ -388,12 +388,36 @@ function createEnrollHelpers({
     });
   }
 
+  async function updateEnrollmentImageVersion(req, profile, image, version) {
+    const matches = template => imageNameFromRef(String(template?.image || '')) === imageNameFromRef(image)
+      && (!(template.config_profile || template.profile) || (template.config_profile || template.profile) === profile);
+    if (profileUsesPaaShupTemplates(profile)) {
+      const templates = await templatesForRequest(req, profile, { ownerOnly: false });
+      let workflows = await workflowsForRequest(req, profile);
+      let changed = false;
+      for (const [name, template] of Object.entries(templates)) {
+        if (!matches(template)) continue;
+        templates[name] = { ...template, version };
+        workflows = workflowsWithEnrollmentTemplate(workflows, profile, name, templates[name]);
+        changed = true;
+      }
+      if (changed) await syncTemplatesToPaaShupConfigContext(req, profile, templates, workflows);
+      return;
+    }
+    writeState(state => {
+      state.templates = plainObject(state.templates);
+      for (const template of Object.values(state.templates)) if (matches(template)) template.version = version;
+      return state;
+    });
+  }
+
   return {
       currentEnrollmentUsage,
       enrollmentTemplateDeleteUsage,
       recordEnrollment,
       templateNameFromEnrollmentData,
       updateEnrollmentInstanceStatus,
+      updateEnrollmentImageVersion,
       validateEnrollmentTemplate,
       normalizedEnrollImageName,
       imageTagFromRef,

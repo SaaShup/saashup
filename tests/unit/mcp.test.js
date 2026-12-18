@@ -22,6 +22,8 @@ describe('MCP endpoint', () => {
     app.get('/templates', (req, res) => res.json({ query: req.query }));
     app.post('/schema-fixture', (req, res) => res.json(req.body));
     app.post('/create', (req, res) => res.json(req.body));
+    app.post('/assistant/projects/upload', express.raw({ type: 'application/zip' }), (req, res) => res.status(201).json({ name: req.query.name, bytes: req.body.length, authorization: req.headers.authorization }));
+    app.post('/assistant/projects/:id/:action', (req, res) => res.json({ action: req.params.action, body: req.body, authorization: req.headers.authorization }));
     app.put('/enroll/template/:name', (req, res) => res.json({ name: req.params.name, body: req.body }));
     registerMcpRoutes(app, { oidcAuth: auth, adminAllowedEmails: ['admin@example.com'], isAdminAllowed: (req) => req.authUser?.email === 'admin@example.com', publisherSecret: 'test-secret' });
   });
@@ -120,6 +122,50 @@ describe('MCP endpoint', () => {
       const failed = await send(rpc('tools/call', { name: 'publish_project', arguments: payload })).set('Authorization', auth).expect(200);
       expect(failed.body.result).toMatchObject({ isError: true, content: [{ type: 'text', text: 'Publishing failed: publisher offline' }] });
     } finally { fetchMock.mockRestore(); }
+  });
+  it('uploads ZIP bytes and forwards deployment stages with the caller bearer token', async () => {
+    const auth = `Bearer ${await token()}`;
+    const call = (name, args) => send(rpc('tools/call', { name, arguments: args })).set('Authorization', auth);
+    const upload = await call('upload_project_zip', { name: 'demo', zip_base64: Buffer.from('archive').toString('base64') }).expect(200);
+    const result = JSON.parse(upload.body.result.content[0].text);
+    expect(result.status).toBe(201);
+    expect(JSON.parse(result.body)).toEqual({ name: 'demo', bytes: 7, authorization: auth });
+    const step = await call('project_deployment', { project_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', action: 'enroll', profile: 'production' }).expect(200);
+    expect(JSON.parse(JSON.parse(step.body.result.content[0].text).body)).toEqual({ action: 'enroll', body: { profile: 'production' }, authorization: auth });
+    const invalid = await call('upload_project_zip', { name: 'demo', zip_base64: '!!!!' }).expect(200);
+    expect(invalid.body.result.isError).toBe(true);
+    await send(rpc('tools/call', { name: 'upload_project_zip', arguments: { name: 'demo', zip_base64: 'AAAA' } })).set('Authorization', `Bearer ${await token('user@example.com')}`).expect(403);
+  });
+  it('uses the real ZIP workflow with a verified OIDC bearer and protects project ownership', async () => {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const { registerProjectUploadRoutes } = require('../../api/project-upload');
+    const { createAuthorization } = require('../../lib/authorization');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-zip-'));
+    try {
+      const auth = createOidcAuth({ enabled: true, clientId: 'web', clientSecret: 'secret', issuerUrl: issuer, redirectUri: 'https://app.example/oidc/callback', bearerAudience: 'saashup-api' });
+      const isAdminAllowed = req => ['admin@example.com', 'other@example.com'].includes(req.authUser?.email);
+      const authorization = createAuthorization({ oidcAuth: auth, isAdminAllowed, adminAllowedEmails: ['admin@example.com', 'other@example.com'] });
+      const server = express();
+      server.use(express.json());
+      server.use(auth.attachUser);
+      registerProjectUploadRoutes(server, { authorization, publicBaseUrl: 'https://app.example', dataPath: dir });
+      registerMcpRoutes(server, { oidcAuth: auth, isAdminAllowed, adminAllowedEmails: ['admin@example.com', 'other@example.com'] });
+      const zip = fs.readFileSync(path.join(__dirname, '../integration/fixtures/assistant-rest-demo.zip'));
+      const rpcCall = (name, args, bearer) => request(server).post('/mcp').set('Accept', 'application/json, text/event-stream').set('Authorization', bearer).send(rpc('tools/call', { name, arguments: args }));
+      const bearer = `Bearer ${await token()}`;
+      const uploaded = await rpcCall('upload_project_zip', { name: 'demo', zip_base64: zip.toString('base64') }, bearer).expect(200);
+      const result = JSON.parse(uploaded.body.result.content[0].text);
+      expect(result.status).toBe(201);
+      const id = JSON.parse(result.body).id;
+      const status = await rpcCall('project_deployment', { project_id: id, action: 'status' }, bearer).expect(200);
+      expect(JSON.parse(JSON.parse(status.body.result.content[0].text).body).name).toBe('demo');
+      const denied = await rpcCall('project_deployment', { project_id: id, action: 'status' }, `Bearer ${await token('other@example.com')}`).expect(200);
+      expect(JSON.parse(denied.body.result.content[0].text).status).toBe(404);
+      await request(server).post('/assistant/projects/upload?name=demo').set('Authorization', `Bearer ${await token('user@example.com')}`).set('Content-Type', 'application/zip').send(zip).expect(403);
+      await request(server).post('/assistant/projects/upload?name=demo').set('Authorization', bearer).set('Origin', 'https://evil.example').set('Content-Type', 'application/zip').send(zip).expect(403);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
   it('describes extensible OpenAPI body types when new API operations are added', async () => {
     const spec = require('../../api/openapi');

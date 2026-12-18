@@ -3952,6 +3952,9 @@ async function deleteEnrollTemplate(name) {
     }
     const result = await response.json().catch(() => ({}));
     await refreshEnrollLimit();
+    // The optimistic card update can refresh navigation before deletion has
+    // completed. Refresh again once the server has committed the deletion.
+    window.dispatchEvent(new Event('saashup:inventory-changed'));
     const archive = result.forge_archive;
     const archiveMessage = archive?.status === 'archived' ? ` Forgejo repository archived as ${archive.name}.`
       : archive?.status === 'rename_only' ? ` Forgejo repository renamed to ${archive.name}, but could not be archived.`

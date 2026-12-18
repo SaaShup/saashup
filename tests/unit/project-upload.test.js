@@ -236,6 +236,23 @@ describe('project ZIP upload', () => {
     expect(stored.repository).toEqual({ name: 'my-project' });
     expect(JSON.stringify(result.body)).not.toContain('internal-secret');
   });
+  it('configures a webhook before building updates and prevents duplicate enrollment', async () => {
+    const uploaded = await upload().send(valid()).expect(201);
+    const isolated = express(); isolated.use(express.json());
+    isolated.use((req, _res, next) => { req.authUser = { email: 'admin@example.com' }; next(); });
+    const templatesForRequest = vi.fn().mockResolvedValue({ 'my-project': { image: '127.0.0.1:3003/integration-publisher/my-project', version: 'v1.0.0', registry_webhook_secret: 'private-secret' } });
+    registerProjectUploadRoutes(isolated, { dataPath: dir, publicBaseUrl: 'https://app.example', selectedProfileConfig: () => ({ profiles: { primary: { saashup_visible: true, domain: 'example.test' } } }), templatesForRequest, guardedCreate, publisherSecret: 'internal-secret', publisherUrl: 'http://publisher.internal:18888', fetchImpl, authorization: { requireProtectedAdmin: (_req, _res, next) => next() } });
+    const post = suffix => request(isolated).post(`/assistant/projects/${uploaded.body.id}/${suffix}`).set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin');
+    const repository = await post('repository').send({ profile: 'primary' }).expect(200);
+    expect(repository.body.deployment).toEqual({ mode: 'update', profile: 'primary' });
+    expect(JSON.parse(fetchImpl.mock.calls[1][1].body).url).toBe('https://app.example/registry-webhook/primary/my-project/private-secret?delay=5s');
+    expect((await post('status').send({}).expect(200)).body.deployment.mode).toBe('update');
+    await post('enroll').send({ profile: 'primary' }).expect(409);
+    expect(guardedCreate).not.toHaveBeenCalled();
+    expect(JSON.stringify(repository.body)).not.toContain('private-secret');
+    templatesForRequest.mockResolvedValueOnce({ 'my-project': { image: '127.0.0.1:3003/integration-publisher/my-project', version: 'v1.0.0', status: 'failed' } });
+    await post('repository').send({ profile: 'primary' }).expect(409);
+  });
   it('commits only an owned project with a prepared repository and streams its files', async () => {
     const uploaded = await upload().send(valid()).expect(201);
     const endpoint = `/assistant/projects/${uploaded.body.id}`;
@@ -452,14 +469,16 @@ describe('project ZIP upload', () => {
     for (const endpoint of ['status', 'repository', 'commit', 'build', 'release', 'enroll']) {
       const call = () => request(isolated).post(`/assistant/projects/${id}/${endpoint}`).set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin');
       await call().expect(401);
-      await call().set('x-session', 'yes').set('x-bearer', 'yes').expect(401);
+      await call().set('x-session', 'yes').set('x-bearer', 'yes').expect(403);
       await call().set('x-session', 'yes').set('Origin', 'https://evil.example').expect(403);
       if (['repository', 'commit'].includes(endpoint)) await call().set('x-session', 'yes').expect(503);
       else await call().set('x-session', 'yes').expect(404);
     }
     const uploadCall = () => request(isolated).post('/assistant/projects/upload?name=demo').set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Content-Type', 'application/zip');
     await uploadCall().send(valid()).expect(401);
-    await uploadCall().set('x-session', 'yes').set('x-bearer', 'yes').send(valid()).expect(401);
+    await uploadCall().set('x-session', 'yes').set('x-bearer', 'yes').send(valid()).expect(403);
+    const bearerUpload = await request(isolated).post('/assistant/projects/upload?name=demo').set('x-session', 'yes').set('x-bearer', 'yes').set('Content-Type', 'application/zip').send(valid()).expect(201);
+    await request(isolated).post(`/assistant/projects/${bearerUpload.body.id}/status`).set('x-session', 'yes').set('x-bearer', 'yes').expect(200);
   });
   it('expires old uploads without deleting recent or unrelated directories', async () => {
     const root = path.join(dir, 'project-uploads'); fs.mkdirSync(root);

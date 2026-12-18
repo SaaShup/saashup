@@ -37,3 +37,45 @@ Read `saashup://docs/management` and inspect `get_session_user`, `get_templates`
 - **Existing template:** verify the template's image exactly matches the published image and identify all instances of that image in the selected profile. `post_recreate` upgrades *all* matching instances in the profile, not just one customer. Call it with `body.profile`, `image`, `version` and `wait: true`; only HTTP 200 with `status: finished` confirms that all matched containers became ready. If there are no matching containers, or any recreation fails, investigate and stop. Once the upgrade finishes, call `put_enroll_template_name` with the template name, profile and `{ "version": "<new version>" }` so future orders use the new version. If this update fails, report that existing instances were upgraded but the template still needs attention.
 
 Inspect `get_instances` after deployment and report the published version, repository and release, deployment result, and verified instance URLs or statuses. A timeout, an HTTP 202 response, or an incomplete inventory does not establish success. SaaShup readiness is based on its container checks; it is not an application-specific external health check.
+
+## ZIP projects from external MCP clients
+
+Administrators can use the same project upload workflow as the SaaShup Assistant.
+The project ZIP is limited to 50 MiB (and the existing extraction limits apply).
+MCP connections and the direct upload endpoint require an OIDC access token for
+an administrator; browser sessions still require same-origin requests. Project IDs
+are private to the administrator who uploaded them and expire after 24 hours.
+
+1. Transfer the original ZIP as standard base64 in `upload_project_zip`, with
+   `name` and `zip_base64`. The response contains the HTTP status and JSON body,
+   including `id` and `preparation`. Do not claim that preparation succeeded if
+   it says `needs_information`.
+2. Call `project_deployment` with `project_id` and each action in order:
+   `repository`, `commit`, `build`, `release`. Provide the selected `profile` to
+   `repository`; its `deployment.mode` distinguishes a new project from an update.
+   For a new project, call `enroll` after the release. For an update, do not call
+   `enroll`: the Forgejo package webhook requests the upgrade. After each asynchronous
+   action (`build`, `release`, `enroll`), poll `status` until that stage is
+   `complete` or `failed` before continuing. Pass `profile` to `enroll` when
+   multiple visible profiles exist; ask the user to select one. The final status
+   contains the same image, version, enrollment and DNS details as the Assistant.
+   If enrollment fails or is interrupted, inspect existing resources before retrying.
+
+If the client can access a local file but cannot attach binary data to MCP, it
+can base64-encode the ZIP locally and pass the result to `upload_project_zip`.
+Some client or proxy message limits may be lower than SaaShup's 50 MiB limit.
+Alternatively, use an HTTP-capable client to upload the file directly, then pass
+the returned project ID to the MCP client for the remaining steps:
+
+```sh
+curl --fail-with-body -X POST "$SAASHUP_URL/assistant/projects/upload?name=my-project" \
+  -H "Authorization: Bearer $SAASHUP_ACCESS_TOKEN" \
+  -H 'Content-Type: application/zip' --data-binary @project.zip
+```
+
+The bearer token must be an OIDC access token for the configured SaaShup audience;
+a browser cookie is not interchangeable. Do not paste tokens into conversations.
+If the AI client cannot access the ZIP bytes, run commands, or make HTTP requests,
+the user must transfer the ZIP or perform the direct upload with another client;
+MCP cannot read files on the user's device by itself. `publish_project` remains
+available for text-file projects and is unchanged.

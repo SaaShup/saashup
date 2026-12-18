@@ -10,6 +10,7 @@ const { commitProject } = require('./publisher-commit.cjs');
 const { receiveProject } = require('./publisher-tar.cjs');
 const { buildProject } = require('./publisher-build.cjs');
 const { releaseProject } = require('./publisher-release.cjs');
+const { ensureProjectWebhook } = require('./publisher-webhook.cjs');
 const key = process.env.PUBLISHER_SHARED_SECRET || '';
 const password = process.env.FORGEJO_PUBLISHER_PASSWORD || '';
 const configuredToken = process.env.FORGEJO_API_TOKEN || '';
@@ -74,8 +75,17 @@ http.createServer(async (req, res) => {
     draining = true;
     return reply(200, { status: 'draining' });
   }
-  if (req.method !== 'POST' || !['/publish', '/repository', '/commit', '/build', '/release', '/archive'].includes(url.pathname) || req.headers.authorization !== `Bearer ${key}`) return reply(403, { detail: 'Forbidden' });
+  if (req.method !== 'POST' || !['/publish', '/repository', '/commit', '/build', '/release', '/archive', '/webhook'].includes(url.pathname) || req.headers.authorization !== `Bearer ${key}`) return reply(403, { detail: 'Forbidden' });
   if (draining) return reply(503, { detail: 'Publisher is updating. Please retry.' });
+  if (url.pathname === '/webhook') {
+    try {
+      let body = '';
+      for await (const chunk of req) { body += chunk; if (Buffer.byteLength(body) > 4096) return reply(413, { detail: 'Request too large.' }); }
+      const input = JSON.parse(body);
+      if (!input || Object.keys(input).some(field => !['name', 'version', 'url'].includes(field))) return reply(400, { detail: 'Invalid request.' });
+      return reply(200, await ensureProjectWebhook({ ...input, token: await forgeToken(), baseUrl, username }));
+    } catch { return reply(502, { detail: 'Could not configure the Forgejo webhook.' }); }
+  }
   if (url.pathname === '/archive') {
     if (busy) return reply(409, { detail: 'A project operation is already in progress.' });
     busy = true;
