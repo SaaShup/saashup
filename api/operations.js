@@ -1,3 +1,4 @@
+const { traefikEnabled } = require('../lib/docker');
 const { resolveEnrollmentProfile } = require('../lib/enrollment-profile');
 
 function registerOperationRoutes(app, {
@@ -148,7 +149,7 @@ function registerOperationRoutes(app, {
       try { resolved = resolveEnrollmentProfile(selectedProfileConfig, req.body.profile || req.body.config_profile); }
       catch (error) { return res.status(error.status || 500).json({ code: error.code, detail: error.message, ...(error.profiles && { profiles: error.profiles }) }); }
       req.body.profile = req.body.config_profile = resolved.name;
-      if (req.body.traefik !== false && req.body.traefik !== 'false') {
+      if (traefikEnabled(req.body)) {
         const raw = String(req.body.dns_name || req.body.instance || '').trim();
         const domain = String(resolved.config.domain || '').trim().replace(/^\.+|\.+$/g, '');
         if (raw) {
