@@ -62,6 +62,10 @@ async function buildProject({ name, commit, token, fetchImpl = fetch, run = exec
     const settings = imageSettings(await run('docker', ['image', 'inspect', '--format', '{{json .Config}}', image], { env: dockerEnv }));
     await run('docker', ['login', registry, '--username', username, '--password-stdin'], { env: dockerEnv, input: `${token}\n` });
     await run('docker', ['push', image], { env: dockerEnv });
+    // Publishing succeeded; cleanup must not turn a published version into a
+    // failed build, since retrying would collide with the existing registry tag.
+    try { await run('docker', ['image', 'rm', image], { env: dockerEnv }); }
+    catch { console.warn(`Published image ${image}, but could not remove its local build copy.`); }
     return { name, version, image, commit, settings };
   } finally { fs.rmSync(work, { recursive: true, force: true }); fs.rmSync(dockerConfig, { recursive: true, force: true }); }
 }
