@@ -236,6 +236,23 @@ describe('project ZIP upload', () => {
     expect(stored.repository).toEqual({ name: 'my-project' });
     expect(JSON.stringify(result.body)).not.toContain('internal-secret');
   });
+  it('configures a webhook before building updates and prevents duplicate enrollment', async () => {
+    const uploaded = await upload().send(valid()).expect(201);
+    const isolated = express(); isolated.use(express.json());
+    isolated.use((req, _res, next) => { req.authUser = { email: 'admin@example.com' }; next(); });
+    const templatesForRequest = vi.fn().mockResolvedValue({ 'my-project': { image: '127.0.0.1:3003/integration-publisher/my-project', version: 'v1.0.0', registry_webhook_secret: 'private-secret' } });
+    registerProjectUploadRoutes(isolated, { dataPath: dir, publicBaseUrl: 'https://app.example', selectedProfileConfig: () => ({ profiles: { primary: { saashup_visible: true, domain: 'example.test' } } }), templatesForRequest, guardedCreate, publisherSecret: 'internal-secret', publisherUrl: 'http://publisher.internal:18888', fetchImpl, authorization: { requireProtectedAdmin: (_req, _res, next) => next() } });
+    const post = suffix => request(isolated).post(`/assistant/projects/${uploaded.body.id}/${suffix}`).set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin');
+    const repository = await post('repository').send({ profile: 'primary' }).expect(200);
+    expect(repository.body.deployment).toEqual({ mode: 'update', profile: 'primary' });
+    expect(JSON.parse(fetchImpl.mock.calls[1][1].body).url).toBe('https://app.example/registry-webhook/primary/my-project/private-secret?delay=5s');
+    expect((await post('status').send({}).expect(200)).body.deployment.mode).toBe('update');
+    await post('enroll').send({ profile: 'primary' }).expect(409);
+    expect(guardedCreate).not.toHaveBeenCalled();
+    expect(JSON.stringify(repository.body)).not.toContain('private-secret');
+    templatesForRequest.mockResolvedValueOnce({ 'my-project': { image: '127.0.0.1:3003/integration-publisher/my-project', version: 'v1.0.0', status: 'failed' } });
+    await post('repository').send({ profile: 'primary' }).expect(409);
+  });
   it('commits only an owned project with a prepared repository and streams its files', async () => {
     const uploaded = await upload().send(valid()).expect(201);
     const endpoint = `/assistant/projects/${uploaded.body.id}`;

@@ -2,7 +2,7 @@ const { test, expect } = require('@playwright/test');
 const path = require('node:path');
 const { withAssistantProvider } = require('./assistant-provider-test.cjs');
 
-async function runAssistantProject(page, provider) {
+async function runAssistantProject(page, provider, { update = true } = {}) {
   test.setTimeout(900_000);
   const name = `it-project-${Date.now().toString(36)}`;
   const profile = process.env.INTEGRATION_PROFILE || 'integration';
@@ -68,6 +68,8 @@ async function runAssistantProject(page, provider) {
 
 
   await withAssistantProvider(page, provider, async () => {
+  let cleanupNeeded = true;
+  try {
   await page.goto('/assistant');
   await page.getByRole('button', { name: 'Add project ZIP' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add a project' });
@@ -97,6 +99,7 @@ async function runAssistantProject(page, provider) {
   expect(project.enrollment).toMatchObject({ status: 'complete', version: 'v1.0.0', instance: name });
   await expect(progress).toContainText('Image enrolled and instance created', { timeout: 30_000 });
   await expect(progress).toContainText('use Git to update the repository');
+  await progress.getByRole('button', { name: 'Close' }).click();
 
   const basic = Buffer.from(`integration-admin:integration-only`).toString('base64');
   const release = await page.request.get(`${forgeUrl}/api/v1/repos/integration-publisher/${name}/releases/tags/v1.0.0`, { headers: { Authorization: `Basic ${basic}` } });
@@ -126,6 +129,50 @@ async function runAssistantProject(page, provider) {
       return response.ok() ? (await response.json()).greeting : `HTTP ${response.status()}`;
     } catch { return 'not ready'; }
   }, { timeout: 120_000, intervals: [2_000] }).toBe('Hello from your REST application!');
+  const expectAppVersion = async version => {
+    await expect.poll(async () => {
+      try {
+        const response = await page.request.get(`${traefik}/api/version`, { headers: { Host: project.enrollment.dnsName }, timeout: 5000 });
+        return response.ok() ? (await response.json()).version : `HTTP ${response.status()}`;
+      } catch { return 'not ready'; }
+    }, { timeout: 120_000, intervals: [2_000], message: `Running REST application should report version ${version}` }).toBe(version);
+  };
+  await expectAppVersion('1.0.0');
+
+  if (update) {
+  // Uploading a new project version publishes it and lets the
+  // Forgejo package event upgrade the existing instance, without enrolling twice.
+  expect(project.enrollment.webhook).toBe('configured');
+  await page.goto('/assistant');
+  await page.getByRole('button', { name: 'Add project ZIP' }).click();
+  const updateDialog = page.getByRole('dialog', { name: 'Add a project' });
+  await updateDialog.getByLabel('Name', { exact: true }).fill(name);
+  await updateDialog.getByLabel('Project ZIP').setInputFiles(path.join(__dirname, 'fixtures', 'assistant-rest-demo-volume-v2.zip'));
+  const updatedUpload = page.waitForResponse(response => response.url().includes('/assistant/projects/upload?') && response.request().method() === 'POST');
+  await updateDialog.getByRole('button', { name: 'Upload and deploy' }).click();
+  expect((await updatedUpload).status()).toBe(201);
+  await expect.poll(() => page.evaluate(() => sessionStorage.getItem('saashup-project-progress:admin@local.test')), { timeout: 15_000 }).toBeTruthy();
+  const updateId = await page.evaluate(() => sessionStorage.getItem('saashup-project-progress:admin@local.test'));
+  const updateProgress = page.getByRole('dialog', { name: 'Deploying your project' });
+  await expect(updateProgress).toContainText('Forgejo will notify SaaShup to upgrade existing instances', { timeout: 720_000 });
+  const updateStatus = await page.request.post(`/assistant/projects/${updateId}/status`, { headers: { Origin: new URL(page.url()).origin, 'Sec-Fetch-Site': 'same-origin' }, data: {} });
+  expect(await updateStatus.json()).toMatchObject({ deployment: { mode: 'update', profile }, build: { status: 'complete', version: 'v1.1.0' }, release: { status: 'complete', version: 'v1.1.0' }, enrollment: null });
+  await expect.poll(async () => {
+    const response = await page.request.get('/templates', { params: { profile } });
+    if (!response.ok()) return '';
+    return (await response.json())[name]?.version || '';
+  }, { timeout: 240_000, intervals: [2_000], message: 'Forgejo webhook should upgrade the existing instance and template' }).toBe('v1.1.0');
+  const instancesAfterUpgrade = await page.request.get(`${paashupUrl}/api/plugins/docker/containers/`, { params: { name, host_id: host.id } });
+  expect(instancesAfterUpgrade.ok()).toBeTruthy();
+  const instanceBody = await instancesAfterUpgrade.json();
+  const updatedInstances = (Array.isArray(instanceBody) ? instanceBody : instanceBody.results || []).filter(item => item.name === name);
+  expect(updatedInstances).toHaveLength(1);
+  const updatedImageId = updatedInstances[0].image?.id || updatedInstances[0].image;
+  const updatedImage = await page.request.get(`${paashupUrl}/api/plugins/docker/images/${updatedImageId}/`);
+  expect(updatedImage.ok()).toBeTruthy();
+  expect((await updatedImage.json()).version).toBe('v1.1.0');
+  await expectAppVersion('1.1.0');
+  }
 
   // The template must remain protected while the instance exists.
   const blocked = await page.request.delete(`/enroll/template/${encodeURIComponent(name)}`, { params: { profile } });
@@ -160,6 +207,14 @@ async function runAssistantProject(page, provider) {
     if (!response.ok()) throw new Error(`Template list failed: HTTP ${response.status()}`);
     return Object.hasOwn(await response.json(), name);
   }, { timeout: 60_000, intervals: [2_000], message: 'Template should disappear from SaaShup' }).toBe(false);
+  cleanupNeeded = false;
+  } finally {
+    // A failed assertion must not leave the test instance or template behind.
+    if (cleanupNeeded) {
+      await page.request.post('/delete', { data: { wait: 'true', profile, config_profile: profile, instance: `${name}.${domain}` }, timeout: 180_000 }).catch(() => {});
+      await page.request.delete(`/enroll/template/${encodeURIComponent(name)}`, { params: { profile }, timeout: 60_000 }).catch(() => {});
+    }
+  }
   });
 }
 

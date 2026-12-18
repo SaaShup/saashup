@@ -58,7 +58,7 @@ async function buildProject({ name, commit, token, fetchImpl = fetch, run = exec
     fs.rmSync(path.join(work, '.git'), { recursive: true, force: true });
     const image = `${registry}/${username}/${name}:${version}`;
     const dockerEnv = { ...process.env, DOCKER_CONFIG: dockerConfig };
-    await run('docker', ['build', '--label', `org.opencontainers.image.revision=${commit}`, '-t', image, '.'], { cwd: work, env: dockerEnv });
+    await run('docker', ['build', '--label', `org.opencontainers.image.revision=${commit}`, '--label', `org.opencontainers.image.source=${baseUrl}/${encodeURIComponent(username)}/${encodeURIComponent(name)}`, '-t', image, '.'], { cwd: work, env: dockerEnv });
     const settings = imageSettings(await run('docker', ['image', 'inspect', '--format', '{{json .Config}}', image], { env: dockerEnv }));
     await run('docker', ['login', registry, '--username', username, '--password-stdin'], { env: dockerEnv, input: `${token}\n` });
     await run('docker', ['push', image], { env: dockerEnv });

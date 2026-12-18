@@ -79,6 +79,18 @@ function createEnroll(overrides = {}) {
 }
 
 describe("api/enroll helpers", () => {
+  test('updates matching template versions in the correct profile and workflow', async () => {
+    let state = { templates: { app: { image: 'registry/app', config_profile: 'one', version: 'v1' }, other: { image: 'registry/app', config_profile: 'two', version: 'v1' } } };
+    const local = createEnroll({ writeState: fn => { state = fn(state); } });
+    await local.updateEnrollmentImageVersion({}, 'one', 'registry/app', 'v2');
+    expect(state.templates.app.version).toBe('v2');
+    expect(state.templates.other.version).toBe('v1');
+    const sync = vi.fn();
+    const shared = createEnroll({ profileUsesPaaShupTemplates: () => true, templatesForRequest: async () => ({ app: { image: 'registry/app', version: 'v1' } }), syncTemplatesToPaaShupConfigContext: sync });
+    await shared.updateEnrollmentImageVersion({}, 'one', 'registry/app', 'v2');
+    expect(sync.mock.calls[0][2].app.version).toBe('v2');
+    expect(sync.mock.calls[0][3]['one::templates'].steps[0].template_data.version).toBe('v2');
+  });
   test('enrollment usage includes valid monthly prices and ignores invalid stored prices', async () => {
     const helpers = createEnroll({
       selectedProfileConfig: () => ({ enrollment_limit: 5, payment_required: true }),

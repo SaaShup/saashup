@@ -49,6 +49,18 @@ function request(body = {}, profile = "prod", query = {}) {
 }
 
 describe("registry webhook route helper", () => {
+  test('updates the enrolled template after a successful upgrade', async () => {
+    const updateEnrollmentImageVersion = vi.fn().mockResolvedValue();
+    const { handler } = createRoute({ updateEnrollmentImageVersion });
+    const req = request();
+    await handler(req, response());
+    await vi.waitFor(() => expect(updateEnrollmentImageVersion).toHaveBeenCalledWith(req, 'prod', 'saashup/tile', 'v2.0.0'));
+    updateEnrollmentImageVersion.mockClear();
+    const failure = createRoute({ updateEnrollmentImageVersion, recreateContainers: vi.fn().mockResolvedValue(false) });
+    await failure.handler(request(), response());
+    await vi.waitFor(() => expect(failure.deps.recreateContainers).toHaveBeenCalled());
+    expect(updateEnrollmentImageVersion).not.toHaveBeenCalled();
+  });
   test("accepts immediately and processes the webhook only after the requested delay", async () => {
     vi.useFakeTimers();
     const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {});

@@ -110,6 +110,7 @@ services:
       FORGEJO__server__ROOT_URL: http://127.0.0.1:${INTEGRATION_FORGE_PORT:-3003}/forge/
       FORGEJO__session__COOKIE_SECURE: "false"
       FORGEJO__oauth2_client__USERNAME: userid
+      FORGEJO__webhook__ALLOWED_HOST_LIST: 127.0.0.1
       FORGEJO__service__ENABLE_INTERNAL_SIGNIN: "true"
       FORGEJO__service__ENABLE_BASIC_AUTHENTICATION: "true"
       FORGEJO__service__ALLOW_ONLY_EXTERNAL_REGISTRATION: "false"
@@ -263,6 +264,7 @@ services:
       SESSION_SECRET: integration-only
       PUBLIC_IMAGE: false
       FORGEJO_URL: http://integration-keycloak:3003/forge
+      FORGEJO_WEBHOOK_BASE_URL: http://127.0.0.1:1880
       FORGEJO_REGISTRY: 127.0.0.1:${INTEGRATION_FORGE_PORT:-3003}
       FORGEJO_PUBLISHER_USERNAME: integration-publisher
       FORGEJO_PUBLISHER_PASSWORD: ${INTEGRATION_FORGE_PUBLISHER_PASSWORD:-integration-only}

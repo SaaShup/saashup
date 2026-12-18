@@ -1024,6 +1024,7 @@ registerRegistryWebhookRoutes(app, {
   sendOrderReadyEmail,
   selectedProfileConfig,
   templatesForRequest,
+  updateEnrollmentImageVersion: (...args) => updateEnrollmentImageVersion(...args),
 });
 
 const brandingStore = require("./lib/branding-store").createBrandingStore({ selectedProfileConfig: sharedStorageConfig, PaaShupClient, dataPath });
@@ -1049,6 +1050,7 @@ const {
   recordEnrollment,
   templateNameFromEnrollmentData,
   updateEnrollmentInstanceStatus,
+  updateEnrollmentImageVersion,
   validateEnrollmentTemplate,
 } = createEnrollHelpers({
   asArray,
@@ -1570,7 +1572,7 @@ const { guardedCreate } = registerOperationRoutes(app, {
 });
 
 require("./api/mcp").registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl, issuerUrl: oidc.issuerUrl, bearerAudience: oidc.bearerAudience, getPublisher });
-require("./api/project-upload").registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPath, selectedProfileConfig, guardedCreate, getPublisher });
+require("./api/project-upload").registerProjectUploadRoutes(app, { authorization, publicBaseUrl, webhookBaseUrl: process.env.FORGEJO_WEBHOOK_BASE_URL || publicBaseUrl, dataPath, selectedProfileConfig, guardedCreate, getPublisher, templatesForRequest });
 require("./api/authentication-settings").registerAuthenticationSettingsRoutes(app, { authorization, oidc });
 const forgeSettings = require("./api/forge-settings").createForgeSettings({ dataPath });
 require("./api/forge-settings").registerForgeSettingsRoutes(app, { authorization, settings: forgeSettings, publicBaseUrl });

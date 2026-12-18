@@ -51,7 +51,10 @@ are private to the administrator who uploaded them and expire after 24 hours.
    including `id` and `preparation`. Do not claim that preparation succeeded if
    it says `needs_information`.
 2. Call `project_deployment` with `project_id` and each action in order:
-   `repository`, `commit`, `build`, `release`, `enroll`. After each asynchronous
+   `repository`, `commit`, `build`, `release`. Provide the selected `profile` to
+   `repository`; its `deployment.mode` distinguishes a new project from an update.
+   For a new project, call `enroll` after the release. For an update, do not call
+   `enroll`: the Forgejo package webhook requests the upgrade. After each asynchronous
    action (`build`, `release`, `enroll`), poll `status` until that stage is
    `complete` or `failed` before continuing. Pass `profile` to `enroll` when
    multiple visible profiles exist; ask the user to select one. The final status

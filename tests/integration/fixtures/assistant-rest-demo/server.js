@@ -13,6 +13,9 @@ const server = http.createServer((request, response) => {
   if (path === '/api/greeting') {
     return response.end(JSON.stringify({ greeting: 'Hello from your REST application!' }));
   }
+  if (path === '/api/version') {
+    return response.end(JSON.stringify({ version: '1.0.0' }));
+  }
   response.writeHead(404);
   return response.end(JSON.stringify({ error: 'Not found' }));
 });

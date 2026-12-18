@@ -130,12 +130,12 @@ function createMcpServer(callApi, { admin = true, allowedTools, sanitizeResult, 
       });
     }
     server.registerTool('project_deployment', {
-      description: 'Operate on an uploaded Assistant project owned by the current administrator. Execute repository, commit, build, release and enroll in that order. Build, release and enrollment can return running: poll status until complete or failed before continuing. Check preparation before building. Enrollment requires a profile if more than one visible profile exists. Never repeat an uncertain enrollment.',
+      description: 'Operate on an uploaded Assistant project owned by the current administrator. Execute repository, commit, build and release in that order. Provide profile when preparing the repository if multiple visible profiles exist. For a new project then enroll; for an update Forgejo notifies SaaShup and enrollment must not be repeated. Build, release and enrollment can return running: poll status until complete or failed before continuing. Check preparation before building. Never repeat an uncertain enrollment.',
       inputSchema: { project_id: z.string().uuid(), action: z.enum(['repository', 'commit', 'build', 'release', 'enroll', 'status']), profile: z.string().optional() },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     }, async ({ project_id, action, profile }) => {
       try {
-        const result = await callApi('post', `/assistant/projects/${encodeURIComponent(project_id)}/${action}`, action === 'enroll' ? { profile } : {});
+        const result = await callApi('post', `/assistant/projects/${encodeURIComponent(project_id)}/${action}`, ['enroll', 'repository'].includes(action) ? { profile } : {});
         return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: result.status >= 400 };
       } catch (error) { return { content: [{ type: 'text', text: `Request failed: ${error.message}` }], isError: true }; }
     });

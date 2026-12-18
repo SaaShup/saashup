@@ -10,6 +10,7 @@ function registerRegistryWebhookRoutes(app, {
   sendOrderReadyEmail,
   selectedProfileConfig,
   templatesForRequest,
+  updateEnrollmentImageVersion,
 }) {
   function templateMatchesRegistryWebhook(template, profile, image) {
     const templateProfile = String(template.config_profile || template.profile || profile || "").trim();
@@ -100,7 +101,10 @@ function registerRegistryWebhookRoutes(app, {
         for (const event of upgradeEvents) {
           const imagesToKeep = await webhookImagesToKeep(req, req.params.profile, event.image);
           const ready = await recreateContainers({ ...config, image: event.image, version: event.tag, clean_name: false, remove_old_images: true, images_to_keep: imagesToKeep });
-          if (ready) await sendWebhookReadyNotifications(req, config, req.params.profile, event);
+          if (ready) {
+            await sendWebhookReadyNotifications(req, config, req.params.profile, event);
+            if (updateEnrollmentImageVersion) await updateEnrollmentImageVersion(req, req.params.profile, event.image, event.tag);
+          }
         }
       })
       .catch((error) => logLine(`REGISTRY_WEBHOOK : failed ${error.message}`));
