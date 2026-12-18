@@ -12,3 +12,10 @@ test('authentication settings require an administrator and never expose secrets'
   expect(JSON.stringify(response.body)).not.toContain('private-');
   expect(response.headers['cache-control']).toBe('no-store');
 });
+
+test('authentication settings report missing values and do not require configured secrets', async () => {
+  const app = express();
+  registerAuthenticationSettingsRoutes(app, { authorization: { requireProtectedAdmin: (_req, _res, next) => next() }, oidc: { enabled: false } });
+  const response = await request(app).get('/admin/authentication-settings').expect(200);
+  expect(response.body).toEqual({ OIDC_ENABLED: false, OIDC_ISSUER_URL: '', OIDC_CLIENT_ID: '', OIDC_CLIENT_SECRET: false, OIDC_REDIRECT_URI: '', OIDC_BEARER_AUDIENCE: '', SESSION_SECRET: false });
+});

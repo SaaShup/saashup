@@ -303,7 +303,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
     let project, ownsBuild = false;
     try {
       project = await projectForRequest(req, res);
-      if (!project) return;
+      if (project === null) return;
       if (activeBuilds.has(req.params.id) || activeReleases.has(req.params.id) || activeEnrollments.has(req.params.id)) return res.status(409).json({ error: 'A project operation is already in progress.' });
       activeBuilds.add(req.params.id);
       ownsBuild = true;

@@ -1637,6 +1637,12 @@ function renderWorkflow() {
 function updateImportProfileOptions() {
   if (!importProfileSelect) return;
   const names = knownProfileNames();
+  if (!isEnrollPage) {
+    const options = names.length ? names : [""];
+    importProfileSelect.replaceChildren(...options.map(name => new Option(profileLabel(name), name)));
+    importProfileSelect.value = options.includes(currentConfigProfile) ? currentConfigProfile : options[0];
+    return;
+  }
   const previous = importProfileSelect.value;
   importProfileSelect.replaceChildren(...(names.length > 1 ? [new Option('Select a profile', '')] : []), ...names.map(name => new Option(profileLabel(name), name)));
   importProfileSelect.value = names.length === 1 ? names[0] : (names.includes(previous) ? previous : '');

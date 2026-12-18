@@ -36,3 +36,54 @@ test('only administrators can read or change Forge settings and writes require s
     expect(response.headers['cache-control']).toBe('no-store');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('validates Forge settings and rejects malformed persisted data', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-validation-'));
+  try {
+    const settings = createForgeSettings({ dataPath: dir });
+    for (const input of [null, [], 'invalid', { FORGEJO_URL: 42 }, { FORGEJO_API_TOKEN: 'x'.repeat(2049) }, { FORGEJO_URL: 'not-a-url' }, { FORGEJO_URL: 'ftp://example.test' }, { FORGEJO_URL: 'https://example.test/?token=secret' }, { FORGEJO_URL: 'https://example.test/#fragment' }]) {
+      expect(() => settings.save(input)).toThrow(expect.objectContaining({ status: 400 }));
+    }
+    fs.writeFileSync(path.join(dir, 'forge-settings.json'), '{invalid');
+    expect(() => settings.status()).toThrow(SyntaxError);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('cleans up temporary files after write or rename failures and reports cleanup errors', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-storage-'));
+  const settings = createForgeSettings({ dataPath: dir, env: {} });
+  try {
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('rename failed'); });
+    try { expect(() => settings.save({ FORGEJO_URL: 'https://example.test' })).toThrow('rename failed'); }
+    finally { rename.mockRestore(); }
+    expect(fs.readdirSync(dir)).toEqual([]);
+    const unlink = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => { throw Object.assign(new Error('cleanup failed'), { code: 'EACCES' }); });
+    try { expect(() => settings.save({ FORGEJO_URL: 'https://example.test' })).toThrow('cleanup failed'); }
+    finally { unlink.mockRestore(); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Forge API validates content type and origin and hides storage error details', async () => {
+  const app = express(); app.use(express.json());
+  const settings = { status: vi.fn(), save: vi.fn() };
+  registerForgeSettingsRoutes(app, { authorization: { requireProtectedAdmin: (_req, _res, next) => next() }, settings, publicBaseUrl: 'https://app.example' });
+  settings.status.mockImplementationOnce(() => { throw new Error('private read error'); });
+  const read = await request(app).get('/admin/forge-settings').expect(500);
+  expect(read.body).toEqual({ detail: 'Unable to read Forge settings.' });
+  expect(read.headers['cache-control']).toBe('no-store');
+  await request(app).post('/admin/forge-settings').type('text').send('invalid').expect(415);
+  await request(app).post('/admin/forge-settings').set('Origin', 'https://app.example').send({}).expect(403);
+  await request(app).post('/admin/forge-settings').set('Origin', 'https://wrong.example').set('Sec-Fetch-Site', 'same-origin').send({}).expect(403);
+  settings.save.mockImplementationOnce(() => { throw Object.assign(new Error('invalid field'), { status: 400 }); });
+  const invalid = await request(app).post('/admin/forge-settings').set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').send({}).expect(400);
+  expect(invalid.body.detail).toBe('invalid field');
+  settings.save.mockImplementationOnce(() => { throw new Error('private write error'); });
+  const failed = await request(app).post('/admin/forge-settings').set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').send({}).expect(500);
+  expect(failed.body.detail).toBe('Unable to save Forge settings.');
+});
+
+test('Forge writes are rejected if the public origin is not configured', async () => {
+  const app = express(); app.use(express.json());
+  registerForgeSettingsRoutes(app, { authorization: { requireProtectedAdmin: (_req, _res, next) => next() }, settings: { status: () => ({}), save: vi.fn() } });
+  await request(app).post('/admin/forge-settings').set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').send({}).expect(403);
+});

@@ -89,6 +89,29 @@ test('archive extraction does not advance to another entry after an in-flight ZI
   } finally { fromBuffer.mockRestore(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('archive extraction stops after an error during directory creation', async () => {
+  const { EventEmitter } = require('node:events');
+  const yauzl = require('yauzl');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'project-archive-directory-'));
+  const fakeZip = new EventEmitter(); fakeZip.close = vi.fn();
+  fakeZip.readEntry = vi.fn(() => queueMicrotask(() => fakeZip.emit('entry', { fileName: 'folder/', externalFileAttributes: 0, uncompressedSize: 0 })));
+  const fromBuffer = vi.spyOn(yauzl, 'fromBuffer').mockImplementation((_buffer, _options, callback) => callback(null, fakeZip));
+  let release, entered;
+  const pending = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  const mkdir = vi.spyOn(fs.promises, 'mkdir').mockImplementation(async () => { entered(); await pending; });
+  try {
+    const result = extractProject(Buffer.from('zip'), dir);
+    const rejection = expect(result).rejects.toMatchObject({ status: 400, message: 'Invalid ZIP archive.' });
+    await started;
+    fakeZip.emit('error', new Error('corrupt'));
+    release();
+    await rejection;
+    await new Promise(resolve => setImmediate(resolve));
+    expect(fakeZip.readEntry).toHaveBeenCalledOnce();
+  } finally { mkdir.mockRestore(); fromBuffer.mockRestore(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 describe('project ZIP upload', () => {
   let app, dir, fetchImpl, guardedCreate, uploadLogger;
   const valid = () => zip([['Dockerfile', 'FROM scratch'], ['.dockerignore', 'node_modules'], ['asset.bin', Buffer.from([0, 255, 1])]]);
@@ -247,6 +270,7 @@ describe('project ZIP upload', () => {
     await post('/build').send({}).expect(202);
     await post('/build').send({}).expect(409);
     await post('/status').set('x-email', 'other@example.com').send({}).expect(404);
+    await post('/build').set('x-email', 'other@example.com').send({}).expect(404);
     expect((await post('/status').send({}).expect(200)).body.build.status).toBe('running');
     finish({ ok: true, json: async () => ({ name: 'my-project', commit: 'a'.repeat(40), version: 'v1.0.0', image: '127.0.0.1:3003/integration-publisher/my-project:v1.0.0', settings: { ports: [80], volumes: ['/app/data'] } }) });
     await vi.waitFor(async () => expect((await post('/status').send({})).body.build.status).toBe('complete'));

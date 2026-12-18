@@ -9,5 +9,6 @@ test('enrollment uses the only visible profile and requires a choice among sever
   expect(resolveEnrollmentProfile(select, 'second')).toMatchObject({ name: 'second', config: { domain: 'second.test' } });
   expect(() => resolveEnrollmentProfile(select, 'hidden')).toThrow('unavailable');
   expect(() => resolveEnrollmentProfile(() => ({ profiles: {} }))).toThrow('No enrollment profile');
-  expect(resolveEnrollmentProfile(() => ({ profile: 'legacy', domain: 'legacy.test' })).name).toBe('legacy');
+  expect(() => resolveEnrollmentProfile(() => ({ profile: 'legacy', domain: 'legacy.test' }))).toThrow('No enrollment profile');
+  expect(resolveEnrollmentProfile(() => ({ profile: 'legacy', saashup_visible: true, domain: 'legacy.test' })).name).toBe('legacy');
 });
