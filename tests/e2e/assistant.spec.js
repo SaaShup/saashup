@@ -350,3 +350,18 @@ test('ZIP deployment asks for a profile only when several are available', async 
   expect((await enrollment).postDataJSON()).toEqual({ profile: 'second' });
   await expect(page.getByRole('dialog', { name: 'Deploying your project' })).toContainText('my-project.second.test');
 });
+
+
+test('navigation badges follow the active brand color while reached limits stay red', async ({ page }) => {
+  await mockAssistant(page);
+  await page.route('**/order/limit**', route => route.fulfill({ json: { used: 2, total_used: 2 } }));
+  await page.route('**/enroll/limit**', route => route.fulfill({ json: { used: 1, max: 1, reached: true, instances: [] } }));
+  await page.goto('/assistant');
+  await page.addStyleTag({ content: ':root { --primary: #2a7f51; }' });
+  const instanceBadge = page.locator('a[href="/order"] .navigation-count');
+  const imageBadge = page.locator('a[href="/enroll"] .navigation-count');
+  await expect(instanceBadge).toHaveText('2');
+  await expect(instanceBadge).toHaveCSS('background-color', 'rgb(42, 127, 81)');
+  await expect(page.locator('.composer button[type="submit"]')).toHaveCSS('background-color', 'rgb(42, 127, 81)');
+  await expect(imageBadge).toHaveCSS('background-color', 'rgb(211, 47, 47)');
+});
