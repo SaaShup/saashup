@@ -11,6 +11,9 @@ async function openAdmin(page, config = {}, templates = {}, instances = [
 ], handleLogs, pagePath = "/admin.html") {
   let templateStore = templates;
 
+  // Page-specific routes take precedence, so tests can model their own limits.
+  await page.context().route('**/order/limit**', route => route.fulfill({ json: { used: 0, total_used: 0, max: 1, remaining: 1, reached: false, instances: [] } }));
+
   await page.unroute("**/config").catch(() => {});
   await page.route("**/config", async (route) => {
     if (route.request().method() === "GET") {
@@ -62,6 +65,11 @@ async function openAdmin(page, config = {}, templates = {}, instances = [
     });
   });
 
+  await page.route("**/admin/assistant-settings", async (route) => {
+    const defaults = { ASSISTANT_AI_PROVIDER: "openai", ASSISTANT_AI_MODEL: "model", OPENAI_API_KEY: true, ANTHROPIC_API_KEY: false, ASSISTANT_OPENAI_BASE_URL: "", ASSISTANT_DAILY_REQUEST_LIMIT: "100", ASSISTANT_MAX_OUTPUT_TOKENS: "1024" };
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(defaults) });
+  });
+
   await page.route("**/admin/environment", async (route) => {
     await route.fulfill({
       status: 200,
@@ -86,6 +94,11 @@ async function openAdmin(page, config = {}, templates = {}, instances = [
   });
 
   await page.goto(pagePath);
+  await page.waitForSelector("body:not(.app-booting)");
+  // The mobile sidebar is hidden until opened; leave it closed for page snapshots.
+  for (const section of await page.locator(".nav-section-label").all()) {
+    if (await section.isVisible() && await section.getAttribute("aria-expanded") === "false") await section.click();
+  }
 }
 
 test.beforeEach(async ({ page }) => {
@@ -104,6 +117,7 @@ test.beforeEach(async ({ page }) => {
   });
   await page.goto("/admin.html");
   await expect(page.locator("#form-title")).toHaveText("Config");
+  for (const section of await page.locator(".nav-section-label").all()) await section.click();
 });
 
 module.exports = { test, expect, fs, openAdmin, appVersion, packageJson };

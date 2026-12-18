@@ -29,6 +29,7 @@ describe('buyer Stripe association', () => {
     expect(concurrent).toEqual(first);
     expect(f.calls).toHaveLength(1);
     expect(await customers.ensure({ ...identity, email: 'new@example.test' })).toEqual(first);
+    expect(await customers.ensure({ ...identity, email: 'new@example.test' })).toEqual(first);
     expect(Object.values(f.state().stripe_customers)[0].emails).toEqual(['buyer@example.test', 'new@example.test']);
     expect(f.calls[0].options.headers['Idempotency-Key']).toMatch(/^saashup-customer-[a-f0-9]{64}$/);
     expect(f.calls[0].options.body).not.toContain('buyer@example.test');
@@ -67,6 +68,18 @@ describe('buyer Stripe association', () => {
     await expect(customers.get(identity)).rejects.toThrow('not been configured');
     f.setAccount({ accountId: 'acct_123', mode: 'test' });
     await expect(customers.get(identity)).rejects.toThrow('not been configured');
+    f.setAccount({ secretKey: 'key', mode: 'test' });
+    await expect(customers.get(identity)).rejects.toThrow('not been configured');
+  });
+  test('does not recreate a removed customer association during an email update', async () => {
+    const account = { secretKey: 'key', accountId: 'acct_123', mode: 'test' };
+    const { associationKey } = require('../../api/payment-customers');
+    const key = associationKey(identity, account);
+    const original = { stripe_customers: { [key]: { customer_id: 'cus_1', email: identity.email } } };
+    let updated;
+    const customers = createPaymentCustomers({ stripeSettings: { read: () => account }, readState: () => original, writeState: fn => { updated = fn({ stripe_customers: {} }); }, fetchImpl: vi.fn() });
+    expect(await customers.ensure({ ...identity, email: 'new@example.test' })).toMatchObject({ customer_id: 'cus_1' });
+    expect(updated.stripe_customers).toEqual({});
   });
   test('concurrent failed Stripe requests share one attempt and a retry keeps the same idempotency key', async () => {
     const f = fixture();

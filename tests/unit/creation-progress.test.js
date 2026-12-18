@@ -27,6 +27,12 @@ describe("creation progress tracker", () => {
     clearCreationProgress("app-4.localhost");
     expect(creationProgressFor("app-4.localhost")).toBeNull();
   });
+  test('failure markers ignore empty names while retaining valid names', () => {
+    markCreationFailed([null, '', '  ', 'valid-instance']);
+    expect(creationProgressFor('valid-instance')).toEqual({ failed: true });
+    expect(creationProgressFor('')).toBeNull();
+    clearCreationProgress('valid-instance');
+  });
 
   test("entries expire after the TTL", () => {
     const realNow = Date.now;

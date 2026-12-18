@@ -238,13 +238,40 @@ body.app-booting .admin-menu-toggle {
 }
 
 .nav-section-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
   padding: 16px 14px 2px;
+  border: 0;
+  background: transparent;
   color: #94a3b8;
+  cursor: pointer;
+  font-family: inherit;
   font-size: 0.68rem;
   font-weight: 800;
   letter-spacing: 0.08em;
   line-height: 1;
   text-transform: uppercase;
+}
+
+.nav-section-chevron {
+  font-size: 1rem;
+  transition: transform 0.15s ease;
+}
+
+.nav-section-label[aria-expanded="false"] .nav-section-chevron {
+  transform: rotate(-90deg);
+}
+
+.sidebar .nav-item.nav-section-hidden {
+  display: none;
+}
+
+@media (min-width: 1101px) {
+  .app-shell.sidebar-collapsed .sidebar .nav-item.nav-section-hidden {
+    display: flex;
+  }
 }
 
 .nav-section-label:first-child {
@@ -851,6 +878,32 @@ h2 {
 .environment-list {
   display: grid;
   gap: 10px;
+}
+
+#mcpSettingsForm {
+  display: grid;
+  gap: 14px;
+}
+
+#mcpSettingsForm .field {
+  align-items: center;
+  grid-template-columns: minmax(190px, 0.4fr) minmax(0, 1fr);
+}
+
+#mcpSettingsForm .field[hidden] { display: none; }
+
+#mcpSettingsForm .field small {
+  grid-column: 2;
+  color: var(--muted);
+}
+
+#mcpSettingsForm > button {
+  justify-self: start;
+}
+
+@media (max-width: 700px) {
+  #mcpSettingsForm .field { grid-template-columns: minmax(0, 1fr); }
+  #mcpSettingsForm .field small { grid-column: 1; }
 }
 
 .environment-row {
@@ -2086,6 +2139,16 @@ input[type="checkbox"]:disabled {
   .app-shell.sidebar-collapsed .nav-label {
     width: auto;
     opacity: 1;
+  }
+
+  .app-shell.sidebar-collapsed .nav-section-label {
+    width: 100%;
+    height: auto;
+    padding: 16px 14px 2px;
+    margin: 0;
+    overflow: visible;
+    color: #94a3b8;
+    background: transparent;
   }
 
   .content-grid {

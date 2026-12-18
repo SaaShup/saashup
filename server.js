@@ -63,6 +63,12 @@ const { createTemplateCatalogHelpers } = require("./lib/template-catalog");
 
 const env = loadEnv(process.env, __dirname);
 const app = express();
+const publisherRuntime = {
+  publisherSecret: '',
+  publisherUrl: 'http://127.0.0.1:18888',
+  publisherImagePrefix: '',
+};
+const getPublisher = () => ({ ...publisherRuntime });
 const {
   adminAllowedEmails,
   appOwnerEmail,
@@ -78,7 +84,6 @@ const {
   publicApiSecret,
   publicPath,
   recreateOperationSettleDelayMs,
-  registryWebhookSecret,
   turnstileSecretKey,
 } = env;
 const saashupEmailLogo = (() => {
@@ -997,7 +1002,6 @@ const {
   plainObject,
   readState,
   registryWebhookEvents,
-  registryWebhookSecret,
   timingSafeStringEqual,
 });
 
@@ -1115,9 +1119,12 @@ registerConfigRoutes(app, {
   plainObject,
   profilesWithSingleDefault,
   publicApiGuard,
+  publisherSecret: process.env.PUBLISHER_SHARED_SECRET || process.env.INTEGRATION_PUBLISHER_SECRET || '',
+  publisherUrl: (process.env.PUBLISHER_URL || 'http://127.0.0.1:18888').replace(/\/+$/, ''),
+  publisherImagePrefix: process.env.PUBLISHER_IMAGE_PREFIX || '127.0.0.1:3003/integration-publisher',
+  getPublisher,
   readState,
   registrySecretForTemplate,
-  registryWebhookSecret,
   requireAdmin,
   isAdminAllowed,
   selectedProfileConfig,
@@ -1337,6 +1344,7 @@ registerOrderRoutes(app, {
 
 registerEnrollRoutes(app, {
   currentEnrollmentUsage,
+  isProtectedAdmin: authorization.isProtectedAdmin,
 });
 
 function imagesSelectedForCleanup(images, keepCountPerHost) {
@@ -1514,7 +1522,7 @@ const { createInstance } = createCreateHelpers({
   waitForContainerConfigured,
 });
 
-registerOperationRoutes(app, {
+const { guardedCreate } = registerOperationRoutes(app, {
   paymentGuard,
   paymentInventory,
   stripeConfigured: () => stripeSettings.status().configured,
@@ -1561,7 +1569,19 @@ registerOperationRoutes(app, {
   waitForRequest,
 });
 
-require("./api/mcp").registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl, issuerUrl: oidc.issuerUrl, bearerAudience: oidc.bearerAudience, publisherSecret: process.env.INTEGRATION_PUBLISHER_SECRET || '' });
+require("./api/mcp").registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl, issuerUrl: oidc.issuerUrl, bearerAudience: oidc.bearerAudience, getPublisher });
+require("./api/project-upload").registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPath, selectedProfileConfig, guardedCreate, getPublisher });
+const assistantSettings = require("./api/assistant-settings").createAssistantSettings({ dataPath });
+require("./api/assistant-settings").registerAssistantSettingsRoutes(app, { authorization, settings: assistantSettings, publicBaseUrl });
+require("./api/assistant-ai").registerAssistantAiRoutes(app, { oidcAuth, publicBaseUrl, dataPath, getSettings: assistantSettings.effective, isAdminAllowed });
+app.get('/admin/publisher-status', authorization.requireProtectedAdmin, (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json(publisherRuntime.status || { status: publisherRuntime.publisherSecret ? 'ready' : 'waiting', reason: '' });
+});
+app.get('/mcp-tools.json', async (_req, res) => {
+  try { res.json({ tools: await require('./api/mcp').mcpToolDocumentation(Boolean(getPublisher().publisherSecret)) }); }
+  catch { res.status(500).json({ error: 'Unable to load MCP tool documentation.' }); }
+});
 
 
 app.get("/openapi.json", (req, res) => res.json(require("./api/openapi-config").openapiForOidc({
@@ -1620,6 +1640,12 @@ if (require.main === module) {
       console.log(`${packageJson.name} listening on ${env.port}`);
       startBillingSnapshots(billingSnapshotJob);
       startMonthlyBilling(billingMonthlyJob);
+      if (!publisherRuntime.publisherSecret) {
+        try {
+          const { startLocalBuildRuntime } = require('./lib/local-build-runtime');
+          startLocalBuildRuntime({ dataPath, runtime: publisherRuntime });
+        } catch (error) { console.error(`Publisher setup failed: ${error.message}`); }
+      }
     }))
     .catch((error) => { console.error(`Shared storage initialization or migration failed: ${error.message}`); process.exitCode = 1; });
 }

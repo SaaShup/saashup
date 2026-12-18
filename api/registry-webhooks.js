@@ -68,12 +68,25 @@ function registerRegistryWebhookRoutes(app, {
     "/registry-webhook/:profile",
     "/registry-webhook/:profile/:secret",
     "/registry-webhook/:profile/:template/:secret",
-  ], (req, res) => {
+  ], async (req, res) => {
     const events = registryWebhookEvents(req.body);
     webhookAudit(req, events, "received");
-    if (!registryWebhookAllowed(req, events)) {
+    let templates;
+    try { templates = typeof templatesForRequest === "function" ? await templatesForRequest(req, req.params.profile, { ownerOnly: false }) : {}; }
+    catch { return res.status(503).json({ detail: "Unable to verify webhook template." }); }
+    if (!registryWebhookAllowed(req, events, templates)) {
       webhookAudit(req, events, "rejected", "invalid-secret");
       return res.status(403).json({ detail: "invalid webhook secret" });
+    }
+    const rawDelay = req.query?.delay;
+    if (rawDelay !== undefined && (typeof rawDelay !== "string" || !/^\d+s?$/.test(rawDelay) || Number(rawDelay.replace(/s$/, "")) > 600)) {
+      return res.status(400).json({ detail: "delay must be between 0 and 600 seconds, optionally followed by s" });
+    }
+    const delayMs = rawDelay === undefined ? 0 : Number(rawDelay.replace(/s$/, "")) * 1000;
+    if (rawDelay !== undefined) {
+      const message = `REGISTRY_WEBHOOK : delay profile=${req.params.profile || ""} seconds=${delayMs / 1000}`;
+      logLine(message);
+      console.log(message);
     }
     res.status(202).json({ status: "accepted" });
     const upgradeEvents = events.filter((event) => event.tag !== "latest");
@@ -82,7 +95,7 @@ function registerRegistryWebhookRoutes(app, {
       return;
     }
     const config = selectedProfileConfig({ profile: req.params.profile });
-    Promise.resolve()
+    const processEvents = () => Promise.resolve()
       .then(async () => {
         for (const event of upgradeEvents) {
           const imagesToKeep = await webhookImagesToKeep(req, req.params.profile, event.image);
@@ -91,6 +104,10 @@ function registerRegistryWebhookRoutes(app, {
         }
       })
       .catch((error) => logLine(`REGISTRY_WEBHOOK : failed ${error.message}`));
+    if (delayMs) {
+      webhookAudit(req, events, "scheduled", `delay=${delayMs / 1000}s`);
+      setTimeout(processEvents, delayMs);
+    } else processEvents();
   });
 }
 

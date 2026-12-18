@@ -13,7 +13,7 @@ function createUsersHelpers({
   plainObject,
   readState,
   selectedProfileConfig,
-  templateLabelValue = (labels, key) => labels[String(key || "").toLowerCase()] || "",
+  templateLabelValue = (labels, key) => labels[key.toLowerCase()] || "",
   visibleProfileNames = () => [],
   writeState,
   readCustomerState = readState,

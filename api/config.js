@@ -33,7 +33,7 @@ function cleanStoredConfig(config, parseProfiles, profilesWithSingleDefault, pla
 }
 
 function redactProfileTokens(config) {
-  const result = JSON.parse(JSON.stringify(config || {}));
+  const result = JSON.parse(JSON.stringify(config));
   const redact = (profile) => {
     if (!profile || typeof profile !== "object") return;
     if (profile.token) {
@@ -46,6 +46,10 @@ function redactProfileTokens(config) {
   redact(result);
   for (const profile of Object.values(result.profiles || {})) redact(profile);
   return result;
+}
+
+function normalizedPaashupUrl(value) {
+  return String(value || '').trim().replace(/\/+$/, '').toLowerCase();
 }
 
 function expandedConfigForResponse(config, selectedProfileConfig, parseProfiles, profilesWithSingleDefault, plainObject) {
@@ -290,7 +294,9 @@ function dockerfileEnvEntries(dockerfileText = "") {
 }
 
 function environmentVariablesForResponse(env = process.env, dockerfileText = "") {
+  const assistantSecrets = new Set(["OPENAI_API_KEY", "ANTHROPIC_API_KEY"]);
   return dockerfileEnvEntries(dockerfileText)
+    .filter(({ name }) => !name.startsWith("ASSISTANT_") && !assistantSecrets.has(name))
     .map(({ name, defaultValue }) => ({ name, value: String(env?.[name] ?? defaultValue ?? "") }));
 }
 
@@ -376,9 +382,13 @@ function registerConfigRoutes(app, {
   dataPath = path.join(process.cwd(), "data"),
   profilesWithSingleDefault,
   publicApiGuard,
+  publisherSecret = '',
+  publisherUrl = 'http://127.0.0.1:18888',
+  publisherImagePrefix = '127.0.0.1:3003/integration-publisher',
+  getPublisher = () => ({ publisherSecret, publisherUrl, publisherImagePrefix }),
+  publisherFetch = fetch,
   readState,
   registrySecretForTemplate,
-  registryWebhookSecret,
   requireAdmin,
   selectedProfileConfig,
   sharedStorage,
@@ -616,10 +626,10 @@ function registerConfigRoutes(app, {
   });
   }
   app.get("/mail-settings", requireAdmin, (req, res) => res.json({ owner_email_configured: Boolean(appOwnerEmail) }));
-  app.get("/registry-webhook-secret", requireAdmin, (req, res) => {
+  app.get("/registry-webhook-secret", authorization.requireProtectedAdmin, (req, res) => {
     const template = req.query.template || "";
     const image = req.query.image || "";
-    res.json({ secret: template ? registrySecretForTemplate(template, image) : registryWebhookSecret, default_secret: registryWebhookSecret });
+    res.json({ secret: template ? registrySecretForTemplate(template, image) : "" });
   });
   app.post("/test-email", requireAdmin, async (req, res) => {
     try {
@@ -712,16 +722,14 @@ function registerConfigRoutes(app, {
     const profiles = profilesWithSingleDefault(parsedProfiles);
     if (sharedStorage?.isInitializing()) return res.status(503).json({ detail: 'Shared storage discovery is still in progress; retry saving the profile.' });
     if (sharedStorage?.pendingError() && !sharedStorage.readScope()) {
-      const normalizeUrl = value => String(value || '').trim().replace(/\/+$/, '').toLowerCase();
-      if (Object.entries(storedProfiles).some(([name, profile]) => profile.netbox && (!profiles[name] || normalizeUrl(profiles[name].netbox) !== normalizeUrl(profile.netbox)))) {
+      if (Object.entries(storedProfiles).some(([name, profile]) => profile.netbox && (!profiles[name] || normalizedPaashupUrl(profiles[name].netbox) !== normalizedPaashupUrl(profile.netbox)))) {
         return res.status(409).json({ detail: 'Shared storage discovery has not succeeded; preserve the existing PaaShup profiles until it can be retried.' });
       }
     }
     const storageScope = sharedStorage?.readScope();
     if (storageScope?.profile) {
       const storageProfile = profiles[storageScope.profile];
-      const normalizeUrl = value => String(value || '').trim().replace(/\/+$/, '').toLowerCase();
-      if (!storageProfile || normalizeUrl(storageProfile.netbox) !== normalizeUrl(storageScope.netbox)) {
+      if (!storageProfile || normalizedPaashupUrl(storageProfile.netbox) !== normalizedPaashupUrl(storageScope.netbox)) {
         return res.status(409).json({ detail: 'The shared storage profile and its PaaShup address must be preserved.' });
       }
     }
@@ -878,7 +886,9 @@ function registerConfigRoutes(app, {
         state.workflows = { ...plainObject(state.workflows), ...nextWorkflows };
         return state;
       });
-      return res.json({ name: entry.name, template: updated });
+      if (authorization.isProtectedAdmin?.(req)) return res.json({ name: entry.name, template: updated });
+      const { registry_webhook_secret, dockerhub_webhook_secret, ...safeTemplate } = updated;
+      return res.json({ name: entry.name, template: safeTemplate });
     } catch (error) {
       return res.status(error.statusCode || 502).json({ detail: error.message || "Template update failed" });
     }
@@ -921,13 +931,36 @@ function registerConfigRoutes(app, {
     const templateProfile = String(template.config_profile || template.profile || "");
     if (templateProfile && templateProfile !== String(profile || "")) return res.status(404).json({ code: "template_not_found", detail: `Template "${name}" was not found for this profile.`, template: name });
 
+    async function archiveForgeRepository() {
+      const { publisherSecret, publisherUrl, publisherImagePrefix } = getPublisher();
+      const imageRef = String(template.image || '');
+      if (!imageRef.startsWith(`${publisherImagePrefix}/`)) return null;
+      const match = imageRef.slice(publisherImagePrefix.length + 1).match(/^([a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)(?::[^/]+)?$/);
+      if (!match) return null;
+      if (!publisherSecret) return { status: 'unavailable' };
+      try {
+        const image = `${publisherImagePrefix}/${match[1]}`;
+        const configuredProfiles = Object.keys(parseProfiles(state.config?.profiles));
+        for (const candidateProfile of new Set([String(profile), ...visibleProfileNames(), ...configuredProfiles])) {
+          const candidates = candidateProfile === String(profile) ? catalogTemplates : await templatesForRequest(req, candidateProfile, { ownerOnly: false });
+          if (Object.entries(plainObject(candidates)).some(([candidateName, candidate]) => !(candidateProfile === String(profile) && candidateName === entry.name) && [image, `${image}:`].some(prefix => prefix.endsWith(':') ? String(candidate?.image || '').startsWith(prefix) : candidate?.image === prefix))) return { status: 'in_use' };
+        }
+        const response = await publisherFetch(`${publisherUrl}/archive`, { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: match[1] }), signal: AbortSignal.timeout(35000) });
+        if (!response.ok) return { status: 'failed' };
+        const result = await response.json();
+        if (!['archived', 'rename_only', 'not_found'].includes(result.status)) return { status: 'failed' };
+        return { status: result.status, ...(typeof result.name === 'string' ? { name: result.name } : {}) };
+      } catch { return { status: 'failed' }; }
+    }
+
     const profileConfig = selectedProfileConfig({ profile, config_profile: profile });
     if (profileConfig.netbox && profileConfig.token) {
       const nextCatalogTemplates = { ...catalogTemplates };
       delete nextCatalogTemplates[entry.name];
       const nextCatalogWorkflows = workflowsWithoutTemplate(await workflowsForRequest(req, profile), entry.name, plainObject);
       const syncResult = await syncTemplatesToPaaShupConfigContext(req, profile, nextCatalogTemplates, nextCatalogWorkflows);
-      return res.json({ deleted: true, template: entry.name, template_catalog_sync: syncResult });
+      const forgeArchive = await archiveForgeRepository();
+      return res.json({ deleted: true, template: entry.name, template_catalog_sync: syncResult, ...(forgeArchive && { forge_archive: forgeArchive }) });
     }
 
     writeState((state) => {
@@ -937,7 +970,8 @@ function registerConfigRoutes(app, {
       return state;
     });
 
-    return res.json({ deleted: true, template: entry.name });
+    const forgeArchive = await archiveForgeRepository();
+    return res.json({ deleted: true, template: entry.name, ...(forgeArchive && { forge_archive: forgeArchive }) });
   });
 
   app.get("/portable-config", requireAdmin, (req, res) => {
@@ -954,14 +988,12 @@ function registerConfigRoutes(app, {
     if (sharedStorage?.isInitializing()) return res.status(503).json({ detail: 'Shared storage discovery is still in progress; retry importing the configuration.' });
     const storageScope = sharedStorage?.readScope();
     if (sharedStorage?.pendingError() && !storageScope) {
-      const normalizeUrl = value => String(value || '').trim().replace(/\/+$/, '').toLowerCase();
-      if (Object.entries(profiles).some(([name, profile]) => currentProfiles[name]?.netbox && profile.netbox !== undefined && normalizeUrl(profile.netbox) !== normalizeUrl(currentProfiles[name].netbox))) {
+      if (Object.entries(profiles).some(([name, profile]) => currentProfiles[name]?.netbox && profile.netbox !== undefined && normalizedPaashupUrl(profile.netbox) !== normalizedPaashupUrl(currentProfiles[name].netbox))) {
         return res.status(409).json({ detail: 'Shared storage discovery has not succeeded; preserve the existing PaaShup profiles until it can be retried.' });
       }
     }
     if (storageScope?.profile && profiles[storageScope.profile]) {
-      const normalizeUrl = value => String(value || '').trim().replace(/\/+$/, '').toLowerCase();
-      if (normalizeUrl(profiles[storageScope.profile].netbox ?? currentProfiles[storageScope.profile]?.netbox) !== normalizeUrl(storageScope.netbox)) return res.status(409).json({ detail: 'The shared storage profile and its PaaShup address must be preserved.' });
+      if (normalizedPaashupUrl(profiles[storageScope.profile].netbox ?? currentProfiles[storageScope.profile]?.netbox) !== normalizedPaashupUrl(storageScope.netbox)) return res.status(409).json({ detail: 'The shared storage profile and its PaaShup address must be preserved.' });
     }
     if (Object.entries(profiles).some(([name, profile]) => profile.payment_required === true && currentProfiles[name]?.payment_required !== true)) {
       let configured = false;

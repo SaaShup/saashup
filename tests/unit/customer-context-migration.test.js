@@ -101,6 +101,19 @@ test('startup migrates the selected error-page branding even without saved brand
   } finally { fs.rmSync(dataPath, { recursive: true, force: true }); }
 });
 
+test('startup marks empty branding migration complete without changing remote data', async () => {
+  const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+  const { runStartupMigrations } = require('../../lib/startup-migrations');
+  const dataPath = fs.mkdtempSync(path.join(os.tmpdir(), 'branding-empty-'));
+  try {
+    const brandingStore = { read: vi.fn(), update: vi.fn() };
+    await runStartupMigrations({ appPath: path.resolve(__dirname, '../..'), dataPath, readState: () => ({ brandings: {}, error_page_branding: '' }), brandingStore, log: {} });
+    expect(brandingStore.read).not.toHaveBeenCalled();
+    expect(brandingStore.update).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(dataPath, 'migrations/003-branding-context.done'))).toBe(true);
+  } finally { fs.rmSync(dataPath, { recursive: true, force: true }); }
+});
+
 test('startup migration requires a configured default profile before moving customer data', async () => {
   const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
   const { runStartupMigrations } = require('../../lib/startup-migrations');

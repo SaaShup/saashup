@@ -25,6 +25,15 @@ describe('OpenAPI document', () => {
     await request(app).get('/api-docs/swagger-ui-bundle.js').expect(200);
   });
 
+  it('serves public MCP documentation with actual tool schemas', async () => {
+    await request(app).get('/mcp-docs.html').expect('Content-Type', /html/).expect(200);
+    const response = await request(app).get('/mcp-tools.json').expect(200);
+    const tools = response.body.tools;
+    expect(tools.find(tool => tool.name === 'get_instances')).toMatchObject({ access: 'administrator', inputSchema: { type: 'object' } });
+    expect(tools.find(tool => tool.name === 'publish_project')).toMatchObject({ access: 'administrator', available: expect.any(Boolean), inputSchema: { type: 'object' } });
+    expect(tools.some(tool => tool.name.startsWith('post_assistant_projects'))).toBe(false);
+  });
+
   it('serves the versioned specification', async () => {
     const response = await request(app).get('/openapi.json').expect('Content-Type', /json/).expect(200);
     expect(response.body.openapi).toBe('3.0.3');

@@ -35,14 +35,8 @@ describe('MCP endpoint', () => {
   it('requires a verified bearer token and rejects browser origins', async () => {
     await send(rpc('tools/list')).expect(401);
     await send(rpc('tools/list')).set('Authorization', 'Bearer invalid').expect(401);
-    const ownerList = await send(rpc('tools/list')).set('Authorization', `Bearer ${await token('user@example.com')}`).expect(200);
-    const names = ownerList.body.result.tools.map((tool) => tool.name);
-    expect(names).toContain('post_restart');
-    expect(names).toContain('post_delete');
-    expect(names).not.toContain('get_admin_config');
-    expect(names).not.toContain('publish_project');
-    const denied = await send(rpc('tools/call', { name: 'post_recreate', arguments: {} })).set('Authorization', `Bearer ${await token('user@example.com')}`).expect(200);
-    expect(denied.body.error || denied.body.result?.isError).toBeTruthy();
+    await send(rpc('tools/list')).set('Authorization', `Bearer ${await token('user@example.com')}`).expect(403);
+    await send(rpc('tools/call', { name: 'post_restart', arguments: {} })).set('Authorization', `Bearer ${await token('user@example.com')}`).expect(403);
     await send(rpc('tools/list')).set('Authorization', `Bearer ${await token('admin@example.com', false)}`).expect(403);
     await send(rpc('tools/list')).set('Authorization', `Bearer ${await token()}`).set('Origin', 'https://attacker.example').expect(403);
   });
@@ -73,16 +67,38 @@ describe('MCP endpoint', () => {
     expect(resources.body.result.resources.map((item) => item.uri)).toEqual(expect.arrayContaining(['saashup://docs/management', 'saashup://docs/openapi']));
     const guide = await send(rpc('resources/read', { uri: 'saashup://docs/management' })).set('Authorization', admin).expect(200);
     expect(guide.body.result.contents[0].text).toContain('post_restart');
+    const localGuide = await send(rpc('resources/read', { uri: 'saashup://docs/local-deploy' })).set('Authorization', admin).expect(200);
+    expect(localGuide.body.result.contents[0].text).toContain('Forgejo');
     const spec = await send(rpc('resources/read', { uri: 'saashup://docs/openapi' })).set('Authorization', admin).expect(200);
     expect(JSON.parse(spec.body.result.contents[0].text).paths['/instances']).toBeDefined();
-    const denied = await send(rpc('resources/read', { uri: 'saashup://docs/management' })).set('Authorization', owner).expect(200);
-    expect(denied.body.error).toBeTruthy();
+    await send(rpc('resources/read', { uri: 'saashup://docs/management' })).set('Authorization', owner).expect(403);
     const deploy = await send(rpc('prompts/get', { name: 'deploy_to_saashup' })).set('Authorization', admin).expect(200);
     expect(deploy.body.result.messages[0].content.text).toContain('saashup://docs/local-deploy');
     const publisher = await send(rpc('resources/read', { uri: 'saashup://scripts/local-forge-publish.cjs' })).set('Authorization', admin).expect(200);
     expect(publisher.body.result.contents[0].text).toContain('FORGEJO_TOKEN');
-    const ownerPrompt = await send(rpc('prompts/get', { name: 'deploy_to_saashup' })).set('Authorization', owner).expect(200);
-    expect(ownerPrompt.body.error).toBeTruthy();
+    await send(rpc('prompts/get', { name: 'deploy_to_saashup' })).set('Authorization', owner).expect(403);
+  });
+  it('forwards project publishing to the local publisher and reports failures', async () => {
+    const auth = `Bearer ${await token()}`;
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+    const payload = { repository: 'demo', files: [{ path: 'Dockerfile', content: 'FROM scratch' }] };
+    try {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ image: 'registry/demo:v1' }), { status: 201 }));
+      const ok = await send(rpc('tools/call', { name: 'publish_project', arguments: payload })).set('Authorization', auth).expect(200);
+      expect(ok.body.result.isError).toBe(false);
+      expect(JSON.parse(ok.body.result.content[0].text)).toEqual({ status: 201, body: { image: 'registry/demo:v1' } });
+      const [url, options] = fetchMock.mock.calls[0];
+      expect(url).toBe('http://127.0.0.1:18888/publish');
+      expect(options.headers.authorization).toBe('Bearer test-secret');
+      expect(JSON.parse(options.body)).toEqual(payload);
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'failed' }), { status: 500 }));
+      const rejected = await send(rpc('tools/call', { name: 'publish_project', arguments: payload })).set('Authorization', auth).expect(200);
+      expect(rejected.body.result.isError).toBe(true);
+      expect(JSON.parse(rejected.body.result.content[0].text).status).toBe(500);
+      fetchMock.mockRejectedValueOnce(new Error('publisher offline'));
+      const failed = await send(rpc('tools/call', { name: 'publish_project', arguments: payload })).set('Authorization', auth).expect(200);
+      expect(failed.body.result).toMatchObject({ isError: true, content: [{ type: 'text', text: 'Publishing failed: publisher offline' }] });
+    } finally { fetchMock.mockRestore(); }
   });
   it('describes extensible OpenAPI body types when new API operations are added', async () => {
     const spec = require('../../api/openapi');
@@ -115,17 +131,24 @@ describe('MCP endpoint', () => {
     expect(result.body.result.isError).toBe(true);
     expect(result.body.result.content[0].text).toContain('Invalid path parameter');
   });
-  it('forces owner template requests to the owner scope and escapes path parameters', async () => {
-    const owner = `Bearer ${await token('user@example.com')}`;
-    const scoped = await send(rpc('tools/call', { name: 'get_templates', arguments: { query: { owner_only: 'false', include_workflows: 'true', profile: 'prod' } } })).set('Authorization', owner).expect(200);
-    expect(JSON.parse(JSON.parse(scoped.body.result.content[0].text).body).query).toEqual({ owner_only: 'true', profile: 'prod' });
-    const renamed = await send(rpc('tools/call', { name: 'put_enroll_template_name', arguments: { path: { name: 'my app' }, body: { version: 'v2' } } })).set('Authorization', owner).expect(200);
-    expect(JSON.parse(JSON.parse(renamed.body.result.content[0].text).body)).toEqual({ name: 'my app', body: { version: 'v2' } });
-  });
   it('is unavailable when OIDC is disabled', async () => {
     const disabled = express();
     registerMcpRoutes(disabled, { oidcAuth: { enabled: false }, isAdminAllowed: () => true });
     await request(disabled).post('/mcp').expect(503);
+  });
+  it('publishes OAuth resource metadata only when all settings are configured', async () => {
+    const discovery = express();
+    registerMcpRoutes(discovery, { oidcAuth: { enabled: true }, publicBaseUrl: 'https://app.example', issuerUrl: issuer, bearerAudience: 'saashup-api' });
+    const response = await request(discovery).get('/.well-known/oauth-protected-resource/mcp').expect(200);
+    expect(response.headers['access-control-allow-origin']).toBe('*');
+    expect(response.body).toEqual({ resource: 'https://app.example/mcp', authorization_servers: [issuer], bearer_methods_supported: ['header'] });
+    const challenge = express();
+    registerMcpRoutes(challenge, { oidcAuth: { enabled: true }, publicBaseUrl: 'https://app.example', issuerUrl: issuer, bearerAudience: 'saashup-api', adminAllowedEmails: ['admin@example.com'] });
+    const denied = await request(challenge).post('/mcp').expect(401);
+    expect(denied.headers['www-authenticate']).toBe('Bearer resource_metadata="https://app.example/.well-known/oauth-protected-resource/mcp"');
+    const unconfigured = express();
+    registerMcpRoutes(unconfigured, { oidcAuth: { enabled: true }, publicBaseUrl: 'https://app.example', issuerUrl: issuer });
+    await request(unconfigured).get('/.well-known/oauth-protected-resource/mcp').expect(503);
   });
   it('does not expose other paths beneath the MCP endpoint', async () => {
     await request(app).post('/mcp/unrecognized').expect(404).expect(res => {
@@ -137,6 +160,54 @@ describe('MCP endpoint', () => {
     registerMcpRoutes(unconfigured, { oidcAuth: { enabled: true }, adminAllowedEmails: [], isAdminAllowed: () => true });
     await request(unconfigured).post('/mcp').expect(503);
   });
+  it('omits project publishing when the publisher is not configured', async () => {
+    const noPublisher = express(); noPublisher.use(express.json());
+    noPublisher.use((req, _res, next) => { req.authUser = { email: 'admin@example.com' }; req.bearerAuthenticated = true; next(); });
+    registerMcpRoutes(noPublisher, { oidcAuth: { enabled: true }, adminAllowedEmails: ['admin@example.com'], isAdminAllowed: () => true });
+    const result = await request(noPublisher).post('/mcp').set('Accept', 'application/json, text/event-stream').send(rpc('tools/list')).expect(200);
+    expect(result.body.result.tools.map(tool => tool.name)).not.toContain('publish_project');
+  });
+  it('accepts MCP requests received on an IPv6 local socket', async () => {
+    const ipv6App = express(); ipv6App.use(express.json());
+    ipv6App.use((req, _res, next) => {
+      req.authUser = { email: 'admin@example.com' }; req.bearerAuthenticated = true;
+      Object.defineProperty(req.socket, 'localAddress', { value: '::1', configurable: true });
+      next();
+    });
+    registerMcpRoutes(ipv6App, { oidcAuth: { enabled: true }, adminAllowedEmails: ['admin@example.com'], isAdminAllowed: () => true });
+    const response = await request(ipv6App).post('/mcp').set('Accept', 'application/json, text/event-stream').send(rpc('tools/list')).expect(200);
+    expect(response.body.result.tools.map(tool => tool.name)).toContain('get_version');
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ version: '1' }), { headers: { 'content-type': 'application/json' } }));
+    try {
+      const call = await request(ipv6App).post('/mcp').set('Accept', 'application/json, text/event-stream').send(rpc('tools/call', { name: 'get_version', arguments: {} })).expect(200);
+      expect(call.body.result.isError).toBe(false);
+      expect(fetchMock.mock.calls[0][0]).toMatch(/^http:\/\/\[::1\]:\d+\/version$/);
+    } finally { fetchMock.mockRestore(); }
+  });
+});
+
+test('tool documentation follows pagination and its server cannot invoke tools', async () => {
+  const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+  const { createMcpServer, mcpToolDocumentation } = require('../../api/mcp');
+  const list = vi.spyOn(Client.prototype, 'listTools');
+  list.mockResolvedValueOnce({ tools: [{ name: 'get_version' }], nextCursor: 'second' });
+  list.mockResolvedValueOnce({ tools: [{ name: 'publish_project' }] });
+  let blockedApi, blockedPublisher;
+  try {
+    const docs = await mcpToolDocumentation(false, { serverFactory: (callApi, options) => {
+      blockedApi = callApi;
+      blockedPublisher = options.publishProject;
+      return createMcpServer(callApi, options);
+    } });
+    expect(list).toHaveBeenNthCalledWith(1, {});
+    expect(list).toHaveBeenNthCalledWith(2, { cursor: 'second' });
+    expect(docs).toEqual([
+      expect.objectContaining({ name: 'get_version', access: 'administrator' }),
+      expect.objectContaining({ name: 'publish_project', access: 'administrator', available: false }),
+    ]);
+    expect(() => blockedApi()).toThrow('Documentation cannot invoke tools');
+    expect(() => blockedPublisher()).toThrow('Documentation cannot invoke tools');
+  } finally { list.mockRestore(); }
 });
 
 describe('browser assistant MCP bridge', () => {
@@ -164,6 +235,7 @@ describe('browser assistant MCP bridge', () => {
         : res.json({ demo: { image: 'demo-image', env: { TOKEN: 'secret-canary' } } });
     });
     browserApp.get('/session/user', (_req, res) => res.json({ email: 'alice@example.com', admin: false, token: 'secret-canary' }));
+    browserApp.post('/create', (req, res) => res.status(202).json({ accepted: req.body }));
     browserApp.post('/restart', (req, res) => req.body?.instance === 'timeout'
       ? res.status(504).json({ status: 'timeout', events: ['requested', 'secret-canary', 'timeout'], token: 'secret-canary' })
       : res.json({ status: 'finished', events: ['requested', 'secret-canary', 'ready'], token: 'secret-canary' }));
@@ -181,10 +253,21 @@ describe('browser assistant MCP bridge', () => {
     const listed = await apply(send(rpc('tools/list'))).expect(200);
     const names = listed.body.result.tools.map((tool) => tool.name);
     expect(names).toContain('get_instances');
-    expect(names).not.toContain('post_create');
+    expect(names).toContain('post_create');
     expect(names).not.toContain('get_admin_config');
     const called = await apply(send(rpc('tools/call', { name: 'get_version', arguments: {} }))).expect(200);
     expect(JSON.parse(JSON.parse(called.body.result.content[0].text).body)).toEqual({ version: '1.2.3' });
+  });
+  it('only allows owners to submit template orders through the browser create tool', async () => {
+    const apply = req => req.set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=alice');
+    const valid = await apply(send(rpc('tools/call', { name: 'post_create', arguments: { body: { instance: 'demo', order_request: true, order_template: 'demo' } } }))).expect(200);
+    expect(valid.body.result.isError).toBe(false);
+    for (const body of [{ instance: 'demo', enroll_request: true }, { instance: 'demo', order_request: true, order_template: 'demo', token: 'injected' }]) {
+      const invalid = await apply(send(rpc('tools/call', { name: 'post_create', arguments: { body } }))).expect(200);
+      expect(invalid.body.result.isError).toBe(true);
+    }
+    const missing = await apply(send(rpc('tools/call', { name: 'post_create', arguments: {} }))).expect(200);
+    expect(missing.body.result.isError).toBe(true);
   });
   it('limits the browser assistant tool set even for an administrator', async () => {
     const listed = await send(rpc('tools/list')).set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=admin').expect(200);

@@ -239,8 +239,6 @@ let orderPendingFailed = false;
 let orderLastProgressStep = 0;
 let enrollmentStatusPollTimer = null;
 let mailSettings = { owner_email_configured: false };
-let registryWebhookDefaultSecret = "";
-let registryWebhookDefaultLoaded = false;
 let currentImportTab = "run";
 let templateVersionOverride = "";
 let templateNetworkOverride = "";
@@ -314,7 +312,7 @@ const profileFieldHelp = {
   },
   registry_webhook_secret: {
     title: "Registry webhook password",
-    body: "Optional template-specific password for registry webhooks that target this template image. Leave it empty to use the REGISTRY_WEBHOOK_SECRET environment default.",
+    body: "A random password is generated for each new template. You can change it before saving. Registry webhooks require the template's password.",
   },
   smtp_config: {
     title: "SMTP config",
@@ -432,7 +430,11 @@ function selectedTemplateName() {
   return currentAction === "create" ? (createTemplateSelect?.value || "") : (templateSelect?.value || "");
 }
 
+const mcpSettingsForm = document.getElementById("mcpSettingsForm");
+const mcpSettingsMessage = document.getElementById("mcpSettingsMessage");
+const mcpSettingsUrl = document.getElementById("mcpSettingsUrl");
 const actions = {
+  mcp: { endpoint: "/admin/assistant-settings", method: "get", menu: "menu_mcp", title: "MCP", description: "Configure the assistant", submitLabel: "Save", buttonClass: "btn btn-primary", fields: [] },
   environment: {
     endpoint: "/admin/environment",
     method: "get",
@@ -2502,35 +2504,20 @@ function updateTestEmailVisibility() {
     : "Set APP_OWNER_EMAIL to enable test emails";
 }
 
-async function loadRegistryDefaultSecret() {
-  if (isOrderPage || isCatalogPage) return;
-  if (isEnrollPage && !currentAuthUser?.admin) return;
-  if (registryWebhookDefaultLoaded) return;
-  registryWebhookDefaultLoaded = true;
-
-  try {
-    const response = await fetch("/registry-webhook-secret", {
-      headers: { Accept: "application/json" },
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
-    registryWebhookDefaultSecret = data.default_secret || data.secret || "";
-  } catch {
-    registryWebhookDefaultSecret = "";
-  }
-
-  applyRegistryDefaultSecret();
+function randomRegistryWebhookSecret() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function applyRegistryDefaultSecret() {
-  if (!isTemplateAction() || !registryWebhookSecretInput || registryWebhookSecretInput.value || !registryWebhookDefaultSecret) return;
-  registryWebhookSecretInput.value = registryWebhookDefaultSecret;
+  if (!isTemplateAction() || !registryWebhookSecretInput || registryWebhookSecretInput.value) return;
+  if (selectedTemplateName() && createTemplates[selectedTemplateName()]) return;
+  registryWebhookSecretInput.value = randomRegistryWebhookSecret();
 }
 
 function registryWebhookSecretValue() {
-  const value = fieldValue("registry_webhook_secret");
-  if (value === registryWebhookDefaultSecret) return "";
-  return value;
+  return fieldValue("registry_webhook_secret");
 }
 
 function credentialsQuery({ includeTag = false } = {}) {
@@ -3609,8 +3596,16 @@ function syncEnrollmentStatusPolling() {
   }
 }
 
+let lastNavigationOrderCount;
+let lastNavigationEnrollmentCount;
 function renderOrderInstances(instances = orderInstanceCards, limit = orderInstanceLimit) {
   if (!orderInstances) return;
+
+  if (!orderTemplateName && Number.isFinite(Number(limit?.total_used ?? limit?.used))) {
+    const count = Number(limit.total_used ?? limit.used);
+    if (lastNavigationOrderCount !== undefined && lastNavigationOrderCount !== count) window.dispatchEvent(new Event('saashup:inventory-changed'));
+    lastNavigationOrderCount = count;
+  }
 
   orderInstanceCards = Array.isArray(instances) ? instances : [];
   orderInstanceLimit = {
@@ -3654,6 +3649,10 @@ function renderOrderInstances(instances = orderInstanceCards, limit = orderInsta
 function renderEnrollmentInstances(instances = enrollmentCards, limit = enrollmentLimit) {
   if (!enrollInstances) return;
 
+  const count = Number(limit?.used ?? instances.length);
+  if (lastNavigationEnrollmentCount !== undefined && lastNavigationEnrollmentCount !== count) window.dispatchEvent(new Event('saashup:inventory-changed'));
+  lastNavigationEnrollmentCount = count;
+
   enrollmentCards = Array.isArray(instances) ? instances : [];
   enrollmentLimit = {
     max: Number(limit?.max || 0),
@@ -3683,6 +3682,7 @@ function renderEnrollmentInstances(instances = enrollmentCards, limit = enrollme
           <span class="order-instance-copy">
             ${isEnrollmentTemplateCard(item) ? enrollmentTemplateTitle(item) : orderInstanceNameLink(item.instance, item.dns_name)}
             <small>${escapeHtml(item.image || "SaaShup template")}</small>
+            ${enrollmentForgeRepositoryLink(item)}
             <small class="${orderInstanceStatusTextClass(item)}">${orderInstanceStatusText(item)}</small>
           </span>
           ${isEnrollmentTemplateTerminal(item) ? `
@@ -3705,6 +3705,16 @@ function renderEnrollmentInstances(instances = enrollmentCards, limit = enrollme
     </div>
   `;
   syncEnrollmentStatusPolling();
+}
+
+function enrollmentForgeRepositoryLink(item) {
+  if (!currentAuthUser?.admin) return "";
+  // The integration publisher uses this fixed registry and repository owner.
+  // Other registry images do not establish which Git service owns the source.
+  const match = String(item?.image || "").match(/^127\.0\.0\.1:3003\/integration-publisher\/([a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)(?::[^/]+)?$/);
+  if (!match) return "";
+  const url = `http://127.0.0.1:3003/forge/integration-publisher/${encodeURIComponent(match[1])}`;
+  return `<small>Git repository: <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a></small>`;
 }
 
 function isEnrollmentTemplateCard(item) {
@@ -3931,8 +3941,15 @@ async function deleteEnrollTemplate(name) {
       const data = await response.json().catch(() => ({}));
       throw new Error(data.detail || `Delete failed (${response.status})`);
     }
+    const result = await response.json().catch(() => ({}));
     await refreshEnrollLimit();
-    setNotice(`Template "${templateName}" deleted`, "success");
+    const archive = result.forge_archive;
+    const archiveMessage = archive?.status === 'archived' ? ` Forgejo repository archived as ${archive.name}.`
+      : archive?.status === 'rename_only' ? ` Forgejo repository renamed to ${archive.name}, but could not be archived.`
+      : archive?.status === 'in_use' ? ' Forgejo repository kept because another template uses the image.'
+      : archive?.status === 'not_found' ? ' No matching Forgejo repository was found.'
+      : archive ? ' Forgejo repository could not be archived.' : '';
+    setNotice(`Template "${templateName}" deleted.${archiveMessage}`, archive && ['failed', 'unavailable', 'rename_only'].includes(archive.status) ? 'error' : 'success');
   } catch (error) {
     renderEnrollmentInstances(previousCards, previousLimit);
     await refreshEnrollLimit({ showLoading: false, updateNotice: false });
@@ -4372,7 +4389,7 @@ function setAction(actionName, { skipAutoRefresh = false } = {}) {
   exportConfigBtn?.classList.toggle("hidden", actionName !== "config");
   importConfigBtn?.classList.toggle("hidden", actionName !== "config");
   clearCacheBtn?.classList.toggle("hidden", actionName !== "config");
-  clearBtn?.classList.toggle("hidden", actionName === "config" || actionName === "environment" || actionName === "report" || actionName === "workflow" || actionName === "users" || actionName === "payments" || actionName === "documentation");
+  clearBtn?.classList.toggle("hidden", actionName === "config" || actionName === "mcp" || actionName === "environment" || actionName === "report" || actionName === "workflow" || actionName === "users" || actionName === "payments" || actionName === "documentation");
   dockerRunBtn?.classList.toggle("hidden", actionName !== "template");
   templateSelect?.classList.toggle("hidden", actionName !== "template");
   if (isCreateFormAction(actionName)) syncTemplateActions();
@@ -4390,8 +4407,10 @@ function setAction(actionName, { skipAutoRefresh = false } = {}) {
   deleteImageBtn?.classList.toggle("hidden", actionName !== "delete");
   refreshInstancesBtn?.classList.toggle("hidden", isCreateFormAction(actionName));
   if (refreshInstancesBtn && isCreateFormAction(actionName)) refreshInstancesBtn.disabled = true;
-  formCard?.classList.toggle("hidden", actionName === "environment" || actionName === "report" || actionName === "workflow" || actionName === "users" || actionName === "payments" || actionName === "documentation");
+  formCard?.classList.toggle("hidden", actionName === "mcp" || actionName === "environment" || actionName === "report" || actionName === "workflow" || actionName === "users" || actionName === "payments" || actionName === "documentation");
   environmentCard?.classList.toggle("hidden", actionName !== "environment");
+  document.getElementById("mcpCard")?.classList.toggle("hidden", actionName !== "mcp");
+  if (actionName === "mcp") loadMcpSettings();
   paymentCard?.classList.toggle("hidden", actionName !== "payments");
   reportCard?.classList.toggle("hidden", actionName !== "report");
   workflowCard?.classList.toggle("hidden", actionName !== "workflow");
@@ -4441,7 +4460,7 @@ function setAction(actionName, { skipAutoRefresh = false } = {}) {
     refreshImages({ notify: false });
   }
   if (isCreateFormAction(actionName) && !isOrderPage && !isEnrollPage && !isCatalogPage) {
-    loadRegistryDefaultSecret();
+    applyRegistryDefaultSecret();
   }
   if (actionName === "report") {
     updateReportProfileOptions();
@@ -4516,6 +4535,7 @@ function clearActionFields() {
     syncCreateNetwork();
   }
   syncCreateVersion();
+  applyRegistryDefaultSecret();
   ensureRandomCreateInstanceName();
   syncCreateDnsName({ force: true });
   if (currentAction === "restart") setFieldValue("operate_action", "restart");
@@ -4812,12 +4832,12 @@ function openProfileHelp(key) {
 function registryWebhookHelpBody(body) {
   const profile = selectedProfileCredentials().profile || "";
   const template = selectedTemplateName();
-  const secret = fieldValue("registry_webhook_secret") || registryWebhookDefaultSecret || "";
+  const secret = fieldValue("registry_webhook_secret");
   const profileSegment = profile ? encodeURIComponent(profile) : "<config-profile>";
   const templateSegment = template ? encodeURIComponent(template) : "<template>";
   const secretSegment = secret ? `/${encodeURIComponent(secret)}` : "";
   const webhookUrl = `${window.location.origin}/registry-webhook/${profileSegment}/${templateSegment}${secretSegment}`;
-  return `${body}\n\nRegistry webhook URL:\n${webhookUrl}\n\nAdd ?images_to_keep=1, 2 or 3 to the URL to override this template's "Images to keep" setting for that webhook.`;
+  return `${body}\n\nRegistry webhook URL:\n${webhookUrl}\n\nAdd ?images_to_keep=1, 2 or 3 to override this template's "Images to keep" setting. Add delay=300s to wait 300 seconds before processing (maximum 600 seconds). Combine options with &.`;
 }
 
 function closeProfileHelp() {
@@ -5890,6 +5910,12 @@ async function saveCreateTemplate() {
   const name = (prompt("Template name", suggested) || "").trim();
   if (!name) return;
 
+  const selected = createTemplates[suggested];
+  const selectedSecret = selected && (selected.registry_webhook_secret || selected.dockerhub_webhook_secret || "");
+  if (!Object.hasOwn(createTemplates, name) && selected && fieldValue("registry_webhook_secret") === selectedSecret) {
+    setFieldValue("registry_webhook_secret", randomRegistryWebhookSecret());
+  }
+
   const priceInput = field("monthly_price");
   if (priceInput && !priceInput.disabled && !priceInput.validity.valid) {
     priceInput.reportValidity();
@@ -6025,7 +6051,7 @@ function templateWebhookUrl(name) {
   const profile = String(entry?.config_profile || entry?.profile || selectedProfileCredentials().profile || visibleConfigProfileName() || "").trim();
   if (!profile) return "";
 
-  const secret = String(entry?.registry_webhook_secret || entry?.dockerhub_webhook_secret || registryWebhookDefaultSecret || "").trim();
+  const secret = String(entry?.registry_webhook_secret || entry?.dockerhub_webhook_secret || "").trim();
   if (!secret) return "";
   return `${window.location.origin}/registry-webhook/${encodeURIComponent(profile)}/${encodeURIComponent(templateName)}/${encodeURIComponent(secret)}`;
 }
@@ -7933,6 +7959,17 @@ loadTemplateBtn?.addEventListener("click", loadSelectedTemplate);
 orderTemplateBtn?.addEventListener("click", openSelectedTemplateOrder);
 logoutBtn?.addEventListener("click", logout);
 clearCacheBtn?.addEventListener("click", clearLocalCache);
+document.querySelectorAll(".nav-section-label").forEach((section) => {
+  section.addEventListener("click", () => {
+    const expanded = section.getAttribute("aria-expanded") !== "true";
+    section.setAttribute("aria-expanded", String(expanded));
+    let item = section.nextElementSibling;
+    while (item && !item.classList.contains("nav-section-label")) {
+      if (item.classList.contains("nav-item")) item.classList.toggle("nav-section-hidden", !expanded);
+      item = item.nextElementSibling;
+    }
+  });
+});
 sidebarToggle?.addEventListener("click", () => {
   setSidebarCollapsed(!appShell?.classList.contains("sidebar-collapsed"));
 });
@@ -8309,7 +8346,6 @@ async function initializePage() {
       const canEnroll = configureEnrollDefaultConfig();
       if (canEnroll) {
         setImportTab("run");
-        await loadRegistryDefaultSecret();
         const pending = restorePendingEnrollment();
         if (pending) {
           setEnrollSubmitInProgress(true);
@@ -8363,3 +8399,79 @@ async function initializePage() {
 }
 
 initializePage();
+
+if (mcpSettingsUrl) mcpSettingsUrl.textContent = `${window.location.origin}/mcp`;
+const mcpModels = {
+  openai: ['gpt-6.2-sol', 'gpt-6-luna', 'gpt-6.3-astra', 'gpt-4.1-mini', 'gpt-4.1'],
+  anthropic: ['claude-haiku-4-5', 'claude-sonnet-4-6', 'claude-sonnet-5', 'claude-opus-4-6', 'claude-opus-5'],
+};
+const mcpModelValues = {};
+let mcpCurrentProvider = '';
+function updateMcpProvider(provider, model = '') {
+  if (!mcpSettingsForm) return;
+  const active = Boolean(mcpModels[provider]);
+  mcpSettingsForm.querySelectorAll('[data-ai-provider]').forEach(field => {
+    const visible = field.dataset.aiProvider === provider;
+    field.hidden = !visible;
+    field.querySelectorAll('input, select').forEach(input => { input.disabled = !visible; });
+  });
+  mcpSettingsForm.querySelectorAll('[data-ai-field]').forEach(field => {
+    field.hidden = !active;
+    field.querySelectorAll('input, select').forEach(input => { input.disabled = !active; });
+  });
+  const select = document.getElementById('mcpModelSelect');
+  const input = mcpSettingsForm.elements.ASSISTANT_AI_MODEL;
+  select.replaceChildren();
+  for (const [value, label] of [['', 'Choose a model'], ...(mcpModels[provider] || []).map(value => [value, value]), ['__custom__', 'Other model…']]) {
+    select.add(new Option(label, value));
+  }
+  select.required = active;
+  input.value = model;
+  select.value = !model ? '' : (mcpModels[provider] || []).includes(model) ? model : '__custom__';
+  document.getElementById('mcpCustomModelField').hidden = !active || select.value !== '__custom__';
+  input.required = active && select.value === '__custom__';
+  mcpCurrentProvider = provider;
+}
+mcpSettingsForm?.elements.ASSISTANT_AI_PROVIDER.addEventListener('change', event => {
+  if (mcpCurrentProvider) mcpModelValues[mcpCurrentProvider] = mcpSettingsForm.elements.ASSISTANT_AI_MODEL.value;
+  updateMcpProvider(event.target.value, mcpModelValues[event.target.value] || '');
+});
+document.getElementById('mcpModelSelect')?.addEventListener('change', event => {
+  const custom = event.target.value === '__custom__';
+  const input = mcpSettingsForm.elements.ASSISTANT_AI_MODEL;
+  input.value = custom ? '' : event.target.value;
+  input.required = custom;
+  document.getElementById('mcpCustomModelField').hidden = !custom;
+});
+async function loadMcpSettings() {
+  if (!mcpSettingsForm) return;
+  try {
+    const response = await fetch('/admin/assistant-settings', { headers: { Accept: 'application/json' } });
+    if (!response.ok) throw new Error('Unable to load MCP settings.');
+    const settings = await response.json();
+    for (const [name, value] of Object.entries(settings)) {
+      if (name === 'OPENAI_API_KEY' || name === 'ANTHROPIC_API_KEY') continue;
+      if (mcpSettingsForm.elements[name]) mcpSettingsForm.elements[name].value = value;
+    }
+    document.getElementById('openaiKeyStatus').textContent = settings.OPENAI_API_KEY ? 'Key configured' : 'No key configured';
+    document.getElementById('anthropicKeyStatus').textContent = settings.ANTHROPIC_API_KEY ? 'Key configured' : 'No key configured';
+    Object.keys(mcpModelValues).forEach(key => delete mcpModelValues[key]);
+    updateMcpProvider(settings.ASSISTANT_AI_PROVIDER, settings.ASSISTANT_AI_MODEL);
+  } catch (error) { mcpSettingsMessage.textContent = error.message; }
+}
+mcpSettingsForm?.addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = mcpSettingsForm.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const data = Object.fromEntries(new FormData(mcpSettingsForm));
+    const response = await fetch('/admin/assistant-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || 'Unable to save MCP settings.');
+    mcpSettingsForm.elements.OPENAI_API_KEY.value = '';
+    mcpSettingsForm.elements.ANTHROPIC_API_KEY.value = '';
+    await loadMcpSettings();
+    mcpSettingsMessage.textContent = 'Settings saved.';
+  } catch (error) { mcpSettingsMessage.textContent = error.message; }
+  finally { button.disabled = false; }
+});

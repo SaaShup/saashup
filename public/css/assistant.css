@@ -12,4 +12,38 @@ body.assistant-page .composer{position:sticky;bottom:12px;z-index:5}
 body.assistant-page .order-footer{position:static;width:100%;margin-top:24px}
 
 .connection-error{display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;margin:12px 0;color:var(--danger);font-size:13px}.connection-error.hidden{display:none}.connection-error button{border:0;border-radius:10px;background:var(--primary);color:white;font-weight:700;padding:9px 14px;cursor:pointer}
+.assistant-action-controls{display:flex;gap:8px;margin-top:12px}.assistant-action-controls button{border:1px solid var(--border);border-radius:8px;padding:8px 14px;background:var(--primary);color:white;cursor:pointer}.assistant-action-controls button+button{background:var(--button-soft);color:var(--text)}.assistant-action-controls button:disabled{opacity:.5;cursor:default}
 
+
+.assistant-usage{margin:14px 4px 0;color:var(--muted);font-size:12px}
+.assistant-usage.hidden{display:none}
+.assistant-usage-heading{display:flex;justify-content:space-between;gap:12px;font-weight:700}
+.assistant-usage progress{display:block;width:100%;height:7px;margin:7px 0 5px;accent-color:var(--primary)}
+.assistant-usage small{font-size:11px}
+
+.assistant-account{position:fixed;top:18px;right:18px;z-index:10;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+body.assistant-page .assistant-account .order-auth{position:static}
+@media(max-width:720px){body.assistant-page .assistant-account{position:static;grid-column:2;grid-row:1;min-width:0;align-items:stretch}body.assistant-page .assistant-account .assistant-clear-chat{align-self:flex-end}}
+.assistant-clear-chat{border:1px solid var(--border);border-radius:10px;padding:8px 12px;background:var(--panel);color:var(--text);font:inherit;font-size:12px;font-weight:700;cursor:pointer}
+.assistant-clear-chat:hover{border-color:var(--primary);color:var(--primary)}
+.assistant-clear-chat:disabled{opacity:.5;cursor:not-allowed}
+
+.composer .assistant-add-project{display:grid;place-items:center;flex:none;width:40px;height:40px;padding:0;border:1px solid var(--border);border-radius:50%;background:var(--button-soft);color:var(--text);font:inherit;font-size:24px;line-height:1;cursor:pointer}
+.composer .assistant-add-project:hover{border-color:var(--primary);color:var(--primary)}
+.composer .assistant-add-project.hidden{display:none}
+.project-dialog{width:min(480px,calc(100% - 32px));max-height:calc(100% - 32px);overflow:auto;border:1px solid var(--border);border-radius:18px;padding:24px;background:var(--panel);color:var(--text);box-shadow:var(--shadow)}
+.project-dialog::backdrop{background:rgba(0,0,0,.65)}
+.project-dialog-header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.project-dialog-header h2{margin:0;font-size:1.3rem}
+.project-dialog-close{border:0;background:transparent;color:var(--muted);font-size:28px;cursor:pointer}
+.project-dialog>p,.project-notice,.project-version{color:var(--muted);font-size:13px;line-height:1.5}
+#addProjectForm{display:grid;gap:9px;margin-top:18px}
+#addProjectForm label{font-size:13px;font-weight:700}
+#addProjectForm input{min-width:0;width:100%;padding:10px;border:1px solid var(--border);border-radius:10px;background:var(--field-bg);color:var(--text);font:inherit}
+#addProjectForm input[type=file]{font-size:13px}
+.project-version,.project-notice{margin:4px 0}
+.project-dialog-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:8px}
+.project-dialog-actions button{border:0;border-radius:10px;padding:10px 14px;background:var(--primary);color:white;font:inherit;font-size:13px;font-weight:700}
+.project-dialog-actions .project-cancel{border:1px solid var(--border);background:var(--button-soft);color:var(--text);cursor:pointer}
+.project-dialog-actions button:disabled{opacity:.5;cursor:not-allowed}
+#projectProgress{width:100%;height:10px;margin:20px 0 8px;accent-color:var(--primary)}

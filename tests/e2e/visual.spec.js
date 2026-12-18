@@ -143,6 +143,7 @@ async function openVisualPage(page, path) {
   }
   await openAdmin(page, visualConfig, visualTemplates, [], undefined, path);
   await page.waitForSelector("body:not(.app-booting)");
+  await page.evaluate(() => window.scrollTo(0, 0));
 }
 
 async function expectAdminReady(page) {

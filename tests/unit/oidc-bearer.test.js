@@ -58,6 +58,20 @@ describe('Keycloak bearer authentication', () => {
       await request(app).get('/protected').set('Authorization', `Bearer ${value}`).set('Accept', 'application/json').expect(401);
     }
   });
+  it('rejects access tokens with an empty subject and without required claims', async () => {
+    const make = async builder => builder.setProtectedHeader({ alg: 'RS256', kid: 'test-key' }).setIssuer(issuer).setAudience('saashup-api').sign(privateKey);
+    const emptySubject = await make(new jose.SignJWT({ typ: 'Bearer' }).setSubject('').setIssuedAt().setExpirationTime('5m'));
+    const noExpiry = await make(new jose.SignJWT({ typ: 'Bearer' }).setSubject('user-1').setIssuedAt());
+    const noIssuedAt = await make(new jose.SignJWT({ typ: 'Bearer' }).setSubject('user-1').setExpirationTime('5m'));
+    for (const bearer of [emptySubject, noExpiry, noIssuedAt]) {
+      const response = await request(app).get('/protected').set('Authorization', `Bearer ${bearer}`).set('Accept', 'application/json').expect(401);
+      expect(response.headers['www-authenticate']).toContain('invalid_token');
+    }
+  });
+  it('redirects an unauthenticated browser to login with a return path', async () => {
+    const response = await request(app).get('/protected?tab=overview').set('Accept', 'text/html').expect(302);
+    expect(response.headers.location).toBe('/login?rd=%2Fprotected%3Ftab%3Doverview');
+  });
   it('rejects malformed bearer headers and a missing bearer audience', async () => {
     for (const header of ['Bearer', 'Bearer two tokens']) await request(app).get('/protected').set('Authorization', header).set('Accept', 'application/json').expect(401);
     const auth = createOidcAuth({ enabled: true, clientId: 'web', clientSecret: 'secret', issuerUrl: issuer, redirectUri: 'https://app.example/oidc/callback' });
@@ -78,14 +92,46 @@ describe('Keycloak bearer authentication', () => {
       const makeApp = () => { const auth = createOidcAuth({ enabled: true, clientId: 'web', clientSecret: 'secret', issuerUrl: issuer, redirectUri: 'https://app.example/oidc/callback', bearerAudience: 'saashup-api' }); const app = express(); app.use(auth.attachUser); app.get('/protected', auth.loginRequired, (_req, res) => res.json({ ok: true })); return app; };
       const bearer = `Bearer ${await token()}`;
       await request(makeApp()).get('/protected').set('Authorization', bearer).set('Accept', 'application/json').expect(401);
+      metadata = { issuer };
+      await request(makeApp()).get('/protected').set('Authorization', bearer).set('Accept', 'application/json').expect(401);
       metadata = { issuer, jwks_uri: 'http://remote.example/keys' };
       await request(makeApp()).get('/protected').set('Authorization', bearer).set('Accept', 'application/json').expect(401);
       metadata = { issuer, jwks_uri: 'https://keycloak.example/keys' };
       await request(makeApp()).get('/protected').set('Authorization', bearer).expect(200);
-      expect(discoveries).toBe(3);
+      expect(discoveries).toBe(4);
     } finally {
       setOidcFetchForTests(async (url) => new Response(JSON.stringify(String(url).includes('openid-configuration') ? { issuer, jwks_uri: 'https://keycloak.example/keys' } : { keys: [jwk] })));
     }
+  });
+  it('retries failed discovery and accepts a loopback JWKS URL', async () => {
+    let attempts = 0;
+    setOidcFetchForTests(async (url) => {
+      if (String(url).includes('openid-configuration')) {
+        attempts++;
+        if (attempts === 1) throw new Error('discovery offline');
+        return new Response(JSON.stringify({ issuer, jwks_uri: 'http://127.0.0.1:8080/keys' }));
+      }
+      return new Response(JSON.stringify({ keys: [jwk] }), { headers: { 'Content-Type': 'application/json' } });
+    });
+    try {
+      const auth = createOidcAuth({ enabled: true, clientId: 'web', clientSecret: 'secret', issuerUrl: issuer, redirectUri: 'https://app.example/oidc/callback', bearerAudience: 'saashup-api' });
+      const retryApp = express(); retryApp.use(auth.attachUser); retryApp.get('/protected', auth.loginRequired, (req, res) => res.json(req.authUser));
+      const authorization = `Bearer ${await token()}`;
+      await request(retryApp).get('/protected').set('Authorization', authorization).expect(401);
+      const response = await request(retryApp).get('/protected').set('Authorization', authorization).expect(200);
+      expect(response.body.email).toBe('admin@example.com');
+      expect(attempts).toBe(2);
+    } finally {
+      setOidcFetchForTests(async url => new Response(JSON.stringify(String(url).includes('openid-configuration') ? { issuer, jwks_uri: 'https://keycloak.example/keys' } : { keys: [jwk] }), { headers: { 'Content-Type': 'application/json' } }));
+    }
+  });
+  it('allows requests and safe local login when OIDC is disabled', async () => {
+    const auth = createOidcAuth({ enabled: false });
+    const localApp = express(); localApp.use(auth.attachUser);
+    localApp.get('/protected', auth.loginRequired, (_req, res) => res.sendStatus(200));
+    localApp.get('/login', (req, res, next) => auth.login(req, res).catch(next));
+    await request(localApp).get('/protected').set('Authorization', 'Bearer invalid').expect(200);
+    await request(localApp).get('/login').query({ rd: '//attacker.example' }).expect(302).expect('Location', '/');
   });
   it('uses the provider logout endpoint and a safe post-logout redirect', async () => {
     setOidcFetchForTests(async () => new Response(JSON.stringify({ issuer, end_session_endpoint: 'https://keycloak.example/logout' })));

@@ -148,6 +148,9 @@ function createBuyerPayments({ customers, stripeSettings, readState, writeState,
     });
   }
   async function remove(identity, id) {
+    function rejectUnpaidBalance() {
+      throw fail('Keep at least one card until your outstanding usage and invoices are paid.', 409);
+    }
     const ctx = await context(identity);
     let release;
     try { release = await paymentGuard.acquire(identity, 'remove-card'); }
@@ -169,7 +172,7 @@ function createBuyerPayments({ customers, stripeSettings, readState, writeState,
             if (typeof billingObligations !== 'function') throw new Error('Billing verification is unavailable.');
             owes = await billingObligations(identity);
           } catch { throw fail('Could not verify outstanding billing. Please try again later.', 503); }
-          if (owes) throw fail('Keep at least one card until your outstanding usage and invoices are paid.', 409);
+          owes && rejectUnpaidBalance();
         }
         if (card.default) {
           const replacement = data.cards.find((item) => item.id !== id && cardNotExpired(item)) || data.cards.find((item) => item.id !== id);
@@ -180,7 +183,7 @@ function createBuyerPayments({ customers, stripeSettings, readState, writeState,
         detached = true;
         await writeState((state) => {
           const entry = state.stripe_customers?.[ctx.key];
-          if (entry) entry.verified_cards = (entry.verified_cards || []).filter((item) => item !== id);
+          entry && (entry.verified_cards = (entry.verified_cards || []).filter((item) => item !== id));
           return state;
         });
         return { removed: true };
@@ -208,7 +211,8 @@ function registerBuyerPaymentRoutes(app, deps) {
   const json = (req, res, next) => {
     if (!req.is('application/json')) return res.status(415).json({ detail: 'JSON is required.' });
     const origin = req.get('origin');
-    if (origin) { try { if (new URL(origin).host !== req.get('host')) return res.status(403).json({ detail: 'Invalid request origin.' }); } catch { return res.status(403).json({ detail: 'Invalid request origin.' }); } }
+    if (!origin) return next();
+    try { if (new URL(origin).host !== req.get('host')) return res.status(403).json({ detail: 'Invalid request origin.' }); } catch { return res.status(403).json({ detail: 'Invalid request origin.' }); }
     next();
   };
   const route = (handler) => async (req, res) => {

@@ -1,6 +1,6 @@
 # Image and container management through MCP
 
-The external `/mcp` endpoint uses the caller's bearer token and the same authorization as the HTTP API. This guide and the OpenAPI resource are available to administrators. Tool results contain an HTTP status and a response body; inspect both before reporting success. Inventory and configuration may contain secrets. Ask for clarification when the target or intended action is ambiguous.
+The external `/mcp` endpoint requires an administrator's bearer token and enforces the same authorization as the HTTP API. Buyers can use the built-in assistant with their browser session. This guide and the OpenAPI resource are available to administrators. Tool results contain an HTTP status and a response body; inspect both before reporting success. Inventory and configuration may contain secrets. Ask for clarification when the target or intended action is ambiguous.
 
 ## Discover inventory and templates
 

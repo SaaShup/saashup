@@ -1,14 +1,14 @@
 # Deploy a local project to the integration stack
 
-This administrator workflow supports ChatGPT over an existing SaaShup MCP connection. The integration-stack publisher receives project files, builds on the integration Docker host and publishes to the local Forgejo. It does not run application tests or CI. The project must fit in 200 UTF-8 text files and 500 KB, including `Dockerfile` and `.dockerignore`; binary files are not supported.
+This administrator workflow supports ChatGPT over an existing SaaShup MCP connection. The SaaShup container receives project files, builds on the integration Docker host and publishes to the local Forgejo. It does not run application tests or CI. The project must fit in 200 UTF-8 text files and 500 KB, including `Dockerfile` and `.dockerignore`; binary files are not supported.
 
 ## Publish from ChatGPT
 
-Start the integration stack with `npm run integration:up`. It creates a non-administrator `integration-publisher` Forgejo account and a private publisher service; the service creates and stores its own Forgejo token. The defaults are integration fixtures only. To change the service account password or internal publisher secret for a fresh stack, set `INTEGRATION_FORGE_PUBLISHER_PASSWORD` or `INTEGRATION_PUBLISHER_SECRET` before starting it. Existing accounts and stored tokens are not automatically rotated.
+Start the integration stack with `npm run integration:up`. SaaShup runs the build helper locally and uses a non-administrator `integration-publisher` Forgejo account. The assistant integration test configures the registry and waits for the build helper. The defaults are integration fixtures only. To change the service account password for a fresh stack, set `INTEGRATION_FORGE_PUBLISHER_PASSWORD` before starting it. Existing accounts and stored tokens are not automatically rotated.
 
 After connecting to SaaShup MCP as an administrator, ask ChatGPT to deploy the project. It should call `publish_project` with a repository name and the complete project text files. If no version is supplied, the first is `v1.0.0`; later releases increment the minor component of the highest stable semantic-version Git tag and reset the patch to zero (for example, `v1.2.3` becomes `v1.3.0`). Prerelease and non-semantic tags are ignored. An explicit unused version may also be supplied. Each subsequent call must use the same repository name and include the complete project again; omitted files are deleted from the next revision. The publisher builds locally, pushes the source and image, tags the revision and creates a release. Then it uses the SaaShup operations below to enroll or upgrade the image. Publishing alone is not a deployment. Existing profile, Docker host and registry configuration are required; see the prerequisites below. Failed steps can leave a repository, image or tag behind, so inspect Forgejo before retrying with a new version.
 
-The publisher has access to the integration host's Docker socket and builds Dockerfiles supplied by the administrator. It is intended for the local integration environment and must not be exposed as a general multi-user build service.
+The SaaShup container has access to the integration host's Docker socket and builds Dockerfiles supplied by the administrator. It is intended for the local integration environment and must not be exposed as a general multi-user build service.
 
 ## Prerequisites
 

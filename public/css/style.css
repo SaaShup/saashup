@@ -663,7 +663,25 @@ body.catalog-page .order-page-menu a {
   border-radius: 999px;
   color: var(--muted);
   text-decoration: none;
+  position: relative;
 }
+
+.order-page-menu .navigation-count {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #1769f5;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+}
+.order-page-menu .navigation-count.limit-reached { background: #d32f2f; }
 
 body.order-page .order-page-menu a.hidden,
 body.enroll-page .order-page-menu a.hidden,

@@ -87,3 +87,16 @@ test('error page uses the selected local branding when no branding store is conf
   const response = await request(app).get('/api/error-pages/404').expect(404);
   expect(response.text).toContain('Local footer');
 });
+
+test('error page tolerates a selected branding that no longer exists', async () => {
+  const express = require('express'); const request = require('supertest');
+  const { registerSystemRoutes } = require('../../api/system');
+  const app = express(); const pass = (_req, _res, next) => next();
+  registerSystemRoutes(app, {
+    authUserFromRequest: () => ({}), dataPath: os.tmpdir(), oidcAuth: { attachUser: pass, loginRequired: pass, callback: pass },
+    packageJson: { name: 'test', version: '1' }, publicPath: path.resolve(__dirname, '../../public'), requireAdmin: pass,
+    readState: () => ({ error_page_branding: 'Missing' }),
+  });
+  const response = await request(app).get('/api/error-pages/404').expect(404);
+  expect(response.text).toContain('SaaShup');
+});

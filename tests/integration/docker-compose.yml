@@ -1,6 +1,6 @@
 services:
   agent:
-    image: ghcr.io/saashup/agent:${INTEGRATION_AGENT_IMAGE_TAG:-v2.9.0}
+    image: ghcr.io/saashup/agent:${INTEGRATION_AGENT_IMAGE_TAG:-v2.10.0}
     pull_policy: always
     container_name: integration-agent
     environment:
@@ -15,7 +15,7 @@ services:
     restart: unless-stopped
 
   paashup:
-    image: ghcr.io/saashup/paashup:${INTEGRATION_PAASHUP_IMAGE_TAG:-2.24.0}
+    image: ghcr.io/saashup/paashup:${INTEGRATION_PAASHUP_IMAGE_TAG:-2.24.3}
     pull_policy: always
     container_name: integration-paashup
     environment:
@@ -89,7 +89,7 @@ services:
       - integration-grafana-data:/var/lib/grafana
 
   forgejo:
-    image: ghcr.io/saashup/forge:${INTEGRATION_FORGE_IMAGE_TAG:-v1.0.0}
+    image: ghcr.io/saashup/forge:${INTEGRATION_FORGE_IMAGE_TAG:-v1.1.0}
     pull_policy: always
     container_name: integration-forgejo
     network_mode: service:keycloak
@@ -105,9 +105,9 @@ services:
         chown -R 1000:1000 /data/forge-secrets
         exec /usr/bin/entrypoint /usr/bin/s6-svscan /etc/s6
     environment:
-      FORGEJO__server__HTTP_PORT: 3003
+      FORGEJO__server__HTTP_PORT: 3004
       FORGEJO__server__DOMAIN: 127.0.0.1
-      FORGEJO__server__ROOT_URL: http://127.0.0.1:${INTEGRATION_FORGE_PORT:-3003}/
+      FORGEJO__server__ROOT_URL: http://127.0.0.1:${INTEGRATION_FORGE_PORT:-3003}/forge/
       FORGEJO__session__COOKIE_SECURE: "false"
       FORGEJO__oauth2_client__USERNAME: userid
       FORGEJO__service__ENABLE_INTERNAL_SIGNIN: "true"
@@ -115,7 +115,7 @@ services:
       FORGEJO__service__ALLOW_ONLY_EXTERNAL_REGISTRATION: "false"
     labels:
       prometheus_scrape: "true"
-      prometheus_address: integration-keycloak:3003
+      prometheus_address: integration-keycloak:3004
       prometheus_path: /metrics
     depends_on:
       keycloak-bootstrap:
@@ -123,8 +123,24 @@ services:
     volumes:
       - integration-forge-data:/data
 
+  forge-proxy:
+    image: saashup/integration-forge-proxy:integration
+    build:
+      context: .
+      dockerfile: forge-proxy.Dockerfile
+    container_name: integration-forge-proxy
+    network_mode: service:keycloak
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        printf '%s\n' 'events {}' 'http { server { listen 3003; client_max_body_size 0; location /forge/ { proxy_pass http://127.0.0.1:3004/; proxy_set_header Host $$http_host; proxy_set_header X-Forwarded-Proto $$scheme; proxy_set_header X-Forwarded-For $$proxy_add_x_forwarded_for; } location /v2/ { proxy_pass http://127.0.0.1:3004; proxy_set_header Host $$http_host; proxy_set_header X-Forwarded-Proto $$scheme; proxy_set_header X-Forwarded-For $$proxy_add_x_forwarded_for; } } }' > /tmp/nginx.conf
+        exec nginx -c /tmp/nginx.conf -g 'daemon off;'
+    depends_on:
+      - forgejo
+
   forge-bootstrap:
-    image: ghcr.io/saashup/forge:${INTEGRATION_FORGE_IMAGE_TAG:-v1.0.0}
+    image: ghcr.io/saashup/forge:${INTEGRATION_FORGE_IMAGE_TAG:-v1.1.0}
     pull_policy: always
     container_name: integration-forge-bootstrap
     network_mode: service:keycloak
@@ -136,7 +152,7 @@ services:
       - -ec
       - |
         attempts=0
-        until wget -q -O /dev/null http://localhost:3003/api/healthz; do
+        until wget -q -O /dev/null http://127.0.0.1:3003/forge/api/healthz; do
           attempts=$$((attempts + 1))
           [ "$$attempts" -lt 60 ] || { echo 'Forgejo did not become ready' >&2; exit 1; }
           sleep 2
@@ -155,29 +171,12 @@ services:
         fi
         su-exec git forgejo --config /data/gitea/conf/app.ini admin auth "$$@" --name keycloak --provider openidConnect --key integration-forge --secret integration-only --auto-discover-url "http://localhost:$$KEYCLOAK_PORT/realms/integration-realm/.well-known/openid-configuration" --scopes openid --scopes profile --scopes email --required-claim-name groups --required-claim-value /SaasHup-Admins --group-claim-name groups --admin-group /SaasHup-Admins
     depends_on:
-      - forgejo
+      - forge-proxy
     volumes:
       - integration-forge-data:/data
 
-  publisher:
-    build:
-      context: ../..
-      dockerfile: scripts/integration-publisher.Dockerfile
-    image: saashup/integration-publisher:integration
-    container_name: integration-publisher
-    network_mode: service:keycloak
-    environment:
-      PUBLISHER_SHARED_SECRET: ${INTEGRATION_PUBLISHER_SECRET:-integration-only-publisher}
-      FORGEJO_PUBLISHER_PASSWORD: ${INTEGRATION_FORGE_PUBLISHER_PASSWORD:-integration-only}
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      - integration-publisher-data:/publisher-data
-    depends_on:
-      forge-bootstrap:
-        condition: service_completed_successfully
-
   traefik:
-    image: saashup/traefik:${INTEGRATION_TRAEFIK_IMAGE_TAG:-v3.8.0}
+    image: saashup/traefik:${INTEGRATION_TRAEFIK_IMAGE_TAG:-v3.9.0}
     pull_policy: always
     container_name: integration-traefik
     command:
@@ -195,8 +194,12 @@ services:
       - agent
   
   keycloak:
-    image: ghcr.io/saashup/keycloak:${INTEGRATION_KEYCLOAK_IMAGE_TAG:-v1.4.0}
-    pull_policy: always
+    image: saashup/integration-keycloak:integration
+    build:
+      context: .
+      dockerfile: keycloak.Dockerfile
+      args:
+        KEYCLOAK_TAG: ${INTEGRATION_KEYCLOAK_IMAGE_TAG:-v1.4.0}
     container_name: integration-keycloak
     labels:
       traefik.enable: "false"
@@ -211,8 +214,6 @@ services:
       GRAFANA_OIDC_CLIENT_SECRET: integration-only
       SAASHUP_OIDC_CLIENT_SECRET: integration-only
       PAASBOX_OIDC_CLIENT_SECRET: integration-only
-    volumes:
-      - ./keycloak-realm.json:/tmp/integration-realm.json:ro
     ports:
       - "${INTEGRATION_KEYCLOAK_PORT:-8083}:${INTEGRATION_KEYCLOAK_PORT:-8083}"
       - "${INTEGRATION_APP_PORT:-3000}:1880"
@@ -220,17 +221,15 @@ services:
       - "127.0.0.1:${INTEGRATION_FORGE_PORT:-3003}:3003"
 
   keycloak-bootstrap:
-    image: saashup/integration-app:integration
+    image: saashup/integration-keycloak-bootstrap:integration
     build:
-      context: ../..
+      context: .
+      dockerfile: keycloak-bootstrap.Dockerfile
     container_name: integration-keycloak-bootstrap
-    entrypoint: ["node", "/bootstrap/keycloak-clients.cjs"]
     environment:
       KEYCLOAK_PORT: ${INTEGRATION_KEYCLOAK_PORT:-8083}
       GRAFANA_PORT: ${INTEGRATION_GRAFANA_PORT:-3002}
       FORGE_PORT: ${INTEGRATION_FORGE_PORT:-3003}
-    volumes:
-      - ./keycloak-clients.cjs:/bootstrap/keycloak-clients.cjs:ro
     depends_on:
       - keycloak
 
@@ -248,7 +247,6 @@ services:
       CREATE_RECREATE_DELAY_MS: 5000
       RECREATE_OPERATION_SETTLE_DELAY_MS: 10000
       ENROLL_CREATE_RECREATE_DELAY_MS: 2000
-      REGISTRY_WEBHOOK_SECRET: secret
       ADMIN_ALLOWED_EMAILS: admin@local.test
       OIDC_ENABLED: "true"
       OIDC_ISSUER_URL: http://localhost:${INTEGRATION_KEYCLOAK_PORT:-8083}/realms/integration-realm
@@ -256,21 +254,37 @@ services:
       OIDC_CLIENT_SECRET: integration-only
       OIDC_REDIRECT_URI: http://127.0.0.1:${INTEGRATION_APP_PORT:-3000}/oidc/callback
       OIDC_BEARER_AUDIENCE: saashup-api
+      ASSISTANT_AI_PROVIDER: ${INTEGRATION_ASSISTANT_AI_PROVIDER:-openai}
+      ASSISTANT_AI_MODEL: ${INTEGRATION_ASSISTANT_AI_MODEL:-gpt-4.1-mini}
+      OPENAI_API_KEY: ${INTEGRATION_OPENAI_API_KEY:-${OPENAI_API_KEY:-}}
+      ANTHROPIC_API_KEY: ${INTEGRATION_ANTHROPIC_API_KEY:-}
+      ASSISTANT_OPENAI_BASE_URL: ${INTEGRATION_OPENAI_BASE_URL:-}
+      ASSISTANT_DAILY_REQUEST_LIMIT: ${INTEGRATION_ASSISTANT_DAILY_REQUEST_LIMIT:-100}
       SESSION_SECRET: integration-only
       PUBLIC_IMAGE: false
-      INTEGRATION_PUBLISHER_SECRET: ${INTEGRATION_PUBLISHER_SECRET:-integration-only-publisher}
+      FORGEJO_URL: http://integration-keycloak:3003/forge
+      FORGEJO_REGISTRY: 127.0.0.1:${INTEGRATION_FORGE_PORT:-3003}
+      FORGEJO_PUBLISHER_USERNAME: integration-publisher
+      FORGEJO_PUBLISHER_PASSWORD: ${INTEGRATION_FORGE_PUBLISHER_PASSWORD:-integration-only}
       BRANDING_LIMIT: 5
       NODE_TLS_REJECT_UNAUTHORIZED: 0
     depends_on:
-      - keycloak
-      - paashup
-      - smtp
+      keycloak:
+        condition: service_started
+      paashup:
+        condition: service_started
+      smtp:
+        condition: service_started
+      forge-bootstrap:
+        condition: service_completed_successfully
+    group_add:
+      - "${DOCKER_SOCK_GID:-999}"
     volumes:
       - integration-app-data:/data
+      - /var/run/docker.sock:/var/run/docker.sock:rw
 
 volumes:
   integration-app-data:
   integration-prometheus-data:
   integration-grafana-data:
   integration-forge-data:
-  integration-publisher-data:

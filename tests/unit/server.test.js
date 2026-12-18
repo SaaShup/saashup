@@ -657,13 +657,13 @@ describe("server helpers", () => {
     expect(registryWebhookEvents({ push_data: { tag: "1.0.0" } })).toEqual([]);
   });
 
-  test("allows registry webhooks without a profile when no secrets match", () => {
+  test("rejects registry webhooks when no template secret matches", () => {
     expect(registryWebhookAllowed({
       body: {},
       params: {},
       query: {},
       get: () => "",
-    }, [])).toBe(true);
+    }, [])).toBe(false);
   });
 
   test("registry webhook helpers cover secret fallback branches", () => {
@@ -697,18 +697,21 @@ describe("server helpers", () => {
     expect(helpers.registryWebhookTemplateSecret("prod", "profiled", [{ image: "saashup/app", tag: "1" }])).toBe("template-secret");
     expect(helpers.registryWebhookTemplateSecret("prod", "fallback", [{ image: "saashup/fallback", tag: "1" }])).toBe("");
 
-    expect(helpers.registrySecretForTemplate("missing")).toBe("global-secret");
+    expect(helpers.registrySecretForTemplate("missing")).toBe("");
     expect(helpers.registrySecretForTemplate("direct", "saashup/direct:1")).toBe("direct-secret");
-    expect(helpers.registrySecretForTemplate("profiled", "other/app:1")).toBe("global-secret");
+    expect(helpers.registrySecretForTemplate("profiled", "other/app:1")).toBe("");
     expect(helpers.registrySecretForTemplate("profiled", "saashup/app:1")).toBe("template-secret");
-    expect(helpers.registrySecretForTemplate("fallback", "saashup/fallback:1")).toBe("global-secret");
-    expect(helpers.registrySecretForTemplate("defaulted")).toBe("global-secret");
+    expect(helpers.registrySecretForTemplate("fallback", "saashup/fallback:1")).toBe("");
+    expect(helpers.registrySecretForTemplate("defaulted")).toBe("");
 
     expect(helpers.registryWebhookAllowed(req({ profile: "prod", queryTemplate: "profiled", secret: "template-secret" }), [{ image: "saashup/app", tag: "1" }])).toBe(true);
     expect(helpers.registryWebhookAllowed(req({ profile: "prod", secret: "direct-secret" }), [{ image: "saashup/direct", tag: "1" }])).toBe(true);
     expect(helpers.registryWebhookAllowed(req({ profile: "prod", secret: "template-secret" }), [{ image: "saashup/app", tag: "1" }])).toBe(true);
-    expect(helpers.registryWebhookAllowed(req({ profile: "prod", secret: "global-secret" }), [{ image: "saashup/defaulted", tag: "1" }])).toBe(true);
+    expect(helpers.registryWebhookAllowed(req({ profile: "prod", secret: "global-secret" }), [{ image: "saashup/defaulted", tag: "1" }])).toBe(false);
     expect(helpers.registryWebhookAllowed(req({ profile: "prod", secret: "wrong" }), [{ image: "saashup/app", tag: "1" }])).toBe(false);
+    const remoteCatalog = { remote: { config_profile: 'prod', image: 'saashup/remote', registry_webhook_secret: 'remote-secret' } };
+    expect(helpers.registryWebhookAllowed(req({ profile: 'prod', template: 'remote', secret: 'remote-secret' }), [{ image: 'saashup/remote', tag: '1' }], remoteCatalog)).toBe(true);
+    expect(helpers.registryWebhookAllowed(req({ profile: 'prod', template: 'remote', secret: 'global-secret' }), [{ image: 'saashup/remote', tag: '1' }], remoteCatalog)).toBe(false);
 
     const noGlobalSecretHelpers = createRegistryWebhookHelpers({
       imageNameFromRef,

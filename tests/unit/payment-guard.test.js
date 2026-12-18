@@ -48,3 +48,18 @@ test('global billing excludes buyer operations across guard instances', async ()
   const next = await guard.acquire(identity, 'remove-card');
   await next();
 });
+
+test('global release is idempotent and refuses to release a replacement lock', async () => {
+  const shared = store();
+  const guard = createPaymentGuard(shared);
+  const release = await guard.acquireGlobal('monthly-invoices');
+  await expect(guard.acquireGlobal('pay-now')).rejects.toMatchObject({ status: 409 });
+  shared.state.payment_global_lock.token = 'replacement';
+  await expect(release()).rejects.toThrow('lock has changed');
+  expect(shared.state.payment_global_lock.token).toBe('replacement');
+  delete shared.state.payment_global_lock;
+  const next = await guard.acquireGlobal('pay-now');
+  await next();
+  await next();
+  expect(shared.state.payment_global_lock).toBeUndefined();
+});

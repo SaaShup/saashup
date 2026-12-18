@@ -46,9 +46,27 @@ route('get', '/session/user', 'Get the current user and permissions', { tag: 'Sy
 for (const [path, summary] of [['/login', 'Start sign-in'], ['/oidc/callback', 'Complete OIDC sign-in'], ['/logout', 'Sign out']]) route('get', path, summary, { tag: 'System', status: '302', content: null, description: 'Redirect' });
 for (const [path, summary, admin] of [['/', 'Open catalog', false], ['/catalog', 'Open catalog', false], ['/catalog.html', 'Open catalog', false], ['/admin', 'Open administration', true], ['/admin.html', 'Open administration', true], ['/order', 'Open order page', false], ['/enroll', 'Open enrollment page', false], ['/enroll.html', 'Open enrollment page', false]]) route('get', path, summary, { tag: 'Pages', admin, session: !admin, content: text(), note: path.startsWith('/enroll') ? 'Enrollment also requires public image creation permission or administrator access.' : '' });
 for (const path of ['/assistant', '/assistant.html']) route('get', path, 'Open the local AI assistant', { tag: 'Pages', session: true, content: text() });
+route('post', '/assistant/ai/config', 'Get assistant provider availability', { tag: 'Pages', session: true, note: 'Requires a same-origin browser session.' });
+route('post', '/assistant/ai/usage', 'Get assistant request usage', { tag: 'Pages', session: true, note: 'Requires a same-origin browser session.' });
+route('post', '/assistant/ai/chat', 'Stream an assistant response', { tag: 'Pages', session: true, body: object, content: text('text/plain'), note: 'Requires a same-origin browser session. Changes require separate user confirmation.' });
+route('post', '/assistant/ai/pending', 'List proposed assistant actions', { tag: 'Pages', session: true, note: 'Requires a same-origin browser session.' });
+route('post', '/assistant/ai/action', 'Confirm or cancel a proposed assistant action', { tag: 'Pages', session: true, body: object, note: 'Requires a same-origin browser session and an unexpired action proposal.' });
+for (const path of ['/assistant/ai/config', '/assistant/ai/usage', '/assistant/ai/chat', '/assistant/ai/pending', '/assistant/ai/action']) paths[path].post.security = [{ SessionCookie: [] }];
+route('post', '/assistant/projects/upload', 'Upload a project ZIP', { tag: 'Pages', admin: true, params: [{ name: 'name', in: 'query', required: true, schema: string }], status: '201', note: 'Requires a same-origin administrator browser session. ZIP uploads are limited to 50 MB.', errors: ['400', '401', '403', '413', '415'] });
+paths['/assistant/projects/upload'].post.requestBody = { required: true, content: { 'application/zip': { schema: { type: 'string', format: 'binary' } } } };
+paths['/assistant/projects/upload'].post.security = [{ SessionCookie: [] }];
+for (const [action, summary] of [['repository', 'Create or reuse the project repository'], ['commit', 'Commit project files'], ['build', 'Build the project image'], ['release', 'Publish the project release'], ['enroll', 'Enroll the project image and create an instance'], ['status', 'Get project deployment status']]) {
+  const path = `/assistant/projects/{id}/${action}`;
+  route('post', path, summary, { tag: 'Pages', admin: true, note: 'Requires a same-origin administrator browser session and a project owned by the signed-in user.', errors: ['401', '403', '404', '409'] });
+  paths[path].post.security = [{ SessionCookie: [] }];
+}
+route('get', '/admin/assistant-settings', 'Get assistant configuration status', { tag: 'Pages', admin: true });
+route('get', '/admin/publisher-status', 'Get publisher provisioning status', { tag: 'Pages', admin: true });
+route('post', '/admin/assistant-settings', 'Save assistant configuration', { tag: 'Pages', admin: true, body: object, note: 'Requires a same-origin request. Existing API keys are not returned.' });
 route('get', '/api/error-pages/404', 'Render the branded 404 page', { tag: 'Pages', status: '404', content: text() });
 route('get', '/metrics', 'Get Prometheus metrics', { tag: 'System', content: text('text/plain') });
 route('get', '/openapi.json', 'Get this OpenAPI document', { tag: 'System' });
+route('get', '/mcp-tools.json', 'Get the public MCP tool reference', { tag: 'Pages' });
 route('get', '/.well-known/oauth-protected-resource/mcp', 'Discover MCP authorization configuration', {
   tag: 'System',
   response: { type: 'object', required: ['resource', 'authorization_servers', 'bearer_methods_supported'], properties: { resource: { type: 'string', format: 'uri' }, authorization_servers: { type: 'array', items: { type: 'string', format: 'uri' } }, bearer_methods_supported: { type: 'array', items: string } } },
@@ -64,7 +82,7 @@ route('post', '/admin/error-page-branding', 'Select error page branding', { tag:
 route('post', '/admin/brandings', 'Create or update branding', { tag: 'Configuration', admin: true, body: { type: 'object', required: ['name'], properties: { name: string, logo_upload: string, background_upload: string, logo_remove: { type: 'boolean' }, background_remove: { type: 'boolean' } }, additionalProperties: true }, errors: ['400', '409'] });
 route('delete', '/admin/brandings/{name}', 'Delete branding', { tag: 'Configuration', admin: true });
 route('get', '/branding-assets/{file}', 'Get a branding image', { tag: 'Configuration', content: { 'image/webp': { schema: { type: 'string', format: 'binary' } } }, errors: ['404'] });
-route('get', '/registry-webhook-secret', 'Get registry webhook secrets', { tag: 'Configuration', admin: true, params: query('template', 'image') });
+route('get', '/registry-webhook-secret', 'Get a template registry webhook password', { tag: 'Configuration', admin: true, params: query('template', 'image'), errors: ['401', '403', '503'] });
 route('post', '/test-email', 'Send a test email', { tag: 'Configuration', admin: true, body: object, errors: ['500'] });
 route('get', '/logs', 'Get operation logs', { tag: 'System', admin: true, content: text('text/plain') });
 route('delete', '/logs', 'Clear operation logs', { tag: 'System', admin: true });
@@ -99,7 +117,7 @@ paths['/create'].post.responses['422'] = { description: 'Instance creation faile
 paths['/recreate'].post.description += '\n\nSet wait to true to wait for all matching instances to become ready. A completed upgrade returns 200; no matching instances or an incomplete upgrade returns 422. Image and version are required when waiting.';
 paths['/recreate'].post.responses['200'] = { description: 'All matching instances are ready', content: json(operationResponse) };
 paths['/recreate'].post.responses['422'] = { description: 'No matching instances or upgrade incomplete', content: json(operationResponse) };
-for (const path of ['/registry-webhook/{profile}', '/registry-webhook/{profile}/{secret}', '/registry-webhook/{profile}/{template}/{secret}']) route('post', path, 'Accept a registry event', { tag: 'Registry webhooks', params: [...query(...['secret', 'template', 'images_to_keep'].filter((name) => !path.includes(`{${name}}`))), { name: 'X-Saashup-Webhook-Secret', in: 'header', schema: string }], body: object, status: '202', response: operationResponse, description: 'Event accepted for asynchronous processing', errors: ['403'], note: 'Authenticate with the configured webhook secret in the path, query string, or X-Saashup-Webhook-Secret header. Processing happens after the response.' });
+for (const path of ['/registry-webhook/{profile}', '/registry-webhook/{profile}/{secret}', '/registry-webhook/{profile}/{template}/{secret}']) route('post', path, 'Accept a registry event', { tag: 'Registry webhooks', params: [...query(...['secret', 'template', 'images_to_keep', 'delay'].filter((name) => !path.includes(`{${name}}`))), { name: 'X-Saashup-Webhook-Secret', in: 'header', schema: string }], body: object, status: '202', response: operationResponse, description: 'Event accepted for asynchronous processing', errors: ['400', '403', '503'], note: 'Authenticate with the template webhook password in the path, query string, or X-Saashup-Webhook-Secret header. Set delay to whole seconds from 0 to 600, optionally followed by s. Delayed work is held in memory and is lost on restart.' });
 
 module.exports = {
   openapi: '3.0.3',

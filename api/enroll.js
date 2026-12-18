@@ -1,3 +1,5 @@
+const { randomBytes } = require('node:crypto');
+
 function createEnrollHelpers({
   asArray,
   authUserFromRequest,
@@ -253,9 +255,12 @@ function createEnrollHelpers({
           || imageKeyFromRefAndVersion(container?.image_name || container?.image_display, container?.image_version || container?.image_tag);
         const containerImageName = imageNameKeyFromImageObject(container?.image)
           || imageNameKey(container?.image_name || container?.image_display);
-        const matchesTemplate = labelTemplateName === requestedName
-          || (templateKey && containerKey === templateKey)
-          || (templateImageName && containerImageName === templateImageName);
+        // An explicit template label identifies the owning template even when
+        // multiple templates share an image. Fall back to the image only for
+        // older containers that have no template identity.
+        const matchesTemplate = labelTemplateName
+          ? labelTemplateName === requestedName
+          : (templateKey && containerKey === templateKey) || (templateImageName && containerImageName === templateImageName);
         if (!matchesTemplate) return;
 
         const containerOwner = String(templateLabelValue(labels, "owner") || templateLabelValue(labels, "creator") || containerEnvValue(container, ownerEnvNameValue)).trim().toLowerCase();
@@ -283,7 +288,7 @@ function createEnrollHelpers({
       version: data.version || existing.version || "",
       max_instances: maxInstancesValue(data.max_instances ?? existing.max_instances),
       images_to_keep: imagesToKeepValue(data.images_to_keep ?? existing.images_to_keep),
-      registry_webhook_secret: data.registry_webhook_secret || data.dockerhub_webhook_secret || existing.registry_webhook_secret || existing.dockerhub_webhook_secret || "",
+      registry_webhook_secret: data.registry_webhook_secret || data.dockerhub_webhook_secret || existing.registry_webhook_secret || existing.dockerhub_webhook_secret || (Object.keys(existing).length ? "" : randomBytes(24).toString('hex')),
       network: data.network || existing.network || "",
       log_driver: data.log_driver || existing.log_driver || "",
       log_driver_options: plainJsonObject(data.log_driver_options || existing.log_driver_options),
@@ -403,10 +408,14 @@ function createEnrollHelpers({
   }
 function registerEnrollRoutes(app, {
   currentEnrollmentUsage,
+  isProtectedAdmin = () => false,
 }) {
   app.get("/enroll/limit", async (req, res) => {
     const ownerOnly = req.query.owner_only === "false" || req.query.all === "true" ? false : true;
-    res.json(await currentEnrollmentUsage(req, req.query.profile || req.query.config_profile || "", { ownerOnly }));
+    const usage = await currentEnrollmentUsage(req, req.query.profile || req.query.config_profile || "", { ownerOnly });
+    if (isProtectedAdmin(req)) return res.json(usage);
+    const instances = (usage.instances || []).map(({ registry_webhook_secret, dockerhub_webhook_secret, ...item }) => item);
+    return res.json({ ...usage, instances });
   });
 }
 

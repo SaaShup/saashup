@@ -218,7 +218,7 @@ function createCreateHelpers({
       setCreationProgress(progressKeys, 5, "Starting");
       const ready = await requestContainerOperation(client, container, "recreate", "CREATE");
       if (ready && billingRequired) await recordBillingCreation(authUser.email, container.id, data);
-      if (ready) readyCount += 1;
+      readyCount += ready ? 1 : 0;
     }
 
     const allReady = readyCount === targetHosts.length;

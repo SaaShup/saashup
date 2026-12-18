@@ -236,7 +236,7 @@ function registerOperationRoutes(app, {
         return res.status(ready ? 200 : 422).json({ status: ready ? "finished" : "failed" });
       } catch (error) {
         if (req.paymentGuardNoContainer) req.paymentGuardStarted = false;
-        if (isEnrollRequest) updateEnrollmentInstanceStatus(req, orderProfile, data.template_name || data.order_template || data.instance || "", "failed");
+        isEnrollRequest && updateEnrollmentInstanceStatus(req, orderProfile, data.template_name || data.order_template || data.instance || "", "failed");
         logLine(`ERROR : ${error.message || "operation failed"} payload=${JSON.stringify(error.payload || {}).slice(0, 240)}`);
         return res.status(error.statusCode || 502).json({ detail: error.message || "operation failed", payload: error.payload });
       }
@@ -253,7 +253,7 @@ function registerOperationRoutes(app, {
         }
       } catch (error) {
         if (req.paymentGuardNoContainer) req.paymentGuardStarted = false;
-        if (isEnrollRequest) updateEnrollmentInstanceStatus(req, orderProfile, data.template_name || data.order_template || data.instance || "", "failed");
+        isEnrollRequest && updateEnrollmentInstanceStatus(req, orderProfile, data.template_name || data.order_template || data.instance || "", "failed");
         throw error;
       } finally {
         if (req.releasePaymentGuard && (!req.paymentGuardStarted || req.paymentGuardConfirmed)) await req.releasePaymentGuard();
@@ -261,12 +261,16 @@ function registerOperationRoutes(app, {
     });
   }
 
-  app.post("/create", oidcAuth.loginRequired, async (req, res) => {
+  async function guardedCreate(req, res) {
     if (paymentGuard && oidcAuth.enabled && !req.paymentIdentity) {
       let configured = true;
       try { configured = stripeConfigured(); } catch { /* Fail closed. */ }
-      if (configured) return res.status(403).json({ code: "payment_identity_required", detail: "Sign in with a verified email before creating an instance." });
+      return configured ? res.status(403).json({ code: "payment_identity_required", detail: "Sign in with a verified email before creating an instance." }) : createWithPaymentGuard(req, res);
     }
+    return createWithPaymentGuard(req, res);
+  }
+
+  async function createWithPaymentGuard(req, res) {
     if (paymentGuard && req.paymentIdentity) {
       try { req.releasePaymentGuard = await paymentGuard.acquire(req.paymentIdentity, "create-instance"); }
       catch (error) { return res.status(error.status || 503).json({ code: "payment_operation_in_progress", detail: error.status ? error.message : "Unable to coordinate instance creation." }); }
@@ -275,24 +279,29 @@ function registerOperationRoutes(app, {
     finally {
       if (req.releasePaymentGuard && !req.paymentGuardDeferred && (!req.paymentGuardStarted || req.paymentGuardConfirmed)) await req.releasePaymentGuard();
     }
-  });
+  }
+
+  app.post("/create", oidcAuth.loginRequired, guardedCreate);
 
   app.post("/recreate", authorization.requireProtectedAdmin, async (req, res) => {
     const data = selectedProfileConfig(req.body);
     if (waitForRequest(req.body)) {
-      if (!String(data.image || '').trim() || !String(data.version || '').trim()) {
-        return res.status(400).json({ detail: 'Image and version are required' });
-      }
-      try {
-        const ready = await recreateContainers(data);
-        return res.status(ready ? 200 : 422).json({ status: ready ? 'finished' : 'failed' });
-      } catch (error) {
-        logLine(`RECREATE : failed ${error.message || 'operation failed'}`);
-        return res.status(error.statusCode || 502).json({ status: 'failed', detail: error.message || 'operation failed' });
-      }
+      return String(data.image || '').trim() && String(data.version || '').trim()
+        ? recreateAndWait(data, res)
+        : res.status(400).json({ detail: 'Image and version are required' });
     }
     asyncOperation(res, () => recreateContainers(data));
   });
+
+  async function recreateAndWait(data, res) {
+    try {
+      const ready = await recreateContainers(data);
+      return res.status(ready ? 200 : 422).json({ status: ready ? 'finished' : 'failed' });
+    } catch (error) {
+      logLine(`RECREATE : failed ${error.message || 'operation failed'}`);
+      return res.status(error.statusCode || 502).json({ status: 'failed', detail: error.message || 'operation failed' });
+    }
+  }
 
   app.post("/restart", authorization.requireProtectedLogin, async (req, res) => {
     const wait = waitForRequest(req.body);
@@ -300,8 +309,7 @@ function registerOperationRoutes(app, {
       const events = [];
       try {
         const ready = await requestContainerOperation(client, container, operation, operation.toUpperCase(), (event) => events.push(event));
-        if (!ready) return res.status(504).json({ code: "operation_timeout", status: "timeout", events });
-        return res.json({ status: "finished", events });
+        return ready ? res.json({ status: "finished", events }) : res.status(504).json({ code: "operation_timeout", status: "timeout", events });
       } catch (error) {
         logLine(`ERROR : ${error.message || "operation failed"}`);
         return res.status(error.statusCode || 502).json({ code: "operation_failed", status: "failed" });
@@ -320,14 +328,13 @@ function registerOperationRoutes(app, {
         if (hostFilter.host_id === "__none__") return res.status(404).json({ detail: "Instance not found" });
         const matches = exactContainerNameMatches(await client.list("/api/plugins/docker/containers/", { name: instanceShort(req.body.instance), ...hostFilter }), req.body.instance);
         if (matches.length !== 1 || !authorization.ownsContainer(req, matches[0], data)) return res.status(404).json({ detail: "Instance not found" });
-        if (wait) return runAndWait(client, matches[0], "restart");
-        return asyncOperation(res, () => requestContainerOperation(client, matches[0], operation, operation.toUpperCase()));
+        return wait ? runAndWait(client, matches[0], "restart") : asyncOperation(res, () => requestContainerOperation(client, matches[0], operation, operation.toUpperCase()));
       } catch (error) {
         return res.status(error.statusCode || 502).json({ detail: error.message || "Instance lookup failed" });
       }
     }
     const data = selectedProfileConfig(req.body);
-    if (wait) {
+    const restartAndWait = async () => {
       if (data.restart_mode !== "instance" || !data.instance || (data.operate_action && data.operate_action !== "restart")) {
         return res.status(400).json({ code: "invalid_wait_operation" });
       }
@@ -336,13 +343,12 @@ function registerOperationRoutes(app, {
         const hostFilter = await hostIdQuery(client, data.tag);
         if (hostFilter.host_id === "__none__") return res.status(404).json({ code: "instance_not_found" });
         const matches = exactContainerNameMatches(await client.list("/api/plugins/docker/containers/", { name: instanceShort(data.instance), ...hostFilter }), data.instance);
-        if (matches.length !== 1) return res.status(404).json({ code: "instance_not_found" });
-        return runAndWait(client, matches[0], "restart");
+        return matches.length === 1 ? runAndWait(client, matches[0], "restart") : res.status(404).json({ code: "instance_not_found" });
       } catch (error) {
         return res.status(error.statusCode || 502).json({ code: "operation_failed" });
       }
-    }
-    asyncOperation(res, async () => {
+    };
+    const restartAsync = () => { asyncOperation(res, async () => {
       const operation = ["start", "stop", "restart", "kill"].includes(data.operate_action) ? data.operate_action : "restart";
       const logPrefix = operation.toUpperCase();
       const client = new PaaShupClient(data);
@@ -357,7 +363,8 @@ function registerOperationRoutes(app, {
       }
       for (const container of containers) await requestContainerOperation(client, container, operation, logPrefix);
       logLine(`${logPrefix} : finished ${operation} loop`);
-    });
+    }); };
+    return wait ? restartAndWait() : restartAsync();
   });
 
   async function deleteHandler(req, res) {
@@ -376,20 +383,23 @@ function registerOperationRoutes(app, {
           .map((value) => valueText(value).trim().toLowerCase()).filter(Boolean);
         if (!identities.includes(requested)) return res.status(404).json({ detail: "Instance not found" });
         const deleteOwned = () => deleteOneContainer(client, { ...data, delete_volumes: false }, matches[0], recordedDns || valueText(matches[0].name || matches[0].display), { deleteDns: Boolean(recordedDns) });
-        if (waitForRequest(req.body)) {
+        const deleteOwnedAndWait = async () => {
           await deleteOwned();
           return res.json({ status: "finished" });
-        }
-        req.deletionGuardDeferred = Boolean(req.releaseDeletionGuard);
-        return asyncOperation(res, async () => {
-          try { await deleteOwned(); } finally { if (req.releaseDeletionGuard) await req.releaseDeletionGuard(); }
-        });
+        };
+        const deleteOwnedAsync = () => {
+          req.deletionGuardDeferred = Boolean(req.releaseDeletionGuard);
+          return asyncOperation(res, async () => {
+            try { await deleteOwned(); } finally { await req.releaseDeletionGuard?.(); }
+          });
+        };
+        return waitForRequest(req.body) ? await deleteOwnedAndWait() : deleteOwnedAsync();
       } catch (error) {
         return res.status(error.statusCode || 502).json({ detail: error.message || "Instance deletion failed" });
       }
     }
     const data = selectedProfileConfig(req.body);
-    if (waitForRequest(data)) {
+    const deleteAndWait = async () => {
       try {
         await runDeleteOperation(req, data);
         return res.status(200).json({ status: "finished" });
@@ -397,11 +407,14 @@ function registerOperationRoutes(app, {
         logLine(`ERROR : ${error.message || "operation failed"} payload=${JSON.stringify(error.payload || {}).slice(0, 240)}`);
         return res.status(error.statusCode || 502).json({ detail: error.message || "operation failed", payload: error.payload });
       }
-    }
-    req.deletionGuardDeferred = Boolean(req.releaseDeletionGuard);
-    asyncOperation(res, async () => {
-      try { await runDeleteOperation(req, data); } finally { if (req.releaseDeletionGuard) await req.releaseDeletionGuard(); }
-    });
+    };
+    const deleteAsync = () => {
+      req.deletionGuardDeferred = Boolean(req.releaseDeletionGuard);
+      asyncOperation(res, async () => {
+        try { await runDeleteOperation(req, data); } finally { await req.releaseDeletionGuard?.(); }
+      });
+    };
+    return waitForRequest(data) ? deleteAndWait() : deleteAsync();
   }
 
   app.post("/delete", authorization.requireProtectedLogin, async (req, res) => {
@@ -410,7 +423,7 @@ function registerOperationRoutes(app, {
       catch (error) { return res.status(error.status || 503).json({ code: "payment_operation_in_progress", detail: error.status ? error.message : "Unable to coordinate instance deletion." }); }
     }
     try { return await deleteHandler(req, res); }
-    finally { if (req.releaseDeletionGuard && !req.deletionGuardDeferred) await req.releaseDeletionGuard(); }
+    finally { await (req.deletionGuardDeferred ? undefined : req.releaseDeletionGuard?.()); }
   });
 
   app.post("/refresh-hosts", authorization.requireProtectedAdmin, (req, res) => {
@@ -426,6 +439,7 @@ function registerOperationRoutes(app, {
       logLine("REFRESH_HOST : finished host refresh loop");
     });
   });
+  return { guardedCreate };
 }
 
 module.exports = { registerOperationRoutes };

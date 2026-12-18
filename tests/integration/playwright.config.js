@@ -26,6 +26,19 @@ module.exports = defineConfig({
   projects: [
     {
       name: "integration-chromium",
+      testIgnore: [/zz-assistant-project\.spec\.js$/, /zzz-anthropic\.spec\.js$/],
+      use: { ...devices["Desktop Chrome"] },
+    },
+    {
+      name: "integration-assistant",
+      testMatch: /zz-assistant-project\.spec\.js$/,
+      dependencies: ["integration-chromium"],
+      use: { ...devices["Desktop Chrome"] },
+    },
+    {
+      name: "integration-anthropic",
+      testMatch: /zzz-anthropic\.spec\.js$/,
+      dependencies: ["integration-assistant"],
       use: { ...devices["Desktop Chrome"] },
     },
   ],

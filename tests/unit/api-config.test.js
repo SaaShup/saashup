@@ -104,6 +104,63 @@ function createRoutes(overrides = {}) {
   };
 }
 
+test('profile saves and imports wait for shared storage discovery to finish', async () => {
+  const sharedStorage = { isInitializing: () => true, pendingError: () => null, readScope: () => null };
+  const fixture = createRoutes({ sharedStorage });
+  fixture.setState({ config: { profiles: { prod: { netbox: 'https://paashup.example' } } } });
+  for (const [route, req] of [
+    ['POST /webhook', { method: 'POST', body: { profile: 'prod', profiles: { prod: {} } } }],
+    ['POST /portable-config', { body: { profiles: { prod: {} } } }],
+  ]) {
+    const res = mockResponse(); await fixture.routes[route](req, res);
+    expect(res.statusCode).toBe(503);
+    expect(res.body.detail).toContain('discovery is still in progress');
+    expect(fixture.getState().config.profiles.prod.netbox).toBe('https://paashup.example');
+  }
+});
+
+test('failed shared storage discovery blocks removing or changing known PaaShup addresses', async () => {
+  const sharedStorage = { isInitializing: () => false, pendingError: () => new Error('offline'), readScope: () => null, initialize: async () => {}, resolve: () => null };
+  const fixture = createRoutes({ sharedStorage });
+  const reset = () => fixture.setState({ config: { profiles: { prod: { netbox: 'https://paashup.example', token: 'secret' } } } });
+  for (const profiles of [{}, { prod: { netbox: 'https://other.example' } }]) {
+    reset(); const res = mockResponse();
+    await fixture.routes['POST /webhook']({ method: 'POST', body: { profiles } }, res);
+    expect(res.statusCode).toBe(409);
+    expect(fixture.getState().config.profiles.prod.netbox).toBe('https://paashup.example');
+  }
+  reset(); const allowed = mockResponse();
+  await fixture.routes['POST /webhook']({ method: 'POST', body: { profiles: { prod: { netbox: 'HTTPS://PAASHUP.EXAMPLE/' } } } }, allowed);
+  expect(allowed.statusCode).toBe(200);
+  reset(); const blockedImport = mockResponse();
+  await fixture.routes['POST /portable-config']({ body: { profiles: { prod: { netbox: 'https://other.example' } } } }, blockedImport);
+  expect(blockedImport.statusCode).toBe(409);
+  reset(); const unchangedImport = mockResponse();
+  await fixture.routes['POST /portable-config']({ body: { profiles: { prod: { netbox: 'HTTPS://PAASHUP.EXAMPLE/' } } } }, unchangedImport);
+  expect(unchangedImport.body.status).toBe('imported');
+});
+
+test('portable imports preserve the pinned shared storage server and report initialization errors', async () => {
+  const sharedStorage = { isInitializing: () => false, pendingError: () => null, readScope: () => ({ profile: 'prod', netbox: 'https://paashup.example' }), initialize: async () => { throw new Error('storage offline'); }, resolve: () => {} };
+  const fixture = createRoutes({ sharedStorage });
+  fixture.setState({ config: { profiles: { prod: { netbox: 'https://paashup.example' } } } });
+  const blocked = mockResponse();
+  await fixture.routes['POST /portable-config']({ body: { profiles: { prod: { netbox: 'https://other.example' } } } }, blocked);
+  expect(blocked.statusCode).toBe(409);
+  const allowed = mockResponse();
+  await fixture.routes['POST /portable-config']({ body: { profiles: { prod: { netbox: 'HTTPS://PAASHUP.EXAMPLE/' } } } }, allowed);
+  expect(allowed.body).toMatchObject({ status: 'imported', shared_storage_error: 'storage offline' });
+});
+
+test('portable import keeps an existing profile token when the imported token is blank', async () => {
+  const fixture = createRoutes();
+  fixture.setState({ config: { profiles: { prod: { netbox: 'https://paashup.example', token: 'secret' } } } });
+  const result = mockResponse();
+  await fixture.routes['POST /portable-config']({ body: { profiles: { prod: { token: '' } } } }, result);
+  expect(result.body.status).toBe('imported');
+  expect(fixture.getState().config.profiles.prod.token).toBe('secret');
+});
+
 test('branding error handler redacts storage details and preserves validation errors', () => {
   const { middleware } = createRoutes({ brandingStore: { read: async () => ({}), update: async () => {} } });
   const handler = middleware.at(-1);
@@ -124,6 +181,7 @@ test('PaaShup branding routes validate uploads, serve assets, and remove profile
   await expect(routes['POST /admin/error-page-branding']({ body: { name: 'Unknown' } }, mockResponse())).rejects.toMatchObject({ status: 400 });
   await expect(routes['POST /admin/brandings']({ body: { name: 'Acme', logo_upload: 'not-an-image' } }, mockResponse())).rejects.toMatchObject({ status: 400 });
   await expect(routes['POST /admin/brandings']({ body: { name: 'Acme', logo_upload: '!!!' } }, mockResponse())).rejects.toMatchObject({ status: 400, message: expect.stringContaining('invalid image encoding') });
+  await expect(routes['POST /admin/brandings']({ body: { name: 'Acme', logo_upload: '  ' } }, mockResponse())).rejects.toMatchObject({ status: 400, message: expect.stringContaining('invalid image') });
   for (const oversized of ['A'.repeat(Math.ceil(1024 * 1024 * 4 / 3) + 17), Buffer.alloc(1024 * 1024 + 1).toString('base64')]) {
     await expect(routes['POST /admin/brandings']({ body: { name: 'Acme', logo_upload: oversized } }, mockResponse())).rejects.toMatchObject({ status: 400, message: expect.stringContaining('1MB') });
   }
@@ -160,6 +218,10 @@ test('legacy configuration reads safely when no profile or branding asset exists
     await routes['POST /admin/brandings']({ body: { name: 'Acme', logo_upload: '!!!' } }, invalidUpload);
     expect(invalidUpload.statusCode).toBe(400);
     expect(invalidUpload.body.error).toContain('invalid image encoding');
+    const blankUpload = mockResponse();
+    await routes['POST /admin/brandings']({ body: { name: 'Acme', logo_upload: '  ' } }, blankUpload);
+    expect(blankUpload.statusCode).toBe(400);
+    expect(blankUpload.body.error).toContain('invalid image');
     const invalidDelete = mockResponse();
     await routes['DELETE /admin/brandings/:name']({ params: { name: '  ' } }, invalidDelete);
     expect(invalidDelete.statusCode).toBe(400);
@@ -998,11 +1060,11 @@ describe("api config routes", () => {
 
     const defaultSecretRes = mockResponse();
     await routes["GET /registry-webhook-secret"]({ query: {} }, defaultSecretRes);
-    expect(defaultSecretRes.body).toEqual({ secret: "default-secret", default_secret: "default-secret" });
+    expect(defaultSecretRes.body).toEqual({ secret: "" });
 
     const templateSecretRes = mockResponse();
     await routes["GET /registry-webhook-secret"]({ query: { template: "Tile" } }, templateSecretRes);
-    expect(templateSecretRes.body).toEqual({ secret: "Tile:none", default_secret: "default-secret" });
+    expect(templateSecretRes.body).toEqual({ secret: "Tile:none" });
   });
 
   test("config route redacts credentials for all users", async () => {
@@ -1535,4 +1597,42 @@ test('administrators may update and delete another owner’s template', async ()
   await routes['DELETE /enroll/template/:name']({ params: { name: 'theirs' }, query: { profile: 'prod' }, headers: {} }, deleted);
   expect(deleted.statusCode).toBe(200);
   expect(getState().templates.theirs).toBeUndefined();
+});
+
+test('deleting an enrolled Forgejo image archives its repository as best effort', async () => {
+  for (const fail of [false, true]) {
+    const publisherFetch = vi.fn(async () => { if (fail) throw new Error('offline'); return { ok: true, json: async () => ({ status: 'archived', name: 'app_20261217T143000Z' }) }; });
+    const fixture = createRoutes({ publisherSecret: 'fixture-secret', publisherFetch, enrollmentTemplateDeleteUsage: async () => ({ total: 0 }) });
+    fixture.setState({ config: {}, templates: { app: { image: '127.0.0.1:3003/integration-publisher/app', creator_email: 'owner@example.com' } }, workflows: {} });
+    const res = mockResponse();
+    await fixture.routes['DELETE /enroll/template/:name']({ params: { name: 'app' }, query: { profile: 'prod' } }, res);
+    expect(res.body).toMatchObject({ deleted: true, forge_archive: fail ? { status: 'failed' } : { status: 'archived', name: 'app_20261217T143000Z' } });
+    expect(fixture.getState().templates.app).toBeUndefined();
+    expect(JSON.parse(publisherFetch.mock.calls[0][1].body)).toEqual({ name: 'app' });
+  }
+});
+
+test('does not archive a Forgejo repository used by another template', async () => {
+  const publisherFetch = vi.fn();
+  const image = '127.0.0.1:3003/integration-publisher/app';
+  const fixture = createRoutes({ publisherSecret: 'fixture-secret', publisherFetch, enrollmentTemplateDeleteUsage: async () => ({ total: 0 }) });
+  fixture.setState({ config: {}, templates: { app: { image }, other: { image: `${image}:v1` } }, workflows: {} });
+  const res = mockResponse();
+  await fixture.routes['DELETE /enroll/template/:name']({ params: { name: 'app' }, query: { profile: 'prod' } }, res);
+  expect(res.body).toMatchObject({ deleted: true, forge_archive: { status: 'in_use' } });
+  expect(publisherFetch).not.toHaveBeenCalled();
+});
+
+test('does not archive a Forgejo repository used in a hidden profile', async () => {
+  const image = '127.0.0.1:3003/integration-publisher/app';
+  const publisherFetch = vi.fn();
+  const fixture = createRoutes({
+    publisherSecret: 'fixture-secret', publisherFetch, enrollmentTemplateDeleteUsage: async () => ({ total: 0 }),
+    templatesForRequest: async (_req, profile) => profile === 'hidden' ? { other: { image } } : { app: { image } },
+  });
+  fixture.setState({ config: { profiles: { hidden: { saashup_visible: false } } }, templates: {}, workflows: {} });
+  const res = mockResponse();
+  await fixture.routes['DELETE /enroll/template/:name']({ params: { name: 'app' }, query: { profile: 'prod' } }, res);
+  expect(res.body).toMatchObject({ deleted: true, forge_archive: { status: 'in_use' } });
+  expect(publisherFetch).not.toHaveBeenCalled();
 });

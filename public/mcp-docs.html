@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SaaShup MCP tools</title>
+  <link rel="stylesheet" href="/css/mcp-docs.css">
+  <script src="/js/mcp-docs.js" defer></script>
+</head>
+<body>
+  <main>
+    <a href="/">SaaShup</a>
+    <h1>MCP tools</h1>
+    <p>Explore the tools available through the SaaShup Model Context Protocol server.</p>
+    <p>This public reference describes all supported tools. Using a tool requires authentication and the appropriate permissions. The tools returned to a connected user depend on their permissions and the server configuration.</p>
+    <p>MCP endpoint: <code id="endpoint"></code> · <a href="/openapi.json">OpenAPI</a> · <a href="/mcp-tools.json">Tool reference JSON</a></p>
+    <label for="search">Search tools</label>
+    <input id="search" type="search" placeholder="Name or description">
+    <p id="status" role="status">Loading tools…</p>
+    <div id="tools"></div>
+  </main>
+</body>
+</html>

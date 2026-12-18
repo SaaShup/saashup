@@ -38,6 +38,10 @@ test('order limit includes creation progress for pending and existing instances'
     expect(res.body.instances[0].progress).toMatchObject({ step: 3, label: 'Starting' });
     expect(res.body.instances[1].progress).toBeUndefined();
     expect(res.body.pending_progress.step).toBe(3);
+    const missing = mockResponse(); await handler({ query: { config_profile: 'prod', pending: 'not-running' } }, missing);
+    expect(missing.body.pending_progress).toBeUndefined();
+    const empty = mockResponse(); await handler({ query: {} }, empty);
+    expect(empty.body.pending_progress).toBeUndefined();
   } finally { clearCreationProgress(['app', 'pending']); }
 });
 
@@ -145,6 +149,16 @@ describe("api/enroll helpers", () => {
     const sameProfileRes = mockResponse();
     await expect(helpers.validateEnrollmentTemplate({}, sameProfileRes, "beta", { image: "saashup/other:1.0", order_template: "gym" })).resolves.toBe(true);
     expect(sameProfileRes.statusCode).toBe(200);
+  });
+
+  test('checks other profiles when the current profile is null', async () => {
+    const helpers = createEnroll({
+      visibleProfileNames: () => ['', 'other'],
+      templatesForRequest: async (_req, profile) => profile === 'other' ? { App: {} } : {},
+    });
+    const res = mockResponse();
+    await expect(helpers.validateEnrollmentTemplate({}, res, null, { order_template: 'app' })).resolves.toBe(false);
+    expect(res.body).toMatchObject({ code: 'template_name_taken', profile: 'other' });
   });
 
   test("currentEnrollmentUsage computes used, max, remaining, and reached", async () => {
@@ -273,7 +287,7 @@ describe("api/enroll helpers", () => {
       "prod",
       { ownerOnly: false },
     );
-    expect(res.body).toEqual({ ok: true });
+    expect(res.body).toEqual({ ok: true, instances: [] });
   });
 
   test("currentEnrollmentUsage returns empty usage for anonymous users when ownerOnly is true", async () => {
@@ -581,6 +595,8 @@ describe("api/enroll helpers", () => {
           { image: "saashup/tile:1.0", image_name: "saashup/tile", image_version: "1.0", labels: { name: "tile", creator: "owner@example.com" }, env: { owner: "" } },
           { image: "saashup/tile:1.0", image_name: "saashup/tile", image_version: "1.0", labels: { name: "tile" }, env: { owner: "owner@example.com" } },
           { image_name: "saashup/tile:1.0", image_version: "1.0", labels: { template: "tile", owner: "owner@example.com" } },
+          // A separate template may use the same image without blocking tile.
+          { image: "saashup/tile:1.0", image_name: "saashup/tile", image_version: "1.0", labels: { name: "other-template", owner: "other@example.com" } },
         ]; }
       },
     });
@@ -610,6 +626,20 @@ describe("api/enroll helpers", () => {
     });
 
     await expect(helpers.enrollmentTemplateDeleteUsage({}, "prod", "tile", "owner@example.com")).resolves.toEqual({ owned: 1, blocked: 0, total: 1 });
+  });
+
+  test('counts an unlabeled container with the exact enrolled image and version', async () => {
+    const helpers = createEnroll({
+      selectedProfileConfig: () => ({ netbox: true, token: 'token' }),
+      hostIdQuery: async () => ({ host_id: 1 }),
+      templateEntryForRequest: async () => ({ template: { image: 'repo/app', version: 'v1' } }),
+      imageKeyFromRefAndVersion: (image, version) => image && version ? `${image}:${version}` : '',
+      imageKeyFromImageObject: image => image || '',
+      containerEnvValue: () => 'owner@example.com',
+      templateLabelValue: () => '',
+      PaaShupClient: class { async list() { return [{ image: 'repo/app:v1' }]; } },
+    });
+    await expect(helpers.enrollmentTemplateDeleteUsage({}, 'prod', 'app', 'owner@example.com')).resolves.toEqual({ owned: 1, blocked: 0, total: 1 });
   });
 
   test("recordEnrollment writes local templates and syncs PaaShup templates when configured", async () => {
@@ -671,6 +701,10 @@ describe("api/enroll helpers", () => {
       saashup_enabled: "false",
     };
     const template = helpers.enrollmentTemplateFromData(data, {}, "prod", "owner@example.com");
+    expect(template.registry_webhook_secret).toMatch(/^[0-9a-f]{48}$/);
+    expect(helpers.enrollmentTemplateFromData(data, {}, "prod", "owner@example.com").registry_webhook_secret).not.toBe(template.registry_webhook_secret);
+    expect(helpers.enrollmentTemplateFromData({ ...data, registry_webhook_secret: 'custom-secret' }, {}, 'prod', 'owner@example.com').registry_webhook_secret).toBe('custom-secret');
+    expect(helpers.enrollmentTemplateFromData({}, { image: 'legacy/image' }, 'prod', 'owner@example.com').registry_webhook_secret).toBe('');
     expect(template).toMatchObject({
       image: "saashup/tile:2.0",
       version: "2.0",
@@ -795,6 +829,9 @@ describe("api/order helpers", () => {
       expect(await helpers.validateOrderTemplate({ body: { order_template: 'App' } }, res, 'prod')).toBe(false);
       expect(res.body.code).toBe('template_image_required');
     }
+    const entry = { name: 'App', template: { image: 'app', version: 'v1', saashup_enabled: true } };
+    const helpers = createOrder({ templateEntryForRequest: async () => entry });
+    expect(await helpers.validateOrderTemplate({ body: { order_template: 'App' } }, mockResponse(), 'prod')).toEqual(entry);
   });
 
   test("detects mounts supplied in order requests", () => {
@@ -803,6 +840,9 @@ describe("api/order helpers", () => {
       expect(helpers.hasMounts(data)).toBe(true);
     }
     expect(helpers.hasMounts({ binds: [], volume_name: [] })).toBe(false);
+    expect(helpers.hasMounts({ volume_name: ['', null] })).toBe(false);
+    expect(helpers.hasMounts({ volume_name: false })).toBe(false);
+    expect(helpers.hasMounts({ volume_name: 'named-volume' })).toBe(true);
   });
 
   test("order data uses the approved template and removes inherited mounts", () => {

@@ -28,7 +28,7 @@ function createOrderHelpers({
   }
 
   function orderLabelValue(labels, key) {
-    return templateLabelValue(labels, key) || labels[String(key || "").toLowerCase()] || "";
+    return templateLabelValue(labels, key) || labels[String(key).toLowerCase()] || "";
   }
 
   function orderInstanceFromContainer(container, labels, ownerEnvNameValue, profile) {

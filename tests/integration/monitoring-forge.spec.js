@@ -16,11 +16,12 @@ async function waitForReady(request, url, options = {}) {
 test('local monitoring and Forge services are ready and connected', async ({ request }) => {
   const prometheus = local('INTEGRATION_PROMETHEUS_PORT', '9090');
   const grafana = local('INTEGRATION_GRAFANA_PORT', '3002');
-  const forge = local('INTEGRATION_FORGE_PORT', '3003');
+  const forge = `${local('INTEGRATION_FORGE_PORT', '3003')}/forge`;
   const basic = (user, password) => ({ Authorization: `Basic ${Buffer.from(`${user}:${password}`).toString('base64')}` });
   await waitForReady(request, `${prometheus}/-/ready`);
   await waitForReady(request, `${grafana}/api/health`);
   await waitForReady(request, `${forge}/api/healthz`);
+  expect((await request.get(`${local('INTEGRATION_FORGE_PORT', '3003')}/v2/`)).status()).toBe(401);
   await waitForReady(request, `${forge}/api/v1/user`, { headers: basic('integration-admin', 'integration-only') });
   const repository = `integration-check-${Date.now()}`;
   const headers = basic('integration-admin', 'integration-only');
@@ -43,7 +44,7 @@ test('local monitoring and Forge services are ready and connected', async ({ req
 
 test('Grafana and Forgejo accept Keycloak single sign-on', async ({ page }) => {
   const grafana = local('INTEGRATION_GRAFANA_PORT', '3002');
-  const forge = local('INTEGRATION_FORGE_PORT', '3003');
+  const forge = `${local('INTEGRATION_FORGE_PORT', '3003')}/forge`;
   await page.goto(`${grafana}/login/generic_oauth`);
   await page.locator('#username').fill('admin');
   await page.locator('#password').fill('saashup');
@@ -57,7 +58,7 @@ test('Grafana and Forgejo accept Keycloak single sign-on', async ({ page }) => {
 test('non-administrators cannot sign in to Grafana or Forgejo', async ({ browser }) => {
   for (const [service, start] of [
     ['Grafana', `${local('INTEGRATION_GRAFANA_PORT', '3002')}/login/generic_oauth`],
-    ['Forgejo', `${local('INTEGRATION_FORGE_PORT', '3003')}/user/oauth2/keycloak`],
+    ['Forgejo', `${local('INTEGRATION_FORGE_PORT', '3003')}/forge/user/oauth2/keycloak`],
   ]) {
     const context = await browser.newContext();
     try {

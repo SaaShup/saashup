@@ -216,6 +216,12 @@ test("admin enrollment disables public registry lookup when public images are di
 
 test("catalog page shows the account menu", async ({ page }) => {
   let catalogLimitUrl = "";
+  let orderLimitUrl = "";
+  await page.route('**/order/limit?**', route => {
+    orderLimitUrl = route.request().url();
+    return route.fulfill({ json: { reached: false, used: 1, max: 4, remaining: 3, instances: [] } });
+  });
+  await page.route('**/payment/order-readiness', route => route.fulfill({ json: { ready: true } }));
   await page.route("**/session/user", async (route) => {
     await route.fulfill({
       status: 200,
@@ -283,7 +289,9 @@ test("catalog page shows the account menu", async ({ page }) => {
   await expect(page.locator(".catalog-status-ready")).toHaveText("Ready");
   await expect(page.locator(".catalog-status-failed")).toHaveText("Failed");
   await expect(page.locator(".catalog-card").first().getByRole("link", { name: "flowg" })).toHaveCount(0);
-  await expect(page.locator(".catalog-card").first().getByRole("button", { name: "Install flowg" })).toBeVisible();
+  await expect(page.locator(".catalog-card").first().getByRole("button", { name: "Install flowg" })).toBeEnabled();
+  expect(new URL(orderLimitUrl).searchParams.get('profile')).toBe('netbox-prod');
+  expect(new URL(orderLimitUrl).searchParams.get('template')).toBe('flowg');
   await page.locator("#catalogSearch").fill("nginx");
   await expect(page.locator(".catalog-card")).toHaveCount(1);
   await expect(page.locator(".catalog-card")).toContainText("nginx:1.27");
@@ -363,6 +371,11 @@ test("catalog Install uses the buyer's template limits and payment readiness", a
 });
 
 test("catalog page hides enroll menu when public images are disabled for non-admin users", async ({ page }) => {
+  let orderLimitUrl = '';
+  await page.route('**/order/limit?**', route => {
+    orderLimitUrl = route.request().url();
+    return route.fulfill({ json: { reached: false, used: 0, max: 1, remaining: 1, instances: [] } });
+  });
   await page.route("**/session/user", async (route) => {
     await route.fulfill({
       status: 200,
@@ -407,6 +420,9 @@ test("catalog page hides enroll menu when public images are disabled for non-adm
   }, {}, [], undefined, "/catalog");
 
   await expect(page.locator("#catalogList")).toContainText("saashup/demo:v1.0.0");
+  await expect(page.getByRole('button', { name: 'Install demo' })).toBeEnabled();
+  expect(new URL(orderLimitUrl).searchParams.get('profile')).toBe('demo');
+  expect(new URL(orderLimitUrl).searchParams.get('template')).toBe('demo');
   await expect(page.locator('.order-page-menu a[href="/enroll"]')).toBeHidden();
   await expect(page.locator("#adminLink")).toBeHidden();
 });
@@ -1172,7 +1188,24 @@ test("enroll page shows templates created by the user", async ({ page }) => {
   await expect(page.locator("#instanceForm")).toBeHidden();
 });
 
-test("enroll page copies default webhook URL for allowlisted admins when public images are disabled", async ({ page }) => {
+test("enroll page shows the known Forgejo repository only to administrators", async ({ page }) => {
+  let admin = true;
+  await page.route('**/session/user', route => route.fulfill({ json: { email: 'user@example.com', admin, public_image: true } }));
+  await page.route('**/enroll/limit*', route => route.fulfill({ json: { used: 2, max: 2, remaining: 0, reached: true, instances: [
+    { instance: 'my-app', image: '127.0.0.1:3003/integration-publisher/my-app', profile: 'production', status: 'ready', source: 'template' },
+    { instance: 'other', image: 'registry.example.com/owner/other', profile: 'production', status: 'ready', source: 'template' },
+  ] } }));
+  await openAdmin(page, { profile: 'production', profiles: JSON.stringify({ production: { netbox: 'https://netbox.example.com', token_configured: true, tag: 'production', saashup_default: true } }) }, {}, [], undefined, '/enroll.html');
+  const link = page.getByRole('link', { name: 'http://127.0.0.1:3003/forge/integration-publisher/my-app' });
+  await expect(link).toHaveAttribute('href', 'http://127.0.0.1:3003/forge/integration-publisher/my-app');
+  await expect(page.locator('#enrollInstances').getByText('Git repository:')).toHaveCount(1);
+  admin = false;
+  await page.reload();
+  await expect(page.locator('#enrollInstances')).toContainText('my-app');
+  await expect(link).toHaveCount(0);
+});
+
+test("enroll page copies the template webhook URL for allowlisted admins when public images are disabled", async ({ page }) => {
   let registryWebhookSecretRequests = 0;
   await page.addInitScript(() => {
     window.__copiedText = "";
@@ -1213,7 +1246,7 @@ test("enroll page copies default webhook URL for allowlisted admins when public 
         remaining: 1,
         reached: false,
         instances: [
-          { instance: "guide-template", image: "saashup/guide", version: "v1.2.3", config_profile: "production", status: "ready", source: "template", instance_count: 0 },
+          { instance: "guide-template", image: "saashup/guide", version: "v1.2.3", config_profile: "production", registry_webhook_secret: "hook-secret", status: "ready", source: "template", instance_count: 0 },
         ],
       }),
     });
@@ -1237,7 +1270,7 @@ test("enroll page copies default webhook URL for allowlisted admins when public 
   await page.locator("#enrollInstances [data-template-webhook-copy]").click();
   await expect(page.locator("#notif")).toContainText('Webhook URL copied for "guide-template"');
   await expect.poll(() => page.evaluate(() => window.__copiedText)).toBe(`${new URL(page.url()).origin}/registry-webhook/production/guide-template/hook-secret`);
-  expect(registryWebhookSecretRequests).toBe(1);
+  expect(registryWebhookSecretRequests).toBe(0);
 });
 
 test("enroll page template name opens the order page", async ({ page }) => {

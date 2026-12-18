@@ -3,6 +3,8 @@ const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/ser
 const { z } = require('zod');
 const fs = require('node:fs');
 const pathModule = require('node:path');
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
 const spec = require('./openapi');
 const { version } = require('../package.json');
 
@@ -17,6 +19,28 @@ function operations() {
 }
 
 const ownerTools = new Set(['get_version', 'get_session_user', 'get_instances', 'get_templates', 'post_restart', 'post_delete', 'put_enroll_template_name', 'delete_enroll_template_name']);
+
+async function mcpToolDocumentation(publisherEnabled, { serverFactory = createMcpServer } = {}) {
+  const unavailable = () => { throw new Error('Documentation cannot invoke tools'); };
+  const server = serverFactory(unavailable, { publishProject: unavailable });
+  const client = new Client({ name: 'saashup-mcp-docs', version });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const tools = [];
+    let cursor;
+    do {
+      const page = await client.listTools(cursor ? { cursor } : {});
+      tools.push(...page.tools);
+      cursor = page.nextCursor;
+    } while (cursor);
+    return tools.map(tool => ({ ...tool, access: 'administrator', ...(tool.name === 'publish_project' && { available: Boolean(publisherEnabled) }) }));
+  } finally {
+    await client.close();
+    await server.close();
+  }
+}
 
 // Preserve the API's extensible JSON bodies while making documented fields visible
 // to MCP clients. Unknown fields continue to be validated by the API itself.
@@ -46,7 +70,7 @@ function createMcpServer(callApi, { admin = true, allowedTools, sanitizeResult, 
     instructions: 'For requests to deploy a project to the local integration stack, use the publish_project tool when available, then follow saashup://docs/local-deploy for enrollment or upgrades. Never run project tests or CI unless requested.',
   } : undefined);
   for (const { path, method, op, name } of operations()) {
-    if (!admin && !ownerTools.has(name)) continue;
+    if (!admin && !ownerTools.has(name) && !(allowedTools && name === 'post_create')) continue;
     if (allowedTools && !allowedTools.has(name)) continue;
     const pathParams = op.parameters.filter((p) => p.in === 'path');
     const queryParams = op.parameters.filter((p) => p.in === 'query');
@@ -60,6 +84,11 @@ function createMcpServer(callApi, { admin = true, allowedTools, sanitizeResult, 
       annotations: { readOnlyHint: method === 'get' && path !== '/webhook', destructiveHint: method === 'delete' || path === '/webhook', openWorldHint: true },
     }, async (args) => {
       try {
+        if (!admin && allowedTools && name === 'post_create') {
+          const body = args.body || {};
+          const keys = new Set(['instance', 'order_request', 'order_template', 'profile']);
+          if (body.order_request !== true || !body.instance || !body.order_template || Object.keys(body).some(key => !keys.has(key))) throw new Error('Only orders from existing templates are allowed');
+        }
         let target = path;
         for (const p of pathParams) {
           const value = args.path[p.name];
@@ -151,7 +180,7 @@ function sanitizeAssistantResult(name, result) {
   return response;
 }
 
-function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl = '', issuerUrl = '', bearerAudience = '', publisherSecret = '' }) {
+function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl = '', issuerUrl = '', bearerAudience = '', publisherSecret = '', publisherUrl = 'http://127.0.0.1:18888', getPublisher = () => ({ publisherSecret, publisherUrl }) }) {
   const resource = publicBaseUrl ? `${publicBaseUrl}/mcp` : '';
   const metadataUrl = publicBaseUrl ? `${publicBaseUrl}/.well-known/oauth-protected-resource/mcp` : '';
   app.get('/.well-known/oauth-protected-resource/mcp', (req, res) => {
@@ -174,8 +203,10 @@ function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, 
     }
     if (!req.authUser?.email) return res.status(403).json({ detail: 'A verified email is required' });
     const admin = isAdminAllowed(req);
+    if (!browser && !admin) return res.status(403).json({ detail: 'Administrator access is required for external MCP connections' });
     const address = req.socket.localAddress?.includes(':') && !req.socket.localAddress.includes('.') ? '[::1]' : '127.0.0.1';
     const port = req.socket.localPort;
+    const { publisherSecret, publisherUrl } = getPublisher();
     const server = createMcpServer(async (method, target, body) => {
       const response = await fetch(`http://${address}:${port}${target}`, {
         method: method.toUpperCase(),
@@ -186,7 +217,7 @@ function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, 
       });
       return { status: response.status, contentType: response.headers.get('content-type'), body: await response.text() };
     }, { admin, ...(browser && { allowedTools: assistantTools, sanitizeResult: sanitizeAssistantResult }), ...(!browser && admin && publisherSecret && { publishProject: async (body) => {
-      const response = await fetch('http://127.0.0.1:18888/publish', { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(900000) });
+      const response = await fetch(`${publisherUrl}/publish`, { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(900000) });
       return { status: response.status, body: await response.json() };
     } }) });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
@@ -198,4 +229,4 @@ function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, 
   app.use('/assistant/mcp', (req, res) => handleMcp(req, res, true));
 }
 
-module.exports = { createMcpServer, operations, registerMcpRoutes };
+module.exports = { createMcpServer, operations, registerMcpRoutes, mcpToolDocumentation };
