@@ -94,7 +94,11 @@ async function openAdmin(page, config = {}, templates = {}, instances = [
   });
 
   await page.goto(pagePath);
-  for (const section of await page.locator(".nav-section-label").all()) await section.click();
+  await page.waitForSelector("body:not(.app-booting)");
+  // The mobile sidebar is hidden until opened; leave it closed for page snapshots.
+  for (const section of await page.locator(".nav-section-label").all()) {
+    if (await section.isVisible() && await section.getAttribute("aria-expanded") === "false") await section.click();
+  }
 }
 
 test.beforeEach(async ({ page }) => {
