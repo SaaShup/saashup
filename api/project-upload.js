@@ -74,6 +74,15 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
   const activeBuilds = new Set();
   const activeReleases = new Set();
   const activeEnrollments = new Set();
+  function authorizeProjectRequest(req, res) {
+    if (!req.authUser?.email) { res.status(401).json({ error: 'Authentication is required.' }); return false; }
+    if (req.bearerAuthenticated) {
+      if (req.get('origin')) { res.status(403).json({ error: 'Browser origins are not supported for bearer requests.' }); return false; }
+      return true;
+    }
+    if (!publicBaseUrl || req.get('origin') !== publicBaseUrl || req.get('sec-fetch-site') !== 'same-origin') { res.status(403).json({ error: 'Same-origin request required.' }); return false; }
+    return true;
+  }
   async function saveMetadata(dir, metadata) {
     const temp = path.join(dir, `.metadata-${crypto.randomUUID()}.tmp`);
     try { await fsp.writeFile(temp, JSON.stringify(metadata), { mode: 0o600, flag: 'wx' }); await fsp.rename(temp, path.join(dir, 'metadata.json')); }
@@ -81,8 +90,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
   }
   async function projectForRequest(req, res) {
     res.set('Cache-Control', 'no-store');
-    if (!req.authUser?.email || req.bearerAuthenticated) { res.status(401).json({ error: 'A browser session is required.' }); return null; }
-    if (!publicBaseUrl || req.get('origin') !== publicBaseUrl || req.get('sec-fetch-site') !== 'same-origin') { res.status(403).json({ error: 'Same-origin request required.' }); return null; }
+    if (!authorizeProjectRequest(req, res)) return null;
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(req.params.id)) { res.status(404).json({ error: 'Project upload not found.' }); return null; }
     const dir = path.join(root, req.params.id);
     let metadata;
@@ -94,8 +102,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
   }
   app.post('/assistant/projects/upload', authorization.requireProtectedAdmin, (req, res, next) => {
     res.set('Cache-Control', 'no-store');
-    if (!req.authUser?.email || req.bearerAuthenticated) return res.status(401).json({ error: 'A browser session is required.' });
-    if (!publicBaseUrl || req.get('origin') !== publicBaseUrl || req.get('sec-fetch-site') !== 'same-origin') return res.status(403).json({ error: 'Same-origin request required.' });
+    if (!authorizeProjectRequest(req, res)) return;
     if (!req.is('application/zip')) return res.status(415).json({ error: 'Upload a ZIP file.' });
     if (typeof req.query.name !== 'string' || req.query.name.length > 100 || !/^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$/.test(req.query.name)) return res.status(400).json({ error: 'Use a lowercase name with letters, numbers, dots, hyphens or underscores between words.' });
     next();
@@ -140,8 +147,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
   app.post('/assistant/projects/:id/repository', authorization.requireProtectedAdmin, async (req, res) => {
     const { publisherSecret, publisherUrl, publisherImagePrefix } = getPublisher();
     res.set('Cache-Control', 'no-store');
-    if (!req.authUser?.email || req.bearerAuthenticated) return res.status(401).json({ error: 'A browser session is required.' });
-    if (!publicBaseUrl || req.get('origin') !== publicBaseUrl || req.get('sec-fetch-site') !== 'same-origin') return res.status(403).json({ error: 'Same-origin request required.' });
+    if (!authorizeProjectRequest(req, res)) return;
     if (!publisherSecret) return res.status(503).json({ error: 'Publishing is waiting for PaaShup, Forgejo, or the publisher to become available.' });
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(req.params.id)) return res.status(404).json({ error: 'Project upload not found.' });
     const metadataPath = path.join(root, req.params.id, 'metadata.json');
@@ -164,8 +170,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
   app.post('/assistant/projects/:id/commit', authorization.requireProtectedAdmin, async (req, res) => {
     const { publisherSecret, publisherUrl, publisherImagePrefix } = getPublisher();
     res.set('Cache-Control', 'no-store');
-    if (!req.authUser?.email || req.bearerAuthenticated) return res.status(401).json({ error: 'A browser session is required.' });
-    if (!publicBaseUrl || req.get('origin') !== publicBaseUrl || req.get('sec-fetch-site') !== 'same-origin') return res.status(403).json({ error: 'Same-origin request required.' });
+    if (!authorizeProjectRequest(req, res)) return;
     if (!publisherSecret) return res.status(503).json({ error: 'Publishing is waiting for PaaShup, Forgejo, or the publisher to become available.' });
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(req.params.id)) return res.status(404).json({ error: 'Project upload not found.' });
     const dir = path.join(root, req.params.id);

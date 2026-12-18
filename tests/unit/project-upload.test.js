@@ -452,14 +452,16 @@ describe('project ZIP upload', () => {
     for (const endpoint of ['status', 'repository', 'commit', 'build', 'release', 'enroll']) {
       const call = () => request(isolated).post(`/assistant/projects/${id}/${endpoint}`).set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin');
       await call().expect(401);
-      await call().set('x-session', 'yes').set('x-bearer', 'yes').expect(401);
+      await call().set('x-session', 'yes').set('x-bearer', 'yes').expect(403);
       await call().set('x-session', 'yes').set('Origin', 'https://evil.example').expect(403);
       if (['repository', 'commit'].includes(endpoint)) await call().set('x-session', 'yes').expect(503);
       else await call().set('x-session', 'yes').expect(404);
     }
     const uploadCall = () => request(isolated).post('/assistant/projects/upload?name=demo').set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Content-Type', 'application/zip');
     await uploadCall().send(valid()).expect(401);
-    await uploadCall().set('x-session', 'yes').set('x-bearer', 'yes').send(valid()).expect(401);
+    await uploadCall().set('x-session', 'yes').set('x-bearer', 'yes').send(valid()).expect(403);
+    const bearerUpload = await request(isolated).post('/assistant/projects/upload?name=demo').set('x-session', 'yes').set('x-bearer', 'yes').set('Content-Type', 'application/zip').send(valid()).expect(201);
+    await request(isolated).post(`/assistant/projects/${bearerUpload.body.id}/status`).set('x-session', 'yes').set('x-bearer', 'yes').expect(200);
   });
   it('expires old uploads without deleting recent or unrelated directories', async () => {
     const root = path.join(dir, 'project-uploads'); fs.mkdirSync(root);

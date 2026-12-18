@@ -1,6 +1,7 @@
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { z } = require('zod');
+const express = require('express');
 const fs = require('node:fs');
 const pathModule = require('node:path');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
@@ -22,7 +23,7 @@ const ownerTools = new Set(['get_version', 'get_session_user', 'get_instances', 
 
 async function mcpToolDocumentation(publisherEnabled, { serverFactory = createMcpServer } = {}) {
   const unavailable = () => { throw new Error('Documentation cannot invoke tools'); };
-  const server = serverFactory(unavailable, { publishProject: unavailable });
+  const server = serverFactory(unavailable, { publishProject: unavailable, uploadProjectZip: unavailable });
   const client = new Client({ name: 'saashup-mcp-docs', version });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   try {
@@ -68,7 +69,7 @@ function bodySchema(schema) {
   return schema?.description ? result.describe(schema.description) : result;
 }
 
-function createMcpServer(callApi, { admin = true, allowedTools, sanitizeResult, publishProject } = {}) {
+function createMcpServer(callApi, { admin = true, allowedTools, sanitizeResult, publishProject, uploadProjectZip } = {}) {
   const server = new McpServer({ name: 'saashup', version }, admin && !allowedTools ? {
     instructions: 'SaaShup enrollment requires an explicit existing image version tag other than latest; an untagged image defaults to latest. Verify the tag exists in the registry or ask the user; never invent a version. Before enrollment, call get_config to list available profiles: use the only profile automatically, ask the user to select when there are multiple profiles, and report when none exist. Include the selected profile in the request. When enrolling a web image, provide port_value as its internal listening port for Traefik; consult the image documentation or configuration, or ask the user if unknown. The standard nginx image listens on port 80. For requests to deploy a project to the local integration stack, use the publish_project tool when available, then follow saashup://docs/local-deploy for enrollment or upgrades. Never run project tests or CI unless requested.',
   } : undefined);
@@ -112,6 +113,32 @@ function createMcpServer(callApi, { admin = true, allowedTools, sanitizeResult, 
     });
   }
   if (admin && !allowedTools) {
+    if (uploadProjectZip) {
+      server.registerTool('upload_project_zip', {
+        description: 'Upload a ZIP archive for the Assistant project deployment workflow. Supply the original ZIP as standard base64, up to 50 MiB decoded. Returns a project ID and preparation details. Then use project_deployment to prepare, commit, build, release and enroll. Use the direct authenticated ZIP upload endpoint if your MCP client cannot transfer the archive.',
+        inputSchema: { name: z.string().min(1).max(100), zip_base64: z.string().min(4).max(69905068) },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      }, async ({ name, zip_base64 }) => {
+        try {
+          if (zip_base64.length % 4 || /[^A-Za-z0-9+/=]/.test(zip_base64) || /=/.test(zip_base64.slice(0, -2))) throw new Error('Invalid base64 ZIP.');
+          const bytes = Buffer.from(zip_base64, 'base64');
+          if (bytes.toString('base64') !== zip_base64) throw new Error('Invalid base64 ZIP.');
+          if (!bytes.length || bytes.length > 50 * 1024 * 1024) throw new Error('ZIP exceeds the 50 MiB upload limit.');
+          const result = await uploadProjectZip(name, bytes);
+          return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: result.status >= 400 };
+        } catch (error) { return { content: [{ type: 'text', text: `Upload failed: ${error.message}` }], isError: true }; }
+      });
+    }
+    server.registerTool('project_deployment', {
+      description: 'Operate on an uploaded Assistant project owned by the current administrator. Execute repository, commit, build, release and enroll in that order. Build, release and enrollment can return running: poll status until complete or failed before continuing. Check preparation before building. Enrollment requires a profile if more than one visible profile exists. Never repeat an uncertain enrollment.',
+      inputSchema: { project_id: z.string().uuid(), action: z.enum(['repository', 'commit', 'build', 'release', 'enroll', 'status']), profile: z.string().optional() },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    }, async ({ project_id, action, profile }) => {
+      try {
+        const result = await callApi('post', `/assistant/projects/${encodeURIComponent(project_id)}/${action}`, action === 'enroll' ? { profile } : {});
+        return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: result.status >= 400 };
+      } catch (error) { return { content: [{ type: 'text', text: `Request failed: ${error.message}` }], isError: true }; }
+    });
     if (publishProject) server.registerTool('publish_project', {
       description: 'Build and publish a complete text-file project to the local integration Forgejo. Supply every project file, including Dockerfile and .dockerignore. Reuse the same repository for updates. Omit version to use v1.0.0 initially and increment the minor version for subsequent releases. Creates a private repository and release; no tests or CI run. Afterwards use the SaaShup create or recreate tools to deploy the returned image.',
       inputSchema: { repository: z.string().min(1).max(100), version: z.string().min(1).max(128).optional().describe('Optional explicit version; otherwise automatically selected.'), files: z.array(z.object({ path: z.string(), content: z.string() })).min(1).max(200) },
@@ -186,6 +213,7 @@ function sanitizeAssistantResult(name, result) {
 }
 
 function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl = '', issuerUrl = '', bearerAudience = '', publisherSecret = '', publisherUrl = 'http://127.0.0.1:18888', getPublisher = () => ({ publisherSecret, publisherUrl }) }) {
+  const mcpJsonParser = express.json({ limit: '68mb' });
   const resource = publicBaseUrl ? `${publicBaseUrl}/mcp` : '';
   const metadataUrl = publicBaseUrl ? `${publicBaseUrl}/.well-known/oauth-protected-resource/mcp` : '';
   app.get('/.well-known/oauth-protected-resource/mcp', (req, res) => {
@@ -209,6 +237,10 @@ function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, 
     if (!req.authUser?.email) return res.status(403).json({ detail: 'A verified email is required' });
     const admin = isAdminAllowed(req);
     if (!browser && !admin) return res.status(403).json({ detail: 'Administrator access is required for external MCP connections' });
+    if (!browser) {
+      const error = await new Promise(resolve => mcpJsonParser(req, res, resolve));
+      if (error) return res.status(error.status || 400).json({ detail: error.type === 'entity.too.large' ? 'MCP request exceeds the upload limit.' : 'Invalid MCP request body.' });
+    }
     const address = req.socket.localAddress?.includes(':') && !req.socket.localAddress.includes('.') ? '[::1]' : '127.0.0.1';
     const port = req.socket.localPort;
     const { publisherSecret, publisherUrl } = getPublisher();
@@ -221,7 +253,10 @@ function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, 
         signal: AbortSignal.timeout(['/restart', '/create', '/recreate'].some((path) => target.split('?')[0] === path) ? 900000 : 120000),
       });
       return { status: response.status, contentType: response.headers.get('content-type'), body: await response.text() };
-    }, { admin, ...(browser && { allowedTools: assistantTools, sanitizeResult: sanitizeAssistantResult }), ...(!browser && admin && publisherSecret && { publishProject: async (body) => {
+    }, { admin, ...(browser && { allowedTools: assistantTools, sanitizeResult: sanitizeAssistantResult }), ...(!browser && admin && { uploadProjectZip: async (name, bytes) => {
+      const response = await fetch(`http://${address}:${port}/assistant/projects/upload?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { authorization: req.headers.authorization, 'content-type': 'application/zip', accept: 'application/json' }, body: bytes, signal: AbortSignal.timeout(120000) });
+      return { status: response.status, contentType: response.headers.get('content-type'), body: await response.text() };
+    } }), ...(!browser && admin && publisherSecret && { publishProject: async (body) => {
       const response = await fetch(`${publisherUrl}/publish`, { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(900000) });
       return { status: response.status, body: await response.json() };
     } }) });
