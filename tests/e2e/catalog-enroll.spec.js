@@ -1070,6 +1070,7 @@ test("enroll page hides enrollment panel when no templates are returned", async 
 
 test("enroll page shows templates created by the user", async ({ page }) => {
   let deletedTemplate = "";
+  let requestedTemplate = "";
   let registryWebhookSecretRequests = 0;
   let resolveDelete;
   const deleteReady = new Promise((resolve) => {
@@ -1111,15 +1112,16 @@ test("enroll page shows templates created by the user", async ({ page }) => {
         profile: "production",
         used: instances.length,
         max: 3,
-        remaining: 0,
-        reached: true,
+        remaining: 3 - instances.length,
+        reached: instances.length >= 3,
         instances,
       }),
     });
   });
   await page.route("**/enroll/template/**", async (route) => {
-    deletedTemplate = decodeURIComponent(new URL(route.request().url()).pathname.split("/").pop());
+    requestedTemplate = decodeURIComponent(new URL(route.request().url()).pathname.split("/").pop());
     await deleteReady;
+    deletedTemplate = requestedTemplate;
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -1144,6 +1146,11 @@ test("enroll page shows templates created by the user", async ({ page }) => {
 
   await expect(page.locator("#enrollInstances")).toBeVisible();
   await expect(page.locator("#enrollInstances")).toContainText("3 / 3");
+  const imageBadge = page.locator('a[href="/enroll"] .navigation-count');
+  const catalogBadge = page.locator('a[href="/catalog"] .navigation-count');
+  await expect(imageBadge).toHaveText('3');
+  await expect(imageBadge).toHaveClass(/limit-reached/);
+  await expect(catalogBadge).toHaveText('3');
   await expect(page.locator("#enrollInstances")).toContainText("guide-template");
   await expect(page.locator("#enrollInstances")).toContainText("install-template");
   await expect(page.locator("#enrollInstances")).toContainText("failed-template");
@@ -1180,12 +1187,16 @@ test("enroll page shows templates created by the user", async ({ page }) => {
     await dialog.accept();
   });
   await page.locator("#enrollInstances .order-instance-delete").nth(1).click();
-  await expect.poll(() => deletedTemplate).toBe("install-template");
+  await expect.poll(() => requestedTemplate).toBe("install-template");
   await expect(page.locator("#enrollInstances")).not.toContainText("install-template");
+  await expect(imageBadge).toHaveText('3');
   resolveDelete();
   await expect(page.locator("#notif")).toContainText('Template "install-template" deleted');
   await expect(page.locator("#enrollInstances")).not.toContainText("install-template");
-  await expect(page.locator("#instanceForm")).toBeHidden();
+  await expect(imageBadge).toHaveText('2');
+  await expect(imageBadge).not.toHaveClass(/limit-reached/);
+  await expect(catalogBadge).toHaveText('2');
+  await expect(page.locator("#instanceForm")).toBeVisible();
 });
 
 test("enroll page shows the known Forgejo repository only to administrators", async ({ page }) => {
