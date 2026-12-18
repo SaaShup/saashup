@@ -76,6 +76,8 @@
         </a>
         <button type="button" class="nav-section-label" aria-expanded="false"><span>Tools</span><span class="nav-section-chevron" aria-hidden="true">⌄</span></button>
         <a href="#" class="menu nav-item nav-section-hidden" data-action="mcp" id="menu_mcp" title="MCP"><span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">MCP</span></a>
+        <a href="#" class="menu nav-item nav-section-hidden" data-action="forge" id="menu_forge" title="Forge"><span class="nav-icon" aria-hidden="true">◈</span><span class="nav-label">Forge</span></a>
+        <a href="#" class="menu nav-item nav-section-hidden" data-action="authentication" id="menu_authentication" title="Authentication"><span class="nav-icon" aria-hidden="true">⚿</span><span class="nav-label">Authentication</span></a>
         <a href="#" class="menu nav-item nav-section-hidden" data-action="workflow" id="menu_workflow" title="Workflows">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 5h4v4H6z"></path><path d="M14 15h4v4h-4z"></path><path d="M8 9v3a3 3 0 0 0 3 3h3"></path><path d="M14 7h4"></path><path d="M16 5v4"></path></svg></span>
           <span class="nav-label">Workflows</span>
@@ -616,6 +618,32 @@
             <button type="submit" class="btn btn-primary">Save MCP settings</button>
           </form>
           <p id="mcpSettingsMessage" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="card environment-card hidden" id="forgeCard">
+          <div class="card-header"><div><h3>Forge</h3><p>Configure the Git repository and container registry used for project deployment. Restart SaaShup to apply changes.</p></div></div>
+          <form id="forgeSettingsForm" class="billing-grid">
+            <label class="field"><span>Forge URL</span><input name="FORGEJO_URL" type="url" placeholder="https://example.com/forge/"></label>
+            <label class="field"><span>Registry host</span><input name="FORGEJO_REGISTRY" placeholder="example.com"></label>
+            <label class="field"><span>Forge username</span><input name="FORGEJO_PUBLISHER_USERNAME" autocomplete="off"></label>
+            <label class="field"><span>Forge API token</span><input name="FORGEJO_API_TOKEN" type="password" autocomplete="new-password" placeholder="Leave blank to keep current token"><small id="forgeTokenStatus"></small></label>
+            <button type="submit" class="btn btn-primary">Save Forge settings</button>
+          </form>
+          <p id="forgeSettingsMessage" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="card environment-card hidden" id="authenticationCard">
+          <div class="card-header"><div><h3>Authentication</h3><p>Active authentication settings are read-only. Change them in the container configuration and recreate the container.</p></div></div>
+          <div class="billing-grid" id="authenticationSettings">
+            <label class="field"><span>OIDC enabled</span><input name="OIDC_ENABLED" readonly></label>
+            <label class="field"><span>Issuer URL</span><input name="OIDC_ISSUER_URL" readonly></label>
+            <label class="field"><span>Client ID</span><input name="OIDC_CLIENT_ID" readonly></label>
+            <label class="field"><span>Client secret</span><input name="OIDC_CLIENT_SECRET" readonly></label>
+            <label class="field"><span>Redirect URI</span><input name="OIDC_REDIRECT_URI" readonly></label>
+            <label class="field"><span>Bearer audience</span><input name="OIDC_BEARER_AUDIENCE" readonly></label>
+            <label class="field"><span>Session secret</span><input name="SESSION_SECRET" readonly></label>
+          </div>
+          <p id="authenticationSettingsMessage" role="status" aria-live="polite"></p>
         </div>
 
         <div class="card environment-card hidden" id="environmentCard">

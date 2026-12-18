@@ -212,7 +212,24 @@ async function connectAssistant() {
 loadButton.addEventListener('click', connectAssistant);
 void connectAssistant();
 
-addProject.addEventListener('click', () => addProjectDialog.showModal());
+addProject.addEventListener('click', async () => {
+  addProjectDialog.showModal();
+  const select = document.getElementById('projectProfile');
+  const field = document.getElementById('projectProfileField');
+  const status = document.getElementById('projectInputStatus');
+  try {
+    const response = await fetch('/config', { credentials: 'same-origin' });
+    if (!response.ok) throw new Error('Unable to load profiles.');
+    const config = await response.json();
+    const profiles = Object.keys(config.profiles || {}).sort();
+    select.replaceChildren(...(profiles.length > 1 ? [new Option('Select a profile', '')] : []), ...profiles.map(name => new Option(name, name)));
+    field.classList.toggle('hidden', profiles.length <= 1);
+    select.required = profiles.length > 1;
+    select.value = profiles.length === 1 ? profiles[0] : '';
+    status.textContent = profiles.length ? '' : 'No profile is available. Configure a profile first.';
+    document.getElementById('uploadProject').disabled = !profiles.length;
+  } catch (error) { status.textContent = error.message; document.getElementById('uploadProject').disabled = true; }
+});
 const projectUploadStatus = document.getElementById('projectUploadStatus');
 const projectInputStatus = document.getElementById('projectInputStatus');
 const projectProgressDialog = document.getElementById('projectProgressDialog');
@@ -231,7 +248,7 @@ addProjectDialog.addEventListener('cancel', event => { if (projectUploading) eve
 addProjectDialog.addEventListener('close', () => { addProjectForm.reset(); projectInputStatus.textContent = ''; });
 projectProgressDialog.addEventListener('cancel', event => { if (projectUploading) event.preventDefault(); });
 closeProjectProgress.addEventListener('click', () => { if (!projectUploading) projectProgressDialog.close(); });
-projectProgressDialog.addEventListener('close', () => { stagedProject = null; projectRepositoryReady = false; retryProjectRepository.classList.add('hidden'); projectGitAdvice.classList.add('hidden'); projectProgress.value = 0; if (projectProgressKey) { try { sessionStorage.removeItem(projectProgressKey); } catch { /* Continue without browser storage. */ } } });
+projectProgressDialog.addEventListener('close', () => { stagedProject = null; projectRepositoryReady = false; retryProjectRepository.classList.add('hidden'); projectGitAdvice.classList.add('hidden'); projectProgress.value = 0; if (projectProgressKey) { try { sessionStorage.removeItem(projectProgressKey); sessionStorage.removeItem(`${projectProgressKey}:profile`); } catch { /* Continue without browser storage. */ } } });
 function projectStatus(message, step) { projectUploadStatus.textContent = message; if (step !== undefined) projectProgress.value = step; }
 function projectBusy(busy) { projectUploading = busy; uploadProject.disabled = busy; retryProjectRepository.disabled = busy; closeProjectProgress.disabled = busy; }
 async function pollProjectBuild() {
@@ -277,7 +294,7 @@ async function finishProjectEnrollment(initial) {
   let project = initial;
   if (!project?.enrollment) {
     projectStatus('Release created. Enrolling the image and creating its first instance…', 5);
-    const response = await fetch(`/assistant/projects/${encodeURIComponent(stagedProject.id)}/enroll`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const response = await fetch(`/assistant/projects/${encodeURIComponent(stagedProject.id)}/enroll`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: stagedProject.profile || '' }) });
     const enrollment = await response.json();
     if (!response.ok) throw new Error(enrollment.error || 'Unable to start enrollment.');
     project = { enrollment };
@@ -334,15 +351,19 @@ addProjectForm.addEventListener('submit', async event => {
   if (!file || !file.name.toLowerCase().endsWith('.zip')) { projectInputStatus.textContent = 'Choose a ZIP file.'; return; }
   if (file.size > 50 * 1024 * 1024) { projectInputStatus.textContent = 'ZIP exceeds the 50 MB upload limit.'; return; }
   const name = document.getElementById('projectName').value.trim();
+  const profile = document.getElementById('projectProfile').value;
+  if (!profile) { projectInputStatus.textContent = 'Select a profile before deploying.'; return; }
   projectBusy(true);
   addProjectDialog.close();
   projectStatus('Uploading and checking your project…', 0);
   projectProgressDialog.showModal();
   try {
     const response = await fetch(`/assistant/projects/upload?name=${encodeURIComponent(name)}`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/zip' }, body: file });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || 'Unable to upload project.');
-    stagedProject = result;
+    const result = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(result?.error || `Unable to upload project (HTTP ${response.status}).`);
+    if (!result?.id) throw new Error('The server returned an invalid upload response.');
+    stagedProject = { ...result, profile };
+    if (projectProgressKey) { try { sessionStorage.setItem(`${projectProgressKey}:profile`, profile); } catch { /* Continue without browser storage. */ } }
     projectRepositoryReady = false;
     if (projectProgressKey) { try { sessionStorage.setItem(projectProgressKey, result.id); } catch { /* Continue without browser storage. */ } }
     try { await prepareProjectRepository(); }
@@ -360,7 +381,7 @@ void accountReady.then(async email => {
     const response = await fetch(`/assistant/projects/${encodeURIComponent(id)}/status`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     if (!response.ok) { sessionStorage.removeItem(projectProgressKey); return; }
     const project = await response.json();
-    stagedProject = { id, name: project.name, preparation: project.preparation };
+    stagedProject = { id, name: project.name, preparation: project.preparation, profile: sessionStorage.getItem(`${projectProgressKey}:profile`) || "" };
     projectRepositoryReady = Boolean(project.repositoryReady);
     projectProgressDialog.showModal();
     if (project.build?.status === 'running' || project.build?.status === 'complete') {

@@ -89,16 +89,40 @@ test('archive extraction does not advance to another entry after an in-flight ZI
   } finally { fromBuffer.mockRestore(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('archive extraction stops after an error during directory creation', async () => {
+  const { EventEmitter } = require('node:events');
+  const yauzl = require('yauzl');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'project-archive-directory-'));
+  const fakeZip = new EventEmitter(); fakeZip.close = vi.fn();
+  fakeZip.readEntry = vi.fn(() => queueMicrotask(() => fakeZip.emit('entry', { fileName: 'folder/', externalFileAttributes: 0, uncompressedSize: 0 })));
+  const fromBuffer = vi.spyOn(yauzl, 'fromBuffer').mockImplementation((_buffer, _options, callback) => callback(null, fakeZip));
+  let release, entered;
+  const pending = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  const mkdir = vi.spyOn(fs.promises, 'mkdir').mockImplementation(async () => { entered(); await pending; });
+  try {
+    const result = extractProject(Buffer.from('zip'), dir);
+    const rejection = expect(result).rejects.toMatchObject({ status: 400, message: 'Invalid ZIP archive.' });
+    await started;
+    fakeZip.emit('error', new Error('corrupt'));
+    release();
+    await rejection;
+    await new Promise(resolve => setImmediate(resolve));
+    expect(fakeZip.readEntry).toHaveBeenCalledOnce();
+  } finally { mkdir.mockRestore(); fromBuffer.mockRestore(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 describe('project ZIP upload', () => {
-  let app, dir, fetchImpl, guardedCreate;
+  let app, dir, fetchImpl, guardedCreate, uploadLogger;
   const valid = () => zip([['Dockerfile', 'FROM scratch'], ['.dockerignore', 'node_modules'], ['asset.bin', Buffer.from([0, 255, 1])]]);
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'project-upload-test-'));
     app = express();
     app.use((req, _res, next) => { if (req.get('x-user')) req.authUser = { email: req.get('x-email') || 'admin@example.com' }; next(); });
     fetchImpl = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ name: 'my-project', created: true }) });
+    uploadLogger = { error: vi.fn() };
     guardedCreate = vi.fn(async (_req, res) => res.status(200).json({ status: 'finished' }));
-    registerProjectUploadRoutes(app, { dataPath: dir, selectedProfileConfig: () => ({ domain: 'example.test' }), guardedCreate, publisherSecret: 'internal-secret', publisherUrl: 'http://publisher.internal:18888', fetchImpl, publicBaseUrl: 'https://app.example', authorization: { requireProtectedAdmin: (req, res, next) => req.get('x-user') === 'admin' ? next() : res.sendStatus(403) } });
+    registerProjectUploadRoutes(app, { dataPath: dir, uploadLogger, selectedProfileConfig: () => ({ domain: 'example.test', profiles: { primary: { saashup_visible: true, domain: 'example.test' } } }), guardedCreate, publisherSecret: 'internal-secret', publisherUrl: 'http://publisher.internal:18888', fetchImpl, publicBaseUrl: 'https://app.example', authorization: { requireProtectedAdmin: (req, res, next) => req.get('x-user') === 'admin' ? next() : res.sendStatus(403) } });
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
   const upload = () => request(app).post('/assistant/projects/upload?name=my-project').set('x-user', 'admin').set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Content-Type', 'application/zip');
@@ -143,7 +167,17 @@ describe('project ZIP upload', () => {
     try {
       const response = await upload().send(valid()).expect(500);
       expect(response.body.error).toBe('Unable to store project upload.');
+      expect(uploadLogger.error).toHaveBeenCalledWith('[project-upload] Failed during storage; status=500; code=none.');
+      expect(JSON.stringify(uploadLogger.error.mock.calls)).not.toContain('private storage detail');
     } finally { mkdir.mockRestore(); }
+  });
+  it('reports extraction storage errors without exposing private error details', async () => {
+    const chmod = vi.spyOn(fs.promises, 'chmod').mockRejectedValueOnce(Object.assign(new Error('private storage path'), { code: 'ENOSPC' }));
+    try {
+      expect((await upload().send(valid()).expect(500)).body.error).toBe('Unable to store project upload.');
+      expect(uploadLogger.error).toHaveBeenCalledWith('[project-upload] Failed during extraction; status=500; code=ENOSPC.');
+      expect(JSON.stringify(uploadLogger.error.mock.calls)).not.toContain('private storage path');
+    } finally { chmod.mockRestore(); }
   });
   it('unwraps a single folder and prepares a Node.js project without Docker files', async () => {
     const res = await upload().send(zip([['download/package.json', JSON.stringify({ scripts: { start: 'node server.js' } })], ['download/server.js', 'console.log(1)']])).expect(201);
@@ -236,6 +270,7 @@ describe('project ZIP upload', () => {
     await post('/build').send({}).expect(202);
     await post('/build').send({}).expect(409);
     await post('/status').set('x-email', 'other@example.com').send({}).expect(404);
+    await post('/build').set('x-email', 'other@example.com').send({}).expect(404);
     expect((await post('/status').send({}).expect(200)).body.build.status).toBe('running');
     finish({ ok: true, json: async () => ({ name: 'my-project', commit: 'a'.repeat(40), version: 'v1.0.0', image: '127.0.0.1:3003/integration-publisher/my-project:v1.0.0', settings: { ports: [80], volumes: ['/app/data'] } }) });
     await vi.waitFor(async () => expect((await post('/status').send({})).body.build.status).toBe('complete'));
@@ -268,6 +303,25 @@ describe('project ZIP upload', () => {
     await post('/enroll').send({}).expect(200);
     expect(guardedCreate).toHaveBeenCalledTimes(1);
     await post('/enroll').set('x-email', 'other@example.com').send({}).expect(404);
+  });
+  it('requires a profile for ZIP enrollment when several are available', async () => {
+    const uploaded = await upload().send(valid()).expect(201);
+    const file = path.join(dir, 'project-uploads', uploaded.body.id, 'metadata.json');
+    const metadata = JSON.parse(fs.readFileSync(file));
+    const commit = 'a'.repeat(40), version = 'v1.0.0';
+    metadata.commit = commit;
+    metadata.build = { status: 'complete', commit, version, image: `127.0.0.1:3003/integration-publisher/my-project:${version}`, settings: { ports: [80], volumes: [] } };
+    metadata.release = { status: 'complete', commit, version, releaseId: 7 };
+    fs.writeFileSync(file, JSON.stringify(metadata));
+    const profiles = { first: { saashup_visible: true, domain: 'first.test' }, second: { saashup_visible: true, domain: 'second.test' } };
+    const separate = express(); separate.use(express.json());
+    separate.use((req, _res, next) => { req.authUser = { email: 'admin@example.com' }; next(); });
+    registerProjectUploadRoutes(separate, { dataPath: dir, publicBaseUrl: 'https://app.example', selectedProfileConfig: ({ profile } = {}) => ({ profiles, ...profiles[profile] }), guardedCreate, publisherSecret: 'internal-secret', authorization: { requireProtectedAdmin: (_req, _res, next) => next() } });
+    const post = () => request(separate).post(`/assistant/projects/${uploaded.body.id}/enroll`).set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin');
+    expect((await post().send({}).expect(400)).body).toMatchObject({ code: 'enrollment_profile_required', profiles: ['first', 'second'] });
+    await post().send({ profile: 'second' }).expect(202);
+    await vi.waitFor(() => expect(guardedCreate).toHaveBeenCalled());
+    expect(guardedCreate.mock.calls.at(-1)[0].body).toMatchObject({ profile: 'second', dns_name: 'my-project.second.test' });
   });
   it('rejects invalid publisher image settings and permits a safe build retry', async () => {
     const uploaded = await upload().send(valid()).expect(201);
@@ -562,7 +616,7 @@ describe('project ZIP upload', () => {
   it('does not send a second response if starting a project operation throws after headers', async () => {
     const { id, metadata, save } = await preparedProject();
     const handlers = {};
-    registerProjectUploadRoutes({ post: (path, ...args) => { handlers[path] = args.at(-1); } }, { dataPath: dir, publisherSecret: 'internal-secret', publicBaseUrl: 'https://app.example', selectedProfileConfig: () => ({ domain: 'example.test' }), guardedCreate, authorization: {} });
+    registerProjectUploadRoutes({ post: (path, ...args) => { handlers[path] = args.at(-1); } }, { dataPath: dir, publisherSecret: 'internal-secret', publicBaseUrl: 'https://app.example', selectedProfileConfig: () => ({ domain: 'example.test', profiles: { primary: { saashup_visible: true, domain: 'example.test' } } }), guardedCreate, authorization: {} });
     const version = 'v1.0.0';
     const req = { params: { id }, authUser: { email: 'admin@example.com' }, get: name => name === 'origin' ? 'https://app.example' : 'same-origin' };
     const execute = async name => {
@@ -648,7 +702,7 @@ describe('project ZIP upload', () => {
     metadata.build = { status: 'complete', commit: metadata.commit, version, image: `127.0.0.1:3003/integration-publisher/${metadata.name}:${version}`, settings: { ports: [80], volumes: [] } };
     metadata.release = { status: 'complete', commit: metadata.commit, version }; save();
     const isolated = express(); isolated.use((req, _res, next) => { req.authUser = { email: 'admin@example.com' }; next(); });
-    registerProjectUploadRoutes(isolated, { dataPath: dir, publicBaseUrl: 'https://app.example', selectedProfileConfig: () => ({ domain: '' }), guardedCreate, authorization: { requireProtectedAdmin: (_req, _res, next) => next() } });
+    registerProjectUploadRoutes(isolated, { dataPath: dir, publicBaseUrl: 'https://app.example', selectedProfileConfig: () => ({ domain: '', profiles: { primary: { saashup_visible: true } } }), guardedCreate, authorization: { requireProtectedAdmin: (_req, _res, next) => next() } });
     const invoke = suffix => request(isolated).post(`/assistant/projects/${id}/${suffix}`).set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin');
     expect((await invoke('build').expect(503)).body.error).toContain('publisher');
     expect((await invoke('release').expect(503)).body.error).toContain('publisher');

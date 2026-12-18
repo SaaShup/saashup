@@ -1550,3 +1550,22 @@ test("enroll page flags multi-service compose pasted in run input", async ({ pag
   await expect(page.locator("#notif")).toContainText("Compose files on enroll must contain a single service.");
   await expect(page.locator("#submitBtn")).toBeDisabled();
 });
+
+
+test('enrollment requires an explicit profile only when several profiles are available', async ({ page }) => {
+  await page.route('**/enroll/limit*', route => route.fulfill({ json: { used: 0, max: 5, reached: false, instances: [] } }));
+  await page.route('**/registry/lookup?**', route => route.fulfill({ json: { exists: true } }));
+  let body;
+  await page.route('**/create', route => { body = new URLSearchParams(route.request().postData()); return route.fulfill({ status: 202, json: {} }); });
+  await openAdmin(page, { profile: 'first', profiles: JSON.stringify({ first: { domain: 'first.test', saashup_visible: true, enrollment_limit: 5 }, second: { domain: 'second.test', saashup_visible: true, enrollment_limit: 5 } }) }, {}, [], undefined, '/enroll.html');
+  const profile = page.getByLabel('Profile', { exact: true });
+  await expect(profile).toBeVisible();
+  await expect(profile).toHaveValue('');
+  await page.locator('#dockerRunInput').fill('docker run --name nginx -p 8080:80 nginx:1.27');
+  await expect(page.locator('#submitBtn')).toBeDisabled();
+  await profile.selectOption('second');
+  await expect(page.locator('#submitBtn')).toBeEnabled();
+  await page.locator('#submitBtn').click();
+  await expect.poll(() => body?.get('profile')).toBe('second');
+  expect(body.get('dns_name')).toMatch(/\.second\.test$/);
+});

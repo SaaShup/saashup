@@ -170,3 +170,16 @@ test('creation retries missing inventory and fails closed without saving an even
     expect(f.saveEvent).not.toHaveBeenCalled();
   } finally { vi.useRealTimers(); }
 });
+
+test('does not save a snapshot if paid profiles disappear while the scan starts', async () => {
+  let reads = 0;
+  const store = { read: vi.fn().mockResolvedValue({}), save: vi.fn() };
+  const job = createBillingSnapshotJob({
+    readState: () => ({ config: { profiles: reads++ === 0 ? { prod: { payment_required: true } } : {} } }),
+    parseProfiles: value => value || {}, store, now: () => new Date('2026-12-11T00:01:00Z'),
+  });
+  expect(await job.run()).toBe(false);
+  expect(store.read).toHaveBeenCalledOnce();
+  expect(store.save).not.toHaveBeenCalled();
+  expect(await job.collect()).toBeNull();
+});

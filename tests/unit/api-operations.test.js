@@ -62,7 +62,7 @@ function createRoutes(overrides = {}) {
     recordEnrollment: vi.fn(),
     recreateContainers: vi.fn(),
     requestContainerOperation: vi.fn(),
-    selectedProfileConfig: (body) => ({ ...body, tag: body.tag || "prod" }),
+    selectedProfileConfig: (body) => ({ ...body, profile: body.profile || "prod", profiles: { prod: { saashup_visible: true, domain: "example.com" } }, domain: "example.com", tag: body.tag || "prod" }),
     updateEnrollmentInstanceStatus: vi.fn(),
     validateEnrollmentTemplate: async () => true,
     validateOrderTemplate: async () => ({ name: 'demo', template: { image: 'demo', version: 'v1' } }),
@@ -1056,4 +1056,43 @@ test('owner deletion supports asynchronous requests after ownership validation',
   const res = mockResponse(); await routes['/delete']({ paymentIdentity: { email: 'buyer@example.test' }, body: { instance: 'app' } }, res); await Promise.all(asyncOperations);
   expect(res.statusCode).toBe(202); expect(remove).toHaveBeenCalledWith('DELETE', '/api/plugins/docker/containers/1/', expect.any(Object));
   expect(release).toHaveBeenCalledOnce();
+});
+
+test('enrollment chooses the sole profile, requires a selection for multiple profiles and derives DNS', async () => {
+  const profiles = { first: { saashup_visible: true, domain: 'first.test' }, second: { saashup_visible: true, domain: 'second.test' } };
+  const createInstance = vi.fn().mockResolvedValue(true);
+  const selectedProfileConfig = ({ profile, ...body }) => ({ profiles, ...(profiles[profile] || {}), ...body, profile });
+  const { routes } = createRoutes({ selectedProfileConfig, createInstance });
+  const payload = { enroll_request: true, instance: 'nginx', wait: 'true' };
+  const ambiguous = mockResponse();
+  await routes['/create']({ body: { ...payload } }, ambiguous);
+  expect(ambiguous.body).toMatchObject({ code: 'enrollment_profile_required', profiles: ['first', 'second'] });
+  const selected = mockResponse();
+  await routes['/create']({ body: { ...payload, profile: 'second' } }, selected);
+  expect(selected.statusCode).toBe(200);
+  expect(createInstance.mock.calls.at(-1)[1]).toMatchObject({ profile: 'second', dns_name: 'nginx.second.test' });
+  delete profiles.first;
+  const single = mockResponse();
+  await routes['/create']({ body: { ...payload } }, single);
+  expect(single.statusCode).toBe(200);
+  expect(createInstance.mock.calls.at(-1)[1]).toMatchObject({ profile: 'second', dns_name: 'nginx.second.test' });
+});
+
+test('enrollment requires a DNS domain only when Traefik is enabled', async () => {
+  const profiles = { worker: { saashup_visible: true } };
+  const selectedProfileConfig = ({ profile, ...body }) => ({ profiles, ...profiles[profile], ...body, profile });
+  const createInstance = vi.fn().mockResolvedValue(true);
+  const { routes } = createRoutes({ selectedProfileConfig, createInstance });
+  for (const traefik of [false, 'false', 'off', '0', 'no', ['true', 'off']]) {
+    const response = mockResponse();
+    await routes['/create']({ body: { enroll_request: true, instance: 'worker', wait: 'true', traefik } }, response);
+    expect(response.statusCode).toBe(200);
+    expect(createInstance.mock.calls.at(-1)[1].dns_name).toBeUndefined();
+  }
+  for (const traefik of [true, 'true', undefined]) {
+    const response = mockResponse();
+    await routes['/create']({ body: { enroll_request: true, instance: 'worker', wait: 'true', traefik } }, response);
+    expect(response.statusCode).toBe(400);
+    expect(response.body.code).toBe('enrollment_domain_required');
+  }
 });

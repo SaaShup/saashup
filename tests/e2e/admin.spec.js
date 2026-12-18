@@ -679,6 +679,8 @@ test("report menu shows image usage for one config", async ({ page }) => {
     "Delete",
     "Refresh",
     "MCP",
+    "Forge",
+    "Authentication",
     "Workflows",
     "Reports",
     "Customers",
@@ -921,4 +923,27 @@ test('admin sidebar sections can be collapsed and expanded', async ({ page }) =>
   await expect(page.locator('#menu_environment')).toBeHidden();
   await tools.click();
   await expect(mcp).toBeHidden();
+});
+
+test('Tools expose Forge configuration and read-only authentication settings', async ({ page }) => {
+  let saved;
+  await page.route('**/admin/forge-settings', async route => {
+    if (route.request().method() === 'POST') saved = route.request().postDataJSON();
+    await route.fulfill({ json: { FORGEJO_URL: 'https://forge.example/forge', FORGEJO_REGISTRY: 'forge.example', FORGEJO_PUBLISHER_USERNAME: 'builder', FORGEJO_API_TOKEN: true } });
+  });
+  await page.route('**/admin/authentication-settings', route => route.fulfill({ json: { OIDC_ENABLED: true, OIDC_ISSUER_URL: 'https://auth.example/realm', OIDC_CLIENT_ID: 'saashup', OIDC_CLIENT_SECRET: true, SESSION_SECRET: true } }));
+  await openAdmin(page, {});
+  await page.locator('#menu_forge').click();
+  await expect(page.locator('#forgeSettingsForm [name=FORGEJO_URL]')).toHaveValue('https://forge.example/forge');
+  await expect(page.locator('#forgeTokenStatus')).toHaveText('Token configured');
+  await page.locator('#forgeSettingsForm [name=FORGEJO_API_TOKEN]').fill('new-token');
+  await page.getByRole('button', { name: 'Save Forge settings' }).click();
+  await expect(page.locator('#forgeSettingsMessage')).toContainText('Restart SaaShup');
+  expect(saved.FORGEJO_API_TOKEN).toBe('new-token');
+  await expect(page.locator('#forgeSettingsForm [name=FORGEJO_API_TOKEN]')).toHaveValue('');
+  await page.locator('#menu_authentication').click();
+  await expect(page.locator('#authenticationSettings [name=OIDC_ISSUER_URL]')).toHaveValue('https://auth.example/realm');
+  await expect(page.locator('#authenticationSettings [name=OIDC_CLIENT_SECRET]')).toHaveValue('Configured');
+  await expect(page.locator('#authenticationSettings [name=OIDC_CLIENT_SECRET]')).toHaveAttribute('readonly', '');
+  await expect(page.locator('#forgeCard')).toBeHidden();
 });

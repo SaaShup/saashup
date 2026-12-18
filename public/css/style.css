@@ -674,7 +674,7 @@ body.catalog-page .order-page-menu a {
   height: 17px;
   padding: 0 4px;
   border-radius: 999px;
-  background: #1769f5;
+  background: var(--primary);
   color: #fff;
   font-size: 10px;
   font-weight: 700;

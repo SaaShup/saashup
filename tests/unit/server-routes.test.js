@@ -3080,7 +3080,7 @@ describe("server routes", () => {
     const smtpSender = vi.fn().mockResolvedValue({ messageId: "enroll-ready-message", accepted: ["buyer@example.com"], response: "250 queued" });
     setSmtpSenderForTests(smtpSender);
     writeState(dataPath, {
-      config: { netbox: "https://netbox.example.com", token: "secret", enrollment_limit: 1, profile: "prod", config_profile: "prod", smtp_config: "mailer:smtp-secret@smtp.example.com:587" },
+      config: { netbox: "https://netbox.example.com", token: "secret", enrollment_limit: 1, profile: "prod", config_profile: "prod", saashup_visible: true, smtp_config: "mailer:smtp-secret@smtp.example.com:587" },
       templates: {},
       order_counts: {},
       order_instances: {},
@@ -3204,7 +3204,7 @@ describe("server routes", () => {
       }],
     });
     writeState(dataPath, {
-      config: { netbox: "https://netbox.example.com", token: "secret", enrollment_limit: 3, profile: "prod", config_profile: "prod" },
+      config: { netbox: "https://netbox.example.com", token: "secret", enrollment_limit: 3, profile: "prod", config_profile: "prod", saashup_visible: true },
       logs: "",
     });
 
@@ -3234,7 +3234,7 @@ describe("server routes", () => {
     const { dataPath, fetchMock, request } = await loadServer();
     setupPaaShupFetch(fetchMock, { expectTraefikConfig: false });
     writeState(dataPath, {
-      config: { netbox: "https://netbox.example.com", token: "secret", enrollment_limit: 3, profile: "prod", config_profile: "prod" },
+      config: { netbox: "https://netbox.example.com", token: "secret", enrollment_limit: 3, profile: "prod", config_profile: "prod", saashup_visible: true },
       logs: "",
     });
 
@@ -3303,7 +3303,7 @@ describe("server routes", () => {
       dockerRegistries: [{ id: 6, name: "dockerhub", serveraddress: "https://registry.hub.docker.com/v2/", host: { id: 1, name: "saashup1" } }],
     });
     writeState(dataPath, {
-      config: { netbox: "https://netbox.example.com", token: "secret", enrollment_limit: 3, profile: "prod", config_profile: "prod" },
+      config: { netbox: "https://netbox.example.com", token: "secret", enrollment_limit: 3, profile: "prod", config_profile: "prod", saashup_visible: true },
       logs: "",
     });
 
@@ -3352,7 +3352,7 @@ describe("server routes", () => {
     const { dataPath, fetchMock, request } = await loadServer({ enrollBlockedImages: "traefik,netbox-docker-agent" });
     setupPaaShupFetch(fetchMock, { expectTraefikConfig: false });
     writeState(dataPath, {
-      config: { netbox: "https://netbox.example.com", token: "secret", enrollment_limit: 3, profile: "prod", config_profile: "prod" },
+      config: { netbox: "https://netbox.example.com", token: "secret", enrollment_limit: 3, profile: "prod", config_profile: "prod", saashup_visible: true },
       logs: "",
     });
 

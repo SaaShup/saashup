@@ -68,6 +68,7 @@
     <form id="addProjectForm">
       <label for="projectName">Name</label>
       <input id="projectName" name="projectName" type="text" placeholder="my-project" maxlength="100" pattern="[a-z0-9]+((\.|__|_|-+)[a-z0-9]+)*" title="Use lowercase letters and numbers, with dots, hyphens or underscores between words." autocomplete="off" required>
+      <label id="projectProfileField" class="hidden" for="projectProfile">Profile<select id="projectProfile" name="projectProfile"></select></label>
       <label for="projectArchive">Project ZIP</label>
       <input id="projectArchive" name="projectArchive" type="file" accept=".zip,application/zip" required>
       <p class="project-version">First release: <strong>v1.0.0</strong></p>

@@ -2,6 +2,7 @@ const { test, expect } = require('@playwright/test');
 
 async function mockAssistant(page) {
   const calls = [];
+  await page.route('**/config', route => route.fulfill({ json: { profiles: { primary: { saashup_visible: true, domain: 'example.test' } }, profile: 'primary' } }));
   await page.route('**/session/user', (route) => route.fulfill({ json: { name: 'Alice Owner', email: 'alice@example.com', admin: true, public_image: false } }));
   await page.route('**/assistant/mcp', (route) => {
     const request = route.request().postDataJSON();
@@ -261,6 +262,18 @@ test('administrator can upload a project ZIP', async ({ page }) => {
   await expect(progress).toBeHidden();
 });
 
+test('shows an HTTP error when the upload is rejected before SaaShup returns JSON', async ({ page }) => {
+  await mockAssistant(page);
+  await page.route('**/assistant/projects/upload?*', route => route.fulfill({ status: 413, contentType: 'text/html', body: '<html>Request too large</html>' }));
+  await page.goto('/assistant');
+  await page.getByRole('button', { name: 'Add project ZIP' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add a project' });
+  await dialog.getByLabel('Name', { exact: true }).fill('my-project');
+  await dialog.getByLabel('Project ZIP').setInputFiles({ name: 'app.zip', mimeType: 'application/zip', buffer: Buffer.from('zip placeholder') });
+  await dialog.getByRole('button', { name: 'Upload and deploy' }).click();
+  await expect(page.getByRole('dialog', { name: 'Deploying your project' })).toContainText('Unable to upload project (HTTP 413).');
+});
+
 test('buyers do not see the add project button', async ({ page }) => {
   await mockAssistant(page);
   await page.route('**/session/user', route => route.fulfill({ json: { email: 'buyer@example.com', admin: false } }));
@@ -311,4 +324,44 @@ test('does not build a project when its startup needs more information', async (
   await dialog.getByRole('button', { name: 'Upload and deploy' }).click();
   await expect(page.getByRole('dialog', { name: 'Deploying your project' })).toContainText('Could not determine how to start this application.');
   expect(builds).toBe(0);
+});
+
+
+test('ZIP deployment asks for a profile only when several are available', async ({ page }) => {
+  await mockAssistant(page);
+  await page.route('**/config', route => route.fulfill({ json: { profiles: { first: { saashup_visible: true }, second: { saashup_visible: true } } } }));
+  await page.goto('/assistant');
+  await page.getByRole('button', { name: 'Add project ZIP' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add a project' });
+  await expect(dialog.getByLabel('Profile')).toBeVisible();
+  await expect(dialog.getByLabel('Profile')).toHaveValue('');
+  await dialog.getByLabel('Profile').selectOption('second');
+  await dialog.getByLabel('Name', { exact: true }).fill('my-project');
+  await dialog.getByLabel('Project ZIP').setInputFiles({ name: 'app.zip', mimeType: 'application/zip', buffer: Buffer.from('zip') });
+  await page.route('**/assistant/projects/upload?*', route => route.fulfill({ status: 201, json: { id: 'selection', name: 'my-project' } }));
+  await page.route('**/assistant/projects/selection/repository', route => route.fulfill({ json: {} }));
+  await page.route('**/assistant/projects/selection/commit', route => route.fulfill({ json: {} }));
+  await page.route('**/assistant/projects/selection/build', route => route.fulfill({ json: { status: 'running' } }));
+  await page.route('**/assistant/projects/selection/status', route => route.fulfill({ json: { build: { status: 'complete' } } }));
+  await page.route('**/assistant/projects/selection/release', route => route.fulfill({ json: { status: 'complete' } }));
+  const enrollment = page.waitForRequest(request => request.url().endsWith('/assistant/projects/selection/enroll'));
+  await page.route('**/assistant/projects/selection/enroll', route => route.fulfill({ json: { status: 'complete', dnsName: 'my-project.second.test' } }));
+  await dialog.getByRole('button', { name: 'Upload and deploy' }).click();
+  expect((await enrollment).postDataJSON()).toEqual({ profile: 'second' });
+  await expect(page.getByRole('dialog', { name: 'Deploying your project' })).toContainText('my-project.second.test');
+});
+
+
+test('navigation badges follow the active brand color while reached limits stay red', async ({ page }) => {
+  await mockAssistant(page);
+  await page.route('**/order/limit**', route => route.fulfill({ json: { used: 2, total_used: 2 } }));
+  await page.route('**/enroll/limit**', route => route.fulfill({ json: { used: 1, max: 1, reached: true, instances: [] } }));
+  await page.goto('/assistant');
+  await page.addStyleTag({ content: ':root { --primary: #2a7f51; }' });
+  const instanceBadge = page.locator('a[href="/order"] .navigation-count');
+  const imageBadge = page.locator('a[href="/enroll"] .navigation-count');
+  await expect(instanceBadge).toHaveText('2');
+  await expect(instanceBadge).toHaveCSS('background-color', 'rgb(42, 127, 81)');
+  await expect(page.locator('.composer button[type="submit"]')).toHaveCSS('background-color', 'rgb(42, 127, 81)');
+  await expect(imageBadge).toHaveCSS('background-color', 'rgb(211, 47, 47)');
 });
