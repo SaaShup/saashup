@@ -67,7 +67,7 @@ function bodySchema(schema) {
 
 function createMcpServer(callApi, { admin = true, allowedTools, sanitizeResult, publishProject } = {}) {
   const server = new McpServer({ name: 'saashup', version }, admin && !allowedTools ? {
-    instructions: 'For requests to deploy a project to the local integration stack, use the publish_project tool when available, then follow saashup://docs/local-deploy for enrollment or upgrades. Never run project tests or CI unless requested.',
+    instructions: 'SaaShup enrollment requires an explicit existing image version tag other than latest; an untagged image defaults to latest. Verify the tag exists in the registry or ask the user; never invent a version. For requests to deploy a project to the local integration stack, use the publish_project tool when available, then follow saashup://docs/local-deploy for enrollment or upgrades. Never run project tests or CI unless requested.',
   } : undefined);
   for (const { path, method, op, name } of operations()) {
     if (!admin && !ownerTools.has(name) && !(allowedTools && name === 'post_create')) continue;

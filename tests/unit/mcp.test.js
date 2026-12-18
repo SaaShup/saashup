@@ -45,6 +45,11 @@ describe('MCP endpoint', () => {
       .set('Authorization', `Bearer ${await token()}`).expect(200);
     expect(JSON.parse(response.body.result.content[0].text).status).toBe(200);
   });
+  it('informs connecting clients that enrollment needs a published non-latest tag', async () => {
+    const response = await send(rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } })).set('Authorization', `Bearer ${await token()}`).expect(200);
+    expect(response.body.result.instructions).toMatch(/other than latest/i);
+    expect(response.body.result.instructions).toMatch(/never invent a version/i);
+  });
   it('lists API tools and forwards the caller token to the API', async () => {
     const auth = `Bearer ${await token()}`;
     const list = await send(rpc('tools/list')).set('Authorization', auth).expect(200);
@@ -63,10 +68,15 @@ describe('MCP endpoint', () => {
     const create = list.body.result.tools.find((tool) => tool.name === 'post_create');
     expect(create.inputSchema.properties.body.properties.order_template.description).toMatch(/template/i);
     expect(create.inputSchema.properties.body.properties.order_request).toBeDefined();
+    expect(create.description).toMatch(/other than latest/i);
+    expect(create.inputSchema.properties.body.properties.version.description).toMatch(/other than latest/i);
+    expect(create.description).toMatch(/verify.*tag/i);
     const resources = await send(rpc('resources/list')).set('Authorization', admin).expect(200);
     expect(resources.body.result.resources.map((item) => item.uri)).toEqual(expect.arrayContaining(['saashup://docs/management', 'saashup://docs/openapi']));
     const guide = await send(rpc('resources/read', { uri: 'saashup://docs/management' })).set('Authorization', admin).expect(200);
     expect(guide.body.result.contents[0].text).toContain('post_restart');
+    expect(guide.body.result.contents[0].text).toMatch(/other than `latest`/i);
+    expect(guide.body.result.contents[0].text).toMatch(/do not invent a tag/i);
     const localGuide = await send(rpc('resources/read', { uri: 'saashup://docs/local-deploy' })).set('Authorization', admin).expect(200);
     expect(localGuide.body.result.contents[0].text).toContain('Forgejo');
     const spec = await send(rpc('resources/read', { uri: 'saashup://docs/openapi' })).set('Authorization', admin).expect(200);

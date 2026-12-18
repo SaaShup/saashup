@@ -10,6 +10,8 @@ The external `/mcp` endpoint requires an administrator's bearer token and enforc
 
 ## Create and operate containers
 
+Enrollment requires an explicit image version tag other than `latest`. Untagged images default to `latest` and must not be used for enrollment. Find and verify a published version tag in the registry, or ask the user for one; do not invent a tag. Use `get_registry_lookup` to check a candidate image reference.
+
 - To order a container from an existing enabled template, call `post_create` with `body.order_request: true`, `body.order_template`, `body.instance`, and, if needed, `body.profile` and `body.dns_name`. The saved template supplies the image and version. Orders cannot specify mounts, and order templates containing mounts are rejected. Set `body.wait: true` when a completion result is needed.
 - To start, stop, restart, or kill one instance, call `post_restart` with `body.restart_mode: "instance"`, the exact `body.instance`, and `body.operate_action` set to `start`, `stop`, `restart`, or `kill`. Use the correct profile if needed. `wait: true` is supported for individual restarts; a timeout does not establish readiness.
 - `post_delete` deletes containers; check the target and API response carefully. `post_recreate` recreates containers, including upgrade workflows, and `post_refresh_hosts` refreshes Docker hosts. Bulk operations and upgrades are administrator actions.
