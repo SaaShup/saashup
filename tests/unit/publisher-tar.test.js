@@ -19,3 +19,17 @@ test('receives regular files without following archive paths or links', async ()
     }
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('retains executable status while stripping unsafe archive permissions', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'publisher-tar-mode-'));
+  try {
+    await receiveProject(archive([
+      [{ name: 'entrypoint.sh', mode: 0o6755 }, '#!/bin/sh\n'],
+      [{ name: 'group-executable', mode: 0o0010 }, 'x'],
+      [{ name: 'regular.txt', mode: 0o6666 }, 'text'],
+    ]), root);
+    expect(fs.statSync(path.join(root, 'entrypoint.sh')).mode & 0o7777).toBe(0o700);
+    expect(fs.statSync(path.join(root, 'group-executable')).mode & 0o7777).toBe(0o700);
+    expect(fs.statSync(path.join(root, 'regular.txt')).mode & 0o7777).toBe(0o600);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

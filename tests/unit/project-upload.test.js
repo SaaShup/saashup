@@ -22,6 +22,29 @@ function zip(entries) {
   return Buffer.concat([...local, directory, end]);
 }
 
+test('keeps ZIP executable files executable in the committed repository', async () => {
+  const { spawn, execFileSync } = require('node:child_process');
+  const { receiveProject } = require('../../scripts/publisher-tar.cjs');
+  const { commitProject } = require('../../scripts/publisher-commit.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zip-git-mode-'));
+  try {
+    const source = path.join(root, 'source'), received = path.join(root, 'received'), remote = path.join(root, 'remote.git');
+    fs.mkdirSync(source); fs.mkdirSync(received);
+    await extractProject(zip([['gradlew', '#!/bin/sh\n', 0o100755], ['plain.txt', 'data', 0o100644]]), source);
+    const archive = spawn('tar', ['-C', source, '-cf', '-', '.']);
+    const archiveDone = new Promise((resolve, reject) => {
+      archive.on('error', reject);
+      archive.on('close', code => code === 0 ? resolve() : reject(new Error('tar failed')));
+    });
+    await Promise.all([receiveProject(archive.stdout, received), archiveDone]);
+    execFileSync('git', ['init', '--bare', remote], { stdio: 'ignore' });
+    await commitProject({ source: received, name: 'my-app', token: 'test', remoteUrl: remote, fetchImpl: async () => ({ ok: true, json: async () => ({ private: true, has_actions: false, permissions: { push: true }, empty: true }) }) });
+    const tree = execFileSync('git', ['--git-dir', remote, 'ls-tree', 'main'], { encoding: 'utf8' });
+    expect(tree).toMatch(/^100755 blob [a-f0-9]+\s+gradlew$/m);
+    expect(tree).toMatch(/^100644 blob [a-f0-9]+\s+plain\.txt$/m);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('archive extraction fails safely when reading a ZIP entry fails', async () => {
   const { EventEmitter } = require('node:events');
   const yauzl = require('yauzl');
@@ -95,6 +118,19 @@ describe('project ZIP upload', () => {
     expect(fs.readFileSync(path.join(root, 'project', 'asset.bin'))).toEqual(Buffer.from([0, 255, 1]));
     expect(fs.statSync(path.join(root, 'metadata.json')).mode & 0o777).toBe(0o600);
     expect(res.body).toMatchObject({ name: 'my-project', files: 3, retentionHours: 24 });
+  });
+  it('preserves executable status but strips archive permissions on uploaded files', async () => {
+    const result = await upload().send(zip([
+      ['Dockerfile', 'FROM scratch'],
+      ['.dockerignore', ''],
+      ['entrypoint.sh', '#!/bin/sh\n', 0o106755],
+      ['gradlew', '#!/bin/sh\n', 0o100010],
+      ['readme.txt', 'text', 0o106666],
+    ])).expect(201);
+    const project = path.join(dir, 'project-uploads', result.body.id, 'project');
+    expect(fs.statSync(path.join(project, 'entrypoint.sh')).mode & 0o7777).toBe(0o700);
+    expect(fs.statSync(path.join(project, 'gradlew')).mode & 0o7777).toBe(0o700);
+    expect(fs.statSync(path.join(project, 'readme.txt')).mode & 0o7777).toBe(0o600);
   });
   it('creates directory entries and rejects archives with no files', async () => {
     const result = await upload().send(zip([['web/', '', 0o040755], ['web/index.html', '<h1>Hello</h1>']])).expect(201);
@@ -397,6 +433,28 @@ describe('project ZIP upload', () => {
     expect((await post('/repository').expect(502)).body.error).not.toContain('private');
     fetchImpl.mockResolvedValueOnce({ ok: true, json: async () => ({ name: 'other', created: true }) });
     await post('/repository').expect(502);
+  });
+  it('reports the build as running until failed-result cleanup releases its lock', async () => {
+    const { post } = await preparedProject();
+    let finishBuild, finishCleanup, cleanupStarted;
+    const buildResponse = new Promise(resolve => { finishBuild = resolve; });
+    const cleanupWait = new Promise(resolve => { finishCleanup = resolve; });
+    const cleanupReached = new Promise(resolve => { cleanupStarted = resolve; });
+    fetchImpl.mockReturnValueOnce(buildResponse);
+    await post('/build').expect(202);
+    const unlink = vi.spyOn(fs.promises, 'unlink');
+    unlink.mockImplementationOnce(async () => { cleanupStarted(); await cleanupWait; });
+    try {
+      finishBuild({ ok: false, status: 500, json: async () => ({}) });
+      await cleanupReached;
+      expect((await post('/status').expect(200)).body.build.status).toBe('running');
+      await post('/build').expect(409);
+      finishCleanup();
+      await vi.waitFor(async () => expect((await post('/status').expect(200)).body.build.status).toBe('failed'));
+      fetchImpl.mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}) });
+      await post('/build').expect(202);
+      await vi.waitFor(async () => expect((await post('/status').expect(200)).body.build.status).toBe('failed'));
+    } finally { finishCleanup(); unlink.mockRestore(); }
   });
   it('records safe build failures when the publisher rejects a build or returns invalid data', async () => {
     const { metadata, post } = await preparedProject();

@@ -25,7 +25,10 @@ async function receiveProject(input, destination) {
       if (header.type === 'directory') { await fsp.mkdir(target, { recursive: true, mode: 0o700 }); stream.on('end', next); stream.resume(); }
       else {
         await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-        await pipeline(stream, fs.createWriteStream(target, { flags: 'wx', mode: 0o600 }));
+        // Git records the owner executable bit; discard all other archive permissions.
+        const mode = (header.mode & 0o111) ? 0o700 : 0o600;
+        await pipeline(stream, fs.createWriteStream(target, { flags: 'wx', mode }));
+        await fsp.chmod(target, mode);
         next();
       }
     })().catch(error => { stream.resume(); extract.destroy(error); });

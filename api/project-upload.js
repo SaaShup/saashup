@@ -54,7 +54,10 @@ async function extractProject(buffer, destination) {
           files.add(normalized);
           await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
           const stream = await new Promise((ok, no) => zip.openReadStream(entry, (error, value) => error ? no(error) : ok(value)));
-          await pipeline(stream, fs.createWriteStream(target, { flags: 'wx', mode: 0o600 }));
+          // Keep the executable status Git needs, without trusting archive permissions.
+          const mode = ((entry.externalFileAttributes >>> 16) & 0o111) ? 0o700 : 0o600;
+          await pipeline(stream, fs.createWriteStream(target, { flags: 'wx', mode }));
+          await fsp.chmod(target, mode);
         }
         if (!settled) zip.readEntry();
       } catch (error) { abort(error); }
@@ -179,15 +182,24 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
     finally { if (archive && archive.exitCode === null) archive.kill(); }
   });
   app.post('/assistant/projects/:id/status', authorization.requireProtectedAdmin, async (req, res) => {
+    // Observe the lock on both sides of the metadata read. A completed result
+    // is not actionable until the background operation has released its lock.
+    const before = [activeBuilds.has(req.params.id), activeReleases.has(req.params.id), activeEnrollments.has(req.params.id)];
     const project = await projectForRequest(req, res);
     if (!project) return;
     const { metadata } = project;
     let build = metadata.build || null;
-    if (build?.status === 'running' && !activeBuilds.has(req.params.id)) build = { status: 'interrupted', error: 'Build status is unknown after a restart. Check the registry before retrying.' };
+    const building = before[0] || activeBuilds.has(req.params.id);
+    if (building && build && build.status !== 'running') build = { status: 'running', commit: build.commit };
+    else if (build?.status === 'running' && !building) build = { status: 'interrupted', error: 'Build status is unknown after a restart. Check the registry before retrying.' };
     let release = metadata.release || null;
-    if (release?.status === 'running' && !activeReleases.has(req.params.id)) release = { status: 'interrupted', error: 'Release status is unknown after a restart. Retry to check Forgejo.' };
+    const releasing = before[1] || activeReleases.has(req.params.id);
+    if (releasing && release && release.status !== 'running') release = { status: 'running', commit: release.commit, version: release.version };
+    else if (release?.status === 'running' && !releasing) release = { status: 'interrupted', error: 'Release status is unknown after a restart. Retry to check Forgejo.' };
     let enrollment = metadata.enrollment || null;
-    if (enrollment?.status === 'running' && !activeEnrollments.has(req.params.id)) enrollment = { status: 'interrupted', error: 'Enrollment status is unknown after a restart. Check the enrollment page and instance list before trying again.' };
+    const enrolling = before[2] || activeEnrollments.has(req.params.id);
+    if (enrolling && enrollment && enrollment.status !== 'running') enrollment = { status: 'running', instance: enrollment.instance };
+    else if (enrollment?.status === 'running' && !enrolling) enrollment = { status: 'interrupted', error: 'Enrollment status is unknown after a restart. Check the enrollment page and instance list before trying again.' };
     return res.json({ name: metadata.name, preparation: metadata.preparation, repositoryReady: Boolean(metadata.repository), commit: metadata.commit || null, build, release, enrollment });
   });
   app.post('/assistant/projects/:id/enroll', authorization.requireProtectedAdmin, async (req, res) => {
