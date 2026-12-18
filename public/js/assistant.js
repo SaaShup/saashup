@@ -340,8 +340,9 @@ addProjectForm.addEventListener('submit', async event => {
   projectProgressDialog.showModal();
   try {
     const response = await fetch(`/assistant/projects/upload?name=${encodeURIComponent(name)}`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/zip' }, body: file });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || 'Unable to upload project.');
+    const result = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(result?.error || `Unable to upload project (HTTP ${response.status}).`);
+    if (!result?.id) throw new Error('The server returned an invalid upload response.');
     stagedProject = result;
     projectRepositoryReady = false;
     if (projectProgressKey) { try { sessionStorage.setItem(projectProgressKey, result.id); } catch { /* Continue without browser storage. */ } }

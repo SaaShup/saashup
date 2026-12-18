@@ -13,6 +13,7 @@ const MAX_EXTRACTED_BYTES = 200 * 1024 * 1024;
 const MAX_ENTRIES = 5000;
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const fail = message => Object.assign(new Error(message), { status: 400 });
+const storageErrorCodes = new Set(['EACCES', 'EPERM', 'ENOSPC', 'EDQUOT', 'EROFS', 'EIO', 'EMFILE', 'ENFILE']);
 
 function rejectBuildResponse(payload) {
   const detail = typeof payload.detail === 'string' && /^(?:Image (?:build|push) failed\.|Registry authentication failed\.|Repository (?:access failed|is unavailable)\.|Image version v\d+\.\d+\.\d+ already exists\. It will not be overwritten\.|Could not check the existing image version\.|The project needs more information before it can be built\.|A project operation is already in progress\.)$/.test(payload.detail) ? payload.detail : 'Could not build or publish the image.';
@@ -25,7 +26,7 @@ async function extractProject(buffer, destination) {
     let entries = 0, total = 0, settled = false;
     const names = new Set();
     const files = new Set();
-    const abort = error => { if (!settled) { settled = true; zip.close(); reject(error.status ? error : fail('Invalid ZIP archive.')); } };
+    const abort = error => { if (!settled) { settled = true; zip.close(); reject(error.status || storageErrorCodes.has(error.code) ? error : fail('Invalid ZIP archive.')); } };
     zip.on('error', abort);
     zip.on('end', () => {
       if (settled) return;
@@ -66,7 +67,7 @@ async function extractProject(buffer, destination) {
   });
 }
 
-function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPath, publisherSecret = '', publisherUrl = 'http://127.0.0.1:18888', publisherImagePrefix = '127.0.0.1:3003/integration-publisher', getPublisher = () => ({ publisherSecret, publisherUrl, publisherImagePrefix }), fetchImpl = fetch, selectedProfileConfig, guardedCreate }) {
+function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPath, publisherSecret = '', publisherUrl = 'http://127.0.0.1:18888', publisherImagePrefix = '127.0.0.1:3003/integration-publisher', uploadLogger = console, getPublisher = () => ({ publisherSecret, publisherUrl, publisherImagePrefix }), fetchImpl = fetch, selectedProfileConfig, guardedCreate }) {
   const root = path.join(dataPath, 'project-uploads');
   const raw = express.raw({ type: 'application/zip', limit: MAX_ZIP_BYTES });
   const activeBuilds = new Set();
@@ -97,9 +98,17 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
     if (!req.is('application/zip')) return res.status(415).json({ error: 'Upload a ZIP file.' });
     if (typeof req.query.name !== 'string' || req.query.name.length > 100 || !/^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$/.test(req.query.name)) return res.status(400).json({ error: 'Use a lowercase name with letters, numbers, dots, hyphens or underscores between words.' });
     next();
-  }, (req, res, next) => raw(req, res, error => error ? res.status(error.type === 'entity.too.large' ? 413 : 400).json({ error: error.type === 'entity.too.large' ? 'ZIP exceeds the 50 MB upload limit.' : 'Unable to read ZIP upload.' }) : next()), async (req, res) => {
-    if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: 'Choose a ZIP file.' });
-    let dir;
+  }, (req, res, next) => raw(req, res, error => {
+    if (!error) return next();
+    const status = error.type === 'entity.too.large' ? 413 : 400;
+    uploadLogger.error(`[project-upload] Failed while reading the request; status=${status}.`);
+    return res.status(status).json({ error: status === 413 ? 'ZIP exceeds the 50 MB upload limit.' : 'Unable to read ZIP upload.' });
+  }), async (req, res) => {
+    if (!Buffer.isBuffer(req.body) || !req.body.length) {
+      uploadLogger.error('[project-upload] Empty ZIP upload; status=400.');
+      return res.status(400).json({ error: 'Choose a ZIP file.' });
+    }
+    let dir, stage = 'storage';
     try {
       await fsp.mkdir(root, { recursive: true, mode: 0o700 });
       for (const entry of await fsp.readdir(root, { withFileTypes: true })) {
@@ -113,11 +122,16 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPa
       await fsp.mkdir(dir, { mode: 0o700 });
       const projectDir = path.join(dir, 'project');
       await fsp.mkdir(projectDir, { mode: 0o700 });
+      stage = 'extraction';
       const result = await extractProject(req.body, projectDir);
+      stage = 'inspection';
       const preparation = await prepareProject(projectDir);
+      stage = 'metadata';
       await fsp.writeFile(path.join(dir, 'metadata.json'), JSON.stringify({ name: req.query.name, owner: crypto.createHash('sha256').update(req.authUser.email.trim().toLowerCase()).digest('hex'), createdAt: new Date().toISOString(), preparation }), { mode: 0o600, flag: 'wx' });
       return res.status(201).json({ id, name: req.query.name, ...result, preparation, retentionHours: 24 });
     } catch (error) {
+      const code = storageErrorCodes.has(error.code) ? error.code : 'none';
+      uploadLogger.error(`[project-upload] Failed during ${stage}; status=${error.status || 500}; code=${code}.`);
       if (dir) await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
       return res.status(error.status || 500).json({ error: error.status ? error.message : 'Unable to store project upload.' });
     }

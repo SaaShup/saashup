@@ -261,6 +261,18 @@ test('administrator can upload a project ZIP', async ({ page }) => {
   await expect(progress).toBeHidden();
 });
 
+test('shows an HTTP error when the upload is rejected before SaaShup returns JSON', async ({ page }) => {
+  await mockAssistant(page);
+  await page.route('**/assistant/projects/upload?*', route => route.fulfill({ status: 413, contentType: 'text/html', body: '<html>Request too large</html>' }));
+  await page.goto('/assistant');
+  await page.getByRole('button', { name: 'Add project ZIP' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add a project' });
+  await dialog.getByLabel('Name', { exact: true }).fill('my-project');
+  await dialog.getByLabel('Project ZIP').setInputFiles({ name: 'app.zip', mimeType: 'application/zip', buffer: Buffer.from('zip placeholder') });
+  await dialog.getByRole('button', { name: 'Upload and deploy' }).click();
+  await expect(page.getByRole('dialog', { name: 'Deploying your project' })).toContainText('Unable to upload project (HTTP 413).');
+});
+
 test('buyers do not see the add project button', async ({ page }) => {
   await mockAssistant(page);
   await page.route('**/session/user', route => route.fulfill({ json: { email: 'buyer@example.com', admin: false } }));

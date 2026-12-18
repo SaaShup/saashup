@@ -296,7 +296,7 @@ function dockerfileEnvEntries(dockerfileText = "") {
 function environmentVariablesForResponse(env = process.env, dockerfileText = "") {
   const assistantSecrets = new Set(["OPENAI_API_KEY", "ANTHROPIC_API_KEY"]);
   return dockerfileEnvEntries(dockerfileText)
-    .filter(({ name }) => !name.startsWith("ASSISTANT_") && !assistantSecrets.has(name))
+    .filter(({ name }) => !name.startsWith("ASSISTANT_") && !name.startsWith("FORGEJO_") && !name.startsWith("OIDC_") && !name.startsWith("SAASHUP_OIDC_") && name !== "SESSION_SECRET" && name !== "SAASHUP_SESSION_SECRET" && !assistantSecrets.has(name))
     .map(({ name, defaultValue }) => ({ name, value: String(env?.[name] ?? defaultValue ?? "") }));
 }
 

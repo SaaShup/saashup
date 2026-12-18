@@ -74,6 +74,9 @@ route('get', '/.well-known/oauth-protected-resource/mcp', 'Discover MCP authoriz
   note: 'Public OAuth protected resource metadata. Available when OIDC, the public URL and bearer audience are configured.',
 });
 for (const [path, summary] of [['/config', 'Get public configuration'], ['/admin/config', 'Get administrator configuration'], ['/admin/environment', 'Get environment variable settings'], ['/admin/brandings', 'List brandings'], ['/mail-settings', 'Get mail configuration status'], ['/portable-config', 'Export configuration']]) route('get', path, summary, { tag: 'Configuration', admin: path !== '/config' });
+route('get', '/admin/authentication-settings', 'Get authentication settings', { tag: 'Pages', admin: true });
+route('get', '/admin/forge-settings', 'Get Forge settings', { tag: 'Pages', admin: true });
+route('post', '/admin/forge-settings', 'Save Forge settings', { tag: 'Pages', admin: true, body: object, errors: ['400', '403', '415'] });
 route('delete', '/config', 'Clear configuration', { tag: 'Configuration', admin: true });
 route('get', '/webhook', 'Save configuration from query parameters', { tag: 'Configuration', admin: true, params: query('profile', 'config_profile', 'profiles', 'customer_name', 'netbox', 'token', 'proxy', 'domain', 'tag', 'enrollment_limit', 'max_templates', 'max_instances', 'owner_env_var', 'cloudflare_filter', 'smtp_config'), note: 'This GET request changes the stored configuration. Avoid sharing URLs containing credentials.' });
 route('post', '/webhook', 'Save profile configuration', { tag: 'Configuration', admin: true, body: object, note: 'Omit token to keep the existing token; responses contain only a token hint.' });

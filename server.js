@@ -1571,6 +1571,9 @@ const { guardedCreate } = registerOperationRoutes(app, {
 
 require("./api/mcp").registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, publicBaseUrl, issuerUrl: oidc.issuerUrl, bearerAudience: oidc.bearerAudience, getPublisher });
 require("./api/project-upload").registerProjectUploadRoutes(app, { authorization, publicBaseUrl, dataPath, selectedProfileConfig, guardedCreate, getPublisher });
+require("./api/authentication-settings").registerAuthenticationSettingsRoutes(app, { authorization, oidc });
+const forgeSettings = require("./api/forge-settings").createForgeSettings({ dataPath });
+require("./api/forge-settings").registerForgeSettingsRoutes(app, { authorization, settings: forgeSettings, publicBaseUrl });
 const assistantSettings = require("./api/assistant-settings").createAssistantSettings({ dataPath });
 require("./api/assistant-settings").registerAssistantSettingsRoutes(app, { authorization, settings: assistantSettings, publicBaseUrl });
 require("./api/assistant-ai").registerAssistantAiRoutes(app, { oidcAuth, publicBaseUrl, dataPath, getSettings: assistantSettings.effective, isAdminAllowed });
@@ -1643,7 +1646,7 @@ if (require.main === module) {
       if (!publisherRuntime.publisherSecret) {
         try {
           const { startLocalBuildRuntime } = require('./lib/local-build-runtime');
-          startLocalBuildRuntime({ dataPath, runtime: publisherRuntime });
+          startLocalBuildRuntime({ dataPath, runtime: publisherRuntime, env: forgeSettings.effective() });
         } catch (error) { console.error(`Publisher setup failed: ${error.message}`); }
       }
     }))

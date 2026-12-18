@@ -90,15 +90,16 @@ test('archive extraction does not advance to another entry after an in-flight ZI
 });
 
 describe('project ZIP upload', () => {
-  let app, dir, fetchImpl, guardedCreate;
+  let app, dir, fetchImpl, guardedCreate, uploadLogger;
   const valid = () => zip([['Dockerfile', 'FROM scratch'], ['.dockerignore', 'node_modules'], ['asset.bin', Buffer.from([0, 255, 1])]]);
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'project-upload-test-'));
     app = express();
     app.use((req, _res, next) => { if (req.get('x-user')) req.authUser = { email: req.get('x-email') || 'admin@example.com' }; next(); });
     fetchImpl = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ name: 'my-project', created: true }) });
+    uploadLogger = { error: vi.fn() };
     guardedCreate = vi.fn(async (_req, res) => res.status(200).json({ status: 'finished' }));
-    registerProjectUploadRoutes(app, { dataPath: dir, selectedProfileConfig: () => ({ domain: 'example.test' }), guardedCreate, publisherSecret: 'internal-secret', publisherUrl: 'http://publisher.internal:18888', fetchImpl, publicBaseUrl: 'https://app.example', authorization: { requireProtectedAdmin: (req, res, next) => req.get('x-user') === 'admin' ? next() : res.sendStatus(403) } });
+    registerProjectUploadRoutes(app, { dataPath: dir, uploadLogger, selectedProfileConfig: () => ({ domain: 'example.test' }), guardedCreate, publisherSecret: 'internal-secret', publisherUrl: 'http://publisher.internal:18888', fetchImpl, publicBaseUrl: 'https://app.example', authorization: { requireProtectedAdmin: (req, res, next) => req.get('x-user') === 'admin' ? next() : res.sendStatus(403) } });
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
   const upload = () => request(app).post('/assistant/projects/upload?name=my-project').set('x-user', 'admin').set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Content-Type', 'application/zip');
@@ -143,7 +144,17 @@ describe('project ZIP upload', () => {
     try {
       const response = await upload().send(valid()).expect(500);
       expect(response.body.error).toBe('Unable to store project upload.');
+      expect(uploadLogger.error).toHaveBeenCalledWith('[project-upload] Failed during storage; status=500; code=none.');
+      expect(JSON.stringify(uploadLogger.error.mock.calls)).not.toContain('private storage detail');
     } finally { mkdir.mockRestore(); }
+  });
+  it('reports extraction storage errors without exposing private error details', async () => {
+    const chmod = vi.spyOn(fs.promises, 'chmod').mockRejectedValueOnce(Object.assign(new Error('private storage path'), { code: 'ENOSPC' }));
+    try {
+      expect((await upload().send(valid()).expect(500)).body.error).toBe('Unable to store project upload.');
+      expect(uploadLogger.error).toHaveBeenCalledWith('[project-upload] Failed during extraction; status=500; code=ENOSPC.');
+      expect(JSON.stringify(uploadLogger.error.mock.calls)).not.toContain('private storage path');
+    } finally { chmod.mockRestore(); }
   });
   it('unwraps a single folder and prepares a Node.js project without Docker files', async () => {
     const res = await upload().send(zip([['download/package.json', JSON.stringify({ scripts: { start: 'node server.js' } })], ['download/server.js', 'console.log(1)']])).expect(201);

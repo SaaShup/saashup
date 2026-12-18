@@ -431,9 +431,12 @@ function selectedTemplateName() {
 }
 
 const mcpSettingsForm = document.getElementById("mcpSettingsForm");
+const forgeSettingsForm = document.getElementById('forgeSettingsForm');
 const mcpSettingsMessage = document.getElementById("mcpSettingsMessage");
 const mcpSettingsUrl = document.getElementById("mcpSettingsUrl");
 const actions = {
+  authentication: { endpoint: "/admin/authentication-settings", method: "get", menu: "menu_authentication", title: "Authentication", description: "View authentication settings", submitLabel: "", buttonClass: "btn btn-primary", fields: [] },
+  forge: { endpoint: "/admin/forge-settings", method: "get", menu: "menu_forge", title: "Forge", description: "Configure project publishing", submitLabel: "Save", buttonClass: "btn btn-primary", fields: [] },
   mcp: { endpoint: "/admin/assistant-settings", method: "get", menu: "menu_mcp", title: "MCP", description: "Configure the assistant", submitLabel: "Save", buttonClass: "btn btn-primary", fields: [] },
   environment: {
     endpoint: "/admin/environment",
@@ -4389,7 +4392,7 @@ function setAction(actionName, { skipAutoRefresh = false } = {}) {
   exportConfigBtn?.classList.toggle("hidden", actionName !== "config");
   importConfigBtn?.classList.toggle("hidden", actionName !== "config");
   clearCacheBtn?.classList.toggle("hidden", actionName !== "config");
-  clearBtn?.classList.toggle("hidden", actionName === "config" || actionName === "mcp" || actionName === "environment" || actionName === "report" || actionName === "workflow" || actionName === "users" || actionName === "payments" || actionName === "documentation");
+  clearBtn?.classList.toggle("hidden", actionName === "config" || actionName === "mcp" || actionName === "forge" || actionName === "authentication" || actionName === "environment" || actionName === "report" || actionName === "workflow" || actionName === "users" || actionName === "payments" || actionName === "documentation");
   dockerRunBtn?.classList.toggle("hidden", actionName !== "template");
   templateSelect?.classList.toggle("hidden", actionName !== "template");
   if (isCreateFormAction(actionName)) syncTemplateActions();
@@ -4407,10 +4410,14 @@ function setAction(actionName, { skipAutoRefresh = false } = {}) {
   deleteImageBtn?.classList.toggle("hidden", actionName !== "delete");
   refreshInstancesBtn?.classList.toggle("hidden", isCreateFormAction(actionName));
   if (refreshInstancesBtn && isCreateFormAction(actionName)) refreshInstancesBtn.disabled = true;
-  formCard?.classList.toggle("hidden", actionName === "mcp" || actionName === "environment" || actionName === "report" || actionName === "workflow" || actionName === "users" || actionName === "payments" || actionName === "documentation");
+  formCard?.classList.toggle("hidden", actionName === "mcp" || actionName === "forge" || actionName === "authentication" || actionName === "environment" || actionName === "report" || actionName === "workflow" || actionName === "users" || actionName === "payments" || actionName === "documentation");
   environmentCard?.classList.toggle("hidden", actionName !== "environment");
   document.getElementById("mcpCard")?.classList.toggle("hidden", actionName !== "mcp");
   if (actionName === "mcp") loadMcpSettings();
+  document.getElementById("forgeCard")?.classList.toggle("hidden", actionName !== "forge");
+  if (actionName === "forge") loadForgeSettings();
+  document.getElementById("authenticationCard")?.classList.toggle("hidden", actionName !== "authentication");
+  if (actionName === "authentication") loadAuthenticationSettings();
   paymentCard?.classList.toggle("hidden", actionName !== "payments");
   reportCard?.classList.toggle("hidden", actionName !== "report");
   workflowCard?.classList.toggle("hidden", actionName !== "workflow");
@@ -8475,3 +8482,46 @@ mcpSettingsForm?.addEventListener('submit', async event => {
   } catch (error) { mcpSettingsMessage.textContent = error.message; }
   finally { button.disabled = false; }
 });
+
+async function loadForgeSettings() {
+  if (!forgeSettingsForm) return;
+  const message = document.getElementById('forgeSettingsMessage');
+  try {
+    const response = await fetch('/admin/forge-settings', { headers: { Accept: 'application/json' } });
+    if (!response.ok) throw new Error('Unable to load Forge settings.');
+    const settings = await response.json();
+    for (const name of ['FORGEJO_URL', 'FORGEJO_REGISTRY', 'FORGEJO_PUBLISHER_USERNAME']) forgeSettingsForm.elements[name].value = settings[name] || '';
+    document.getElementById('forgeTokenStatus').textContent = settings.FORGEJO_API_TOKEN ? 'Token configured' : 'No token configured';
+  } catch (error) { message.textContent = error.message; }
+}
+forgeSettingsForm?.addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = forgeSettingsForm.querySelector('button[type="submit"]');
+  const message = document.getElementById('forgeSettingsMessage');
+  button.disabled = true;
+  try {
+    const response = await fetch('/admin/forge-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.fromEntries(new FormData(forgeSettingsForm))) });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || 'Unable to save Forge settings.');
+    forgeSettingsForm.elements.FORGEJO_API_TOKEN.value = '';
+    await loadForgeSettings();
+    message.textContent = 'Settings saved. Restart SaaShup to apply them.';
+  } catch (error) { message.textContent = error.message; }
+  finally { button.disabled = false; }
+});
+
+async function loadAuthenticationSettings() {
+  const card = document.getElementById('authenticationSettings');
+  if (!card) return;
+  const message = document.getElementById('authenticationSettingsMessage');
+  try {
+    const response = await fetch('/admin/authentication-settings', { headers: { Accept: 'application/json' } });
+    if (!response.ok) throw new Error('Unable to load authentication settings.');
+    const settings = await response.json();
+    for (const input of card.querySelectorAll('input[name]')) {
+      const value = settings[input.name];
+      input.value = typeof value === 'boolean' ? (input.name === 'OIDC_ENABLED' ? (value ? 'Enabled' : 'Disabled') : (value ? 'Configured' : 'Not configured')) : (value || '');
+    }
+    message.textContent = '';
+  } catch (error) { message.textContent = error.message; }
+}
