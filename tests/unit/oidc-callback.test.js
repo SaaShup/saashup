@@ -19,6 +19,17 @@ async function login(app) {
 }
 afterEach(() => { setOidcFetchForTests(); vi.restoreAllMocks(); });
 
+test('login forwards valid provider aliases and ignores invalid ones', async () => {
+  setOidcFetchForTests(async () => new Response(JSON.stringify(metadata)));
+  const app = makeApp();
+  for (const [provider, expected] of [['google', 'google'], ['github', 'github'], ['microsoft-entra', 'microsoft-entra'], ['bad alias', null], ['a'.repeat(65), null]]) {
+    const response = await request(app).get('/login').query({ provider, rd: '/enroll' }).expect(302);
+    const redirect = new URL(response.headers.location);
+    expect(redirect.searchParams.get('kc_idp_hint')).toBe(expected);
+    expect(redirect.searchParams.get('code_challenge_method')).toBe('S256');
+  }
+});
+
 test('callback rejects missing, mismatched, expired and replayed login state', async () => {
   setOidcFetchForTests(async url => new Response(JSON.stringify(String(url).endsWith('/token') ? { access_token: 'access' } : String(url).endsWith('/userinfo') ? { sub: 'buyer', email: 'buyer@example.test', email_verified: true } : metadata)));
   const app = makeApp();
