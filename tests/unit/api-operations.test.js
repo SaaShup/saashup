@@ -1096,3 +1096,109 @@ test('enrollment requires a DNS domain only when Traefik is enabled', async () =
     expect(response.body.code).toBe('enrollment_domain_required');
   }
 });
+
+test('enrollment rejects invalid DNS names before creating an instance', async () => {
+  const createInstance = vi.fn();
+  const { routes } = createRoutes({ createInstance });
+  const res = mockResponse();
+  await routes['/create']({ body: { enroll_request: true, profile: 'prod', traefik: true, instance: 'https://[' } }, res);
+  expect(res.statusCode).toBe(400);
+  expect(res.body.code).toBe('enrollment_dns_invalid');
+  expect(createInstance).not.toHaveBeenCalled();
+});
+
+test('enrollment stops if permission is revoked while the request is being checked', async () => {
+  const canCreatePublicImage = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+  const createInstance = vi.fn();
+  const { routes } = createRoutes({ canCreatePublicImage, createInstance });
+  const res = mockResponse();
+  await routes['/create']({ body: { enroll_request: true, profile: 'prod', instance: 'demo' } }, res);
+  expect(res.statusCode).toBe(403);
+  expect(res.body.code).toBe('public_image_disabled');
+  expect(createInstance).not.toHaveBeenCalled();
+});
+
+test('enrollment rejects bind mounts inherited from profile configuration', async () => {
+  const createInstance = vi.fn();
+  const selectedProfileConfig = body => ({ ...body, profile: 'prod', domain: 'example.com', profiles: { prod: { saashup_visible: true, domain: 'example.com' } }, ...(body.enroll_request && { inheritedBind: true }) });
+  const bindPayloadsFromForm = body => body.inheritedBind ? [{ host_path: '/private', container_path: '/data' }] : [];
+  const { routes } = createRoutes({ selectedProfileConfig, bindPayloadsFromForm, createInstance });
+  const res = mockResponse();
+  await routes['/create']({ body: { enroll_request: true, profile: 'prod', instance: 'demo' } }, res);
+  expect(res.statusCode).toBe(400);
+  expect(res.body.code).toBe('bind_mount_not_allowed');
+  expect(createInstance).not.toHaveBeenCalled();
+});
+
+test('enrollment derives names with paths and accepts absent DNS input', async () => {
+  const createInstance = vi.fn().mockResolvedValue(true);
+  const { routes } = createRoutes({ createInstance });
+  for (const [dnsName, expected] of [['https://app/path?x=1#section', 'app.example.com/path?x=1#section'], ['https://app/', 'app.example.com'], ['app.other.test', 'app.other.test'], ['', undefined]]) {
+    const response = mockResponse();
+    const body = { enroll_request: true, profile: 'prod', traefik: true, wait: 'true', ...(dnsName && { dns_name: dnsName }) };
+    await routes['/create']({ body }, response);
+    expect(response.statusCode).toBe(200);
+    expect(createInstance.mock.calls.at(-1)[1].dns_name).toBe(expected);
+  }
+});
+
+test('administrator enrollment remains allowed when public enrollment is disabled', async () => {
+  const createInstance = vi.fn().mockResolvedValue(true);
+  const canCreatePublicImage = vi.fn(() => false);
+  const isAdminAllowed = vi.fn(() => true);
+  const { routes } = createRoutes({ createInstance, canCreatePublicImage, isAdminAllowed });
+  const response = mockResponse();
+  await routes['/create']({ body: { enroll_request: true, profile: 'prod', instance: 'demo', wait: 'true' } }, response);
+  expect(response.statusCode).toBe(200);
+  expect(canCreatePublicImage).toHaveBeenCalledTimes(2);
+  expect(isAdminAllowed).toHaveBeenCalledTimes(2);
+  expect(createInstance).toHaveBeenCalledOnce();
+});
+
+test('an order stops when its template is rejected', async () => {
+  const createInstance = vi.fn();
+  const validateOrderTemplate = vi.fn(async (_req, res) => { res.status(404).json({ code: 'template_not_found' }); return false; });
+  const { routes } = createRoutes({ createInstance, validateOrderTemplate });
+  const response = mockResponse();
+  await routes['/create']({ body: { order_request: true, order_template: 'missing' } }, response);
+  expect(response.statusCode).toBe(404);
+  expect(response.body.code).toBe('template_not_found');
+  expect(createInstance).not.toHaveBeenCalled();
+});
+
+test('an enrollment stops when template validation fails', async () => {
+  const createInstance = vi.fn();
+  const recordEnrollment = vi.fn();
+  const validateEnrollmentTemplate = vi.fn(async (_req, res) => { res.status(400).json({ code: 'image_version_required' }); return false; });
+  const { routes } = createRoutes({ createInstance, recordEnrollment, validateEnrollmentTemplate });
+  const response = mockResponse();
+  await routes['/create']({ body: { enroll_request: true, profile: 'prod', instance: 'demo' } }, response);
+  expect(response.statusCode).toBe(400);
+  expect(response.body.code).toBe('image_version_required');
+  expect(recordEnrollment).not.toHaveBeenCalled();
+  expect(createInstance).not.toHaveBeenCalled();
+});
+
+test('ordinary instance creation does not validate or record an enrollment', async () => {
+  const validateEnrollmentTemplate = vi.fn();
+  const recordEnrollment = vi.fn();
+  const createInstance = vi.fn().mockResolvedValue(true);
+  const { routes } = createRoutes({ validateEnrollmentTemplate, recordEnrollment, createInstance });
+  const response = mockResponse();
+  await routes['/create']({ body: { instance: 'demo', wait: 'true' } }, response);
+  expect(response.statusCode).toBe(200);
+  expect(createInstance).toHaveBeenCalledOnce();
+  expect(validateEnrollmentTemplate).not.toHaveBeenCalled();
+  expect(recordEnrollment).not.toHaveBeenCalled();
+});
+
+test('order limits identify users who have a username without an email', async () => {
+  const { routes } = createRoutes({
+    authUserFromRequest: () => ({ user: ' Buyer@Example.com ' }),
+    currentUsage: async () => ({ reached: true, used: 1, max: 1 }),
+  });
+  const response = mockResponse();
+  await routes['/create']({ body: { order_request: true } }, response);
+  expect(response.statusCode).toBe(429);
+  expect(response.body.requester_email).toBe('buyer@example.com');
+});

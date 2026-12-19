@@ -956,19 +956,22 @@ body.catalog-page .catalog-status-recorded {
 }
 
 body.enroll-page .notice {
-  width: min(1420px, 100%);
+  width: min(760px, 100%);
+  background: var(--panel);
+  border-color: var(--border);
+  color: var(--text);
 }
 
 .enroll-workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(390px, 440px);
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
   gap: 20px;
-  width: min(1420px, 100%);
+  width: min(760px, 100%);
 }
 
 .enroll-workspace:has(.order-instances.hidden) {
-  grid-template-columns: minmax(520px, 860px);
+  grid-template-columns: minmax(0, 1fr);
   justify-content: center;
 }
 
@@ -980,7 +983,7 @@ body.enroll-page .notice {
 .enroll-workspace:has(.order-instances:not(.hidden)) .enroll-card {
   position: static;
   justify-self: center;
-  width: min(440px, 100%);
+  width: 100%;
   max-height: none;
 }
 
@@ -1394,15 +1397,15 @@ body.enroll-page .order-instances.hidden {
 }
 
 body.order-page .order-status.success {
-  color: #166534;
-  background: #dcfce7;
-  border: 1px solid #bbf7d0;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
 }
 
 body.order-page .order-status.error {
-  color: #991b1b;
-  background: #fee2e2;
-  border: 1px solid #fecaca;
+  color: var(--danger);
+  background: var(--panel);
+  border: 1px solid var(--border);
 }
 
 body.order-page .order-question {
@@ -1439,7 +1442,7 @@ body.order-page #orderCancelBtn {
   .enroll-workspace,
   .enroll-workspace:has(.order-instances.hidden) {
     grid-template-columns: minmax(0, 1fr);
-    width: min(860px, 100%);
+    width: min(760px, 100%);
   }
 
   .enroll-card {

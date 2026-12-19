@@ -660,6 +660,9 @@ describe("server helpers", () => {
     expect(registryWebhookEvents({ ...packageEvent, action: 'deleted' })).toEqual([]);
     expect(registryWebhookEvents({ ...packageEvent, package: { ...packageEvent.package, type: 'npm' } })).toEqual([]);
     expect(registryWebhookEvents({ ...packageEvent, package: { ...packageEvent.package, html_url: 'invalid' } })).toEqual([]);
+    for (const changes of [{ owner: {} }, { owner: { login: '  ' } }, { name: '' }, { html_url: 'ftp://example.com/forge' }, { html_url: '' }]) {
+      expect(registryWebhookEvents({ ...packageEvent, package: { ...packageEvent.package, ...changes } })).toEqual([]);
+    }
   });
 
   test("rejects registry webhooks when no template secret matches", () => {

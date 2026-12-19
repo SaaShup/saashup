@@ -182,6 +182,15 @@ describe("api netbox routes", () => {
     expect(checkRegistryImageExists).toHaveBeenNthCalledWith(2, "");
   });
 
+  test("registry lookup requests exposed ports only when explicitly requested", async () => {
+    const checkRegistryImageExists = vi.fn(async (_image, options) => ({ exists: true, ...(options?.includePorts && { exposed_ports: [80] }) }));
+    const routes = createRoutes({ checkRegistryImageExists });
+    const res = mockResponse();
+    await routes["GET /registry/lookup"]({ query: { image: "nginx:1.27", include_ports: "true" } }, res);
+    expect(checkRegistryImageExists).toHaveBeenCalledWith("nginx:1.27", { includePorts: true });
+    expect(res.body).toEqual({ exists: true, exposed_ports: [80] });
+  });
+
   test("private registry lookup defaults error status when statusCode is missing", async () => {
     const routes = createRoutes({
       checkRegistryImageExists: async () => {

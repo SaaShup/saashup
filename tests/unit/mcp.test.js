@@ -134,6 +134,8 @@ describe('MCP endpoint', () => {
     expect(JSON.parse(JSON.parse(step.body.result.content[0].text).body)).toEqual({ action: 'enroll', body: { profile: 'production' }, authorization: auth });
     const invalid = await call('upload_project_zip', { name: 'demo', zip_base64: '!!!!' }).expect(200);
     expect(invalid.body.result.isError).toBe(true);
+    const nonCanonical = await call('upload_project_zip', { name: 'demo', zip_base64: 'AB==' }).expect(200);
+    expect(nonCanonical.body.result).toMatchObject({ isError: true, content: [{ type: 'text', text: 'Upload failed: Invalid base64 ZIP.' }] });
     await send(rpc('tools/call', { name: 'upload_project_zip', arguments: { name: 'demo', zip_base64: 'AAAA' } })).set('Authorization', `Bearer ${await token('user@example.com')}`).expect(403);
   });
   it('uses the real ZIP workflow with a verified OIDC bearer and protects project ownership', async () => {
@@ -174,7 +176,7 @@ describe('MCP endpoint', () => {
       requestBody: { content: { 'application/json': { schema: { type: 'object', required: ['mode'], properties: {
         mode: { type: 'string', enum: ['fast', 'safe'] },
         ratio: { type: 'number' }, names: { type: 'array', items: { type: 'string' } },
-        metadata: {}, optional_note: { type: 'string', nullable: true },
+        metadata: {}, optional_note: { type: 'string', nullable: true }, choice: { oneOf: [{ type: 'string' }, { type: 'boolean' }] },
       } } } } },
     } };
     try {
@@ -197,6 +199,11 @@ describe('MCP endpoint', () => {
     const result = await send(rpc('tools/call', { name: 'delete_enroll_template_name', arguments: { path: { name: '..' } } })).set('Authorization', `Bearer ${await token()}`).expect(200);
     expect(result.body.result.isError).toBe(true);
     expect(result.body.result.content[0].text).toContain('Invalid path parameter');
+  });
+  it('encodes safe template names in path parameters', async () => {
+    const result = await send(rpc('tools/call', { name: 'put_enroll_template_name', arguments: { path: { name: 'city guide' }, body: {} } })).set('Authorization', `Bearer ${await token()}`).expect(200);
+    expect(result.body.result.isError).toBe(false);
+    expect(JSON.parse(JSON.parse(result.body.result.content[0].text).body).name).toBe('city guide');
   });
   it('is unavailable when OIDC is disabled', async () => {
     const disabled = express();
@@ -253,6 +260,67 @@ describe('MCP endpoint', () => {
   });
 });
 
+test('administrator MCP normalizes template names and reports deployment request errors', async () => {
+  const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
+  const { createMcpServer } = require('../../api/mcp');
+  const callApi = vi.fn();
+  const server = createMcpServer(callApi);
+  const client = new Client({ name: 'test', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    for (const nested of [false, true]) {
+      const templates = { guide: { image: 'registry/city:v1', aliases: [' audio ', '', 2] }, ignored: null, list: [] };
+      callApi.mockResolvedValueOnce({ status: 200, body: JSON.stringify(nested ? { templates } : templates) });
+      const result = await client.callTool({ name: 'get_templates', arguments: {} });
+      const catalog = JSON.parse(JSON.parse(result.content[0].text).body);
+      expect((nested ? catalog.templates : catalog).guide).toMatchObject({ display_name: 'city', aliases: ['audio'] });
+      expect((nested ? catalog.templates : catalog).ignored).toBeNull();
+    }
+    callApi.mockResolvedValueOnce({ status: 200, body: 'not JSON' });
+    const malformed = await client.callTool({ name: 'get_templates', arguments: {} });
+    expect(JSON.parse(malformed.content[0].text).body).toBe('not JSON');
+    callApi.mockRejectedValueOnce(new Error('API unavailable'));
+    const failed = await client.callTool({ name: 'project_deployment', arguments: { project_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', action: 'status' } });
+    expect(failed).toMatchObject({ isError: true, content: [{ type: 'text', text: 'Request failed: API unavailable' }] });
+  } finally { await client.close(); await server.close(); }
+});
+
+test('external MCP rejects malformed JSON before invoking the transport', async () => {
+  const app = express();
+  app.use((req, _res, next) => { req.authUser = { email: 'admin@example.com' }; req.bearerAuthenticated = true; next(); });
+  registerMcpRoutes(app, { oidcAuth: { enabled: true }, adminAllowedEmails: ['admin@example.com'], isAdminAllowed: () => true });
+  const response = await request(app).post('/mcp').set('Content-Type', 'application/json').send('{bad json').expect(400);
+  expect(response.body.detail).toBe('Invalid MCP request body.');
+  const valid = await request(app).post('/mcp').set('Accept', 'application/json, text/event-stream').send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }).expect(200);
+  expect(valid.body.result.tools.some(tool => tool.name === 'get_version')).toBe(true);
+});
+
+test('MCP rejects uploads and requests beyond their size limits', async () => {
+  const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
+  const { createMcpServer } = require('../../api/mcp');
+  const uploadProjectZip = vi.fn();
+  const server = createMcpServer(vi.fn(), { uploadProjectZip });
+  const client = new Client({ name: 'test', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const zip_base64 = Buffer.alloc(50 * 1024 * 1024 + 1).toString('base64');
+    const result = await client.callTool({ name: 'upload_project_zip', arguments: { name: 'demo', zip_base64 } });
+    expect(result).toMatchObject({ isError: true, content: [{ type: 'text', text: 'Upload failed: ZIP exceeds the 50 MiB upload limit.' }] });
+    expect(uploadProjectZip).not.toHaveBeenCalled();
+  } finally { await client.close(); await server.close(); }
+  const app = express();
+  app.use((req, _res, next) => { req.authUser = { email: 'admin@example.com' }; req.bearerAuthenticated = true; next(); });
+  registerMcpRoutes(app, { oidcAuth: { enabled: true }, adminAllowedEmails: ['admin@example.com'], isAdminAllowed: () => true });
+  const response = await request(app).post('/mcp').set('Content-Type', 'application/json').send(' '.repeat(68 * 1024 * 1024 + 1)).expect(413);
+  expect(response.body.detail).toBe('MCP request exceeds the upload limit.');
+}, 30000);
+
 test('tool documentation follows pagination and its server cannot invoke tools', async () => {
   const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
   const { createMcpServer, mcpToolDocumentation } = require('../../api/mcp');
@@ -288,6 +356,7 @@ describe('browser assistant MCP bridge', () => {
       next();
     });
     browserApp.get('/version', (req, res) => res.json({ version: '1.2.3', user: req.authUser?.email || null }));
+    browserApp.get('/config', (_req, res) => res.json({ profiles: { primary: {}, secondary: {} }, token: 'secret-canary' }));
     browserApp.get('/instances', (req, res) => {
       if (req.query.profile === 'malformed') return res.type('json').send('invalid JSON with secret-canary');
       if (req.query.profile === 'alternate') return res.json([{ display: 'alternate.example', status: { display: 'running' }, image: { name: 'repo/image' }, secret: 'secret-canary' }]);
@@ -297,12 +366,15 @@ describe('browser assistant MCP bridge', () => {
     browserApp.get('/templates', (req, res) => {
       if (req.query.profile === 'malformed') return res.type('json').send('invalid JSON with secret-canary');
       if (req.query.profile === 'primitive') return res.json('secret-canary');
+      if (req.query.profile === 'disabled') return res.json({ demo: { image: 'demo-image', profile: 'prod', saashup_enabled: false } });
       return req.query.profile === 'array'
         ? res.json([{ name: 'demo', image: { display: 'demo-image' }, version: 'v1', env: { TOKEN: 'secret-canary' } }])
-        : res.json({ demo: { image: 'demo-image', env: { TOKEN: 'secret-canary' } } });
+        : res.json({ demo: { image: 'demo-image', display_name: 'Guide', aliases: ['audio guide'], config_profile: 'prod', env: { TOKEN: 'secret-canary' } } });
     });
+    browserApp.get('/order/limit', (req, res) => res.json({ reached: true, used: 1, max: 1, remaining: 0, template: req.query.template, profile: req.query.profile, instances: [{ owner: 'secret-canary' }] }));
     browserApp.get('/session/user', (_req, res) => res.json({ email: 'alice@example.com', admin: false, token: 'secret-canary' }));
     browserApp.post('/create', (req, res) => res.status(202).json({ accepted: req.body }));
+    browserApp.post('/delete', (req, res, next) => req.body?.instance === 'limited' ? res.status(429).json({ code: 'max_instances_reached', token: 'secret-canary' }) : next());
     browserApp.post('/restart', (req, res) => req.body?.instance === 'timeout'
       ? res.status(504).json({ status: 'timeout', events: ['requested', 'secret-canary', 'timeout'], token: 'secret-canary' })
       : res.json({ status: 'finished', events: ['requested', 'secret-canary', 'ready'], token: 'secret-canary' }));
@@ -324,6 +396,13 @@ describe('browser assistant MCP bridge', () => {
     expect(names).not.toContain('get_admin_config');
     const called = await apply(send(rpc('tools/call', { name: 'get_version', arguments: {} }))).expect(200);
     expect(JSON.parse(JSON.parse(called.body.result.content[0].text).body)).toEqual({ version: '1.2.3' });
+  });
+  it('exposes only profile names from configuration to the browser assistant', async () => {
+    const called = await send(rpc('tools/call', { name: 'get_config', arguments: {} }))
+      .set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=admin').expect(200);
+    const output = called.body.result.content[0].text;
+    expect(JSON.parse(JSON.parse(output).body)).toEqual({ profiles: ['primary', 'secondary'] });
+    expect(output).not.toContain('secret-canary');
   });
   it('only allows owners to submit template orders through the browser create tool', async () => {
     const apply = req => req.set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=alice');
@@ -353,9 +432,17 @@ describe('browser assistant MCP bridge', () => {
       const called = await apply(send(rpc('tools/call', { name, arguments: {} }))).expect(200);
       const output = called.body.result.content[0].text;
       expect(output).not.toContain('secret-canary');
-      expect(JSON.parse(JSON.parse(output).body)[0]).toMatchObject(name === 'get_instances' ? { instance: 'demo.example', status: 'running' } : { name: 'demo', image: 'demo-image' });
+      expect(JSON.parse(JSON.parse(output).body)[0]).toMatchObject(name === 'get_instances' ? { instance: 'demo.example', status: 'running' } : { name: 'demo', image: 'demo-image', display_name: 'Guide', aliases: ['audio guide'], profile: 'prod' });
     }
   });
+  it('exposes only the buyer limit counts to the assistant', async () => {
+    const called = await send(rpc('tools/call', { name: 'get_order_limit', arguments: { query: { template: 'demo', profile: 'prod' } } }))
+      .set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=alice').expect(200);
+    const output = called.body.result.content[0].text;
+    expect(output).not.toContain('secret-canary');
+    expect(JSON.parse(JSON.parse(output).body)).toEqual({ reached: true, used: 1, max: 1, remaining: 0 });
+  });
+
   it('sanitizes alternate inventory formats and malformed API responses', async () => {
     const apply = req => req.set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=alice');
     for (const [profile, expected] of [
@@ -380,7 +467,7 @@ describe('browser assistant MCP bridge', () => {
       .set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=alice').expect(200);
     const output = called.body.result.content[0].text;
     expect(output).not.toContain('secret-canary');
-    expect(JSON.parse(JSON.parse(output).body)).toEqual([{ name: 'demo', image: 'demo-image', version: 'v1' }]);
+    expect(JSON.parse(JSON.parse(output).body)).toEqual([{ name: 'demo', display_name: 'demo-image', aliases: [], image: 'demo-image', version: 'v1' }]);
   });
   it('does not expose malformed or primitive template responses', async () => {
     for (const profile of ['malformed', 'primitive']) {
@@ -390,6 +477,18 @@ describe('browser assistant MCP bridge', () => {
       expect(output).not.toContain('secret-canary');
       expect(JSON.parse(JSON.parse(output).body)).toEqual([]);
     }
+  });
+  it('includes disabled state and profile in sanitized templates', async () => {
+    const called = await send(rpc('tools/call', { name: 'get_templates', arguments: { query: { profile: 'disabled' } } }))
+      .set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=alice').expect(200);
+    expect(JSON.parse(JSON.parse(called.body.result.content[0].text).body)).toEqual([{ name: 'demo', display_name: 'demo-image', aliases: [], image: 'demo-image', version: '', profile: 'prod', enabled: false }]);
+  });
+  it('retains recognized error codes while hiding other response fields', async () => {
+    const called = await send(rpc('tools/call', { name: 'post_delete', arguments: { body: { instance: 'limited' } } }))
+      .set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=alice').expect(200);
+    const output = called.body.result.content[0].text;
+    expect(JSON.parse(JSON.parse(output).body)).toEqual({ code: 'max_instances_reached' });
+    expect(output).not.toContain('secret-canary');
   });
   it('does not expose failed API responses through the assistant', async () => {
     const apply = req => req.set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=alice');

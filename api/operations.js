@@ -1,6 +1,25 @@
 const { traefikEnabled } = require('../lib/docker');
 const { resolveEnrollmentProfile } = require('../lib/enrollment-profile');
 
+function prepareEnrollmentDns(body, config) {
+  if (!traefikEnabled(body)) return null;
+  const raw = String(body.dns_name || body.instance || '').trim();
+  if (!raw) return null;
+  const domain = String(config.domain || '').trim().replace(/^\.+|\.+$/g, '');
+  let hostname, suffix;
+  try { const url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`); hostname = url.hostname; suffix = `${url.pathname === '/' ? '' : url.pathname}${url.search}${url.hash}`; }
+  catch { return { code: 'enrollment_dns_invalid', detail: 'Enter a valid DNS name.' }; }
+  if (!hostname.includes('.')) {
+    if (!domain) return { code: 'enrollment_domain_required', detail: 'The selected profile needs a domain for this instance.' };
+    body.dns_name = `${hostname}.${domain}${suffix}`;
+  }
+  return null;
+}
+
+function requesterEmailFor(authUser) {
+  return String(authUser.email || authUser.user || '').trim().toLowerCase();
+}
+
 function registerOperationRoutes(app, {
   paymentGuard,
   paymentInventory,
@@ -136,6 +155,17 @@ function registerOperationRoutes(app, {
     await deleteOneContainer(client, data, matches[0], data.instance);
   }
 
+  async function prepareEnrollment(req, res, profile, data) {
+    if (!await validateEnrollmentTemplate(req, res, profile, data)) return false;
+    try {
+      await recordEnrollment(req, profile, data);
+      return true;
+    } catch (error) {
+      res.status(502).json({ code: "template_catalog_sync_failed", detail: error.message || "Image catalog sync failed." });
+      return false;
+    }
+  }
+
   async function createHandler(req, res) {
     if (oidcAuth.enabled && !authorization.isAdmin(req) && ![true, "true"].includes(req.body.order_request) && ![true, "true"].includes(req.body.enroll_request)) {
       return res.status(403).json({ detail: "Administrator access required" });
@@ -149,19 +179,8 @@ function registerOperationRoutes(app, {
       try { resolved = resolveEnrollmentProfile(selectedProfileConfig, req.body.profile || req.body.config_profile); }
       catch (error) { return res.status(error.status || 500).json({ code: error.code, detail: error.message, ...(error.profiles && { profiles: error.profiles }) }); }
       req.body.profile = req.body.config_profile = resolved.name;
-      if (traefikEnabled(req.body)) {
-        const raw = String(req.body.dns_name || req.body.instance || '').trim();
-        const domain = String(resolved.config.domain || '').trim().replace(/^\.+|\.+$/g, '');
-        if (raw) {
-          let hostname, suffix;
-          try { const url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`); hostname = url.hostname; suffix = `${url.pathname === '/' ? '' : url.pathname}${url.search}${url.hash}`; }
-          catch { return res.status(400).json({ code: 'enrollment_dns_invalid', detail: 'Enter a valid DNS name.' }); }
-          if (!hostname.includes('.')) {
-            if (!domain) return res.status(400).json({ code: 'enrollment_domain_required', detail: 'The selected profile needs a domain for this instance.' });
-            req.body.dns_name = `${hostname}.${domain}${suffix}`;
-          }
-        }
-      }
+      const dnsError = prepareEnrollmentDns(req.body, resolved.config);
+      if (dnsError) return res.status(400).json(dnsError);
     }
     let data = selectedProfileConfig(req.body);
     if (oidcAuth.enabled && !authorization.isAdmin(req)) {
@@ -169,40 +188,40 @@ function registerOperationRoutes(app, {
       for (const key of ['netbox', 'token', 'proxy', 'profiles']) data[key] = trusted[key];
     }
     const authUser = authUserFromRequest(req);
-    const requesterEmail = String(authUser.email || authUser.user || "").trim().toLowerCase();
+    const requesterEmail = requesterEmailFor(authUser);
     data.saashup_owner = authUser.email || "";
     let orderProfile = data.profile || data.config_profile || "";
     const isOrderRequest = req.body.order_request === "true" || req.body.order_request === true;
     const isEnrollRequest = req.body.enroll_request === "true" || req.body.enroll_request === true;
-    if (isOrderRequest && isEnrollRequest) return res.status(400).json({ code: 'invalid_creation_mode', detail: 'Choose either order or enrollment' });
     let billingRequired = false;
     if (isOrderRequest) {
       if (hasMounts(req.body)) return res.status(400).json({ code: 'mount_not_allowed', detail: 'Mounts are not allowed for orders' });
       const entry = await validateOrderTemplate(req, res, orderProfile);
-      if (!entry) return;
-      const defaultProfile = selectedProfileConfig({});
-      const templateProfile = String(entry.template.config_profile || entry.template.profile || defaultProfile.profile || defaultProfile.config_profile || '').trim();
-      const requestedProfile = String(req.body.profile || req.body.config_profile || '').trim();
-      if (templateProfile && requestedProfile && templateProfile !== requestedProfile) {
-        return res.status(403).json({ code: 'template_profile_mismatch', detail: 'The selected profile does not match the order template.' });
-      }
-      orderProfile = templateProfile || orderProfile;
-      if ((req.body.image && req.body.image !== entry.template.image) || (req.body.version && req.body.version !== entry.template.version)) {
-        return res.status(403).json({ code: 'template_image_mismatch', detail: 'The image and version must match the order template' });
-      }
-      const profile = orderProfile;
-      const trustedProfile = selectedProfileConfig(profile ? { profile, config_profile: profile } : {});
-      if (trustedProfile.payment_required === true) {
-        billingRequired = true;
-        try {
-          if (!buyerPayments || !await buyerPayments.readyForOrder(req.paymentIdentity)) {
-            return res.status(402).json({ code: 'payment_setup_required', detail: 'Add a verified card and complete your billing details before ordering.', payment_url: '/payment-methods' });
-          }
-        } catch {
-          return res.status(503).json({ code: 'payment_check_unavailable', detail: 'Payment verification is unavailable. Please try again later.' });
+      if (entry) {
+        const defaultProfile = selectedProfileConfig({});
+        const templateProfile = String(entry.template.config_profile || entry.template.profile || defaultProfile.profile || defaultProfile.config_profile || '').trim();
+        const requestedProfile = String(req.body.profile || req.body.config_profile || '').trim();
+        if (templateProfile && requestedProfile && templateProfile !== requestedProfile) {
+          return res.status(403).json({ code: 'template_profile_mismatch', detail: 'The selected profile does not match the order template.' });
         }
-      }
-      data = orderDataFromTemplate(req.body, entry, selectedProfileConfig(profile ? { profile, config_profile: profile } : {}), authUser.email);
+        orderProfile = templateProfile || orderProfile;
+        if ((req.body.image && req.body.image !== entry.template.image) || (req.body.version && req.body.version !== entry.template.version)) {
+          return res.status(403).json({ code: 'template_image_mismatch', detail: 'The image and version must match the order template' });
+        }
+        const profile = orderProfile;
+        const trustedProfile = selectedProfileConfig(profile ? { profile, config_profile: profile } : {});
+        if (trustedProfile.payment_required === true) {
+          billingRequired = true;
+          try {
+            if (!buyerPayments || !await buyerPayments.readyForOrder(req.paymentIdentity)) {
+              return res.status(402).json({ code: 'payment_setup_required', detail: 'Add a verified card and complete your billing details before ordering.', payment_url: '/payment-methods' });
+            }
+          } catch {
+            return res.status(503).json({ code: 'payment_check_unavailable', detail: 'Payment verification is unavailable. Please try again later.' });
+          }
+        }
+        data = orderDataFromTemplate(req.body, entry, selectedProfileConfig(profile ? { profile, config_profile: profile } : {}), authUser.email);
+      } else return;
     }
     const usage = await currentUsage(req, orderProfile);
     if (isEnrollRequest && !(canCreatePublicImage?.(req) || isAdminAllowed?.(req))) {
@@ -221,70 +240,65 @@ function registerOperationRoutes(app, {
     if (configConflict) {
       logLine(`CREATE : rejected ${valueText(data.instance) || "instance"} ${configConflict.detail}`);
       return res.status(400).json(configConflict);
-    }
-    const enrollUsage = isEnrollRequest ? await currentEnrollmentUsage(req, orderProfile) : { reached: false };
-    if (isOrderRequest && usage.reached) {
-      return res.status(429).json({
-        code: "max_instances_reached",
-        detail: `You have reached your maximum of ${usage.max} instance${usage.max === 1 ? "" : "s"} for this config.`,
-        max_instances: usage.max,
-        used_instances: usage.used,
-        requester_email: requesterEmail,
-      });
-    }
-    if (isEnrollRequest && enrollUsage.reached) {
-      return res.status(429).json({
-        code: "enrollment_limit_reached",
-        detail: `You have reached your maximum of ${enrollUsage.max} enrolled image${enrollUsage.max === 1 ? "" : "s"} for this config.`,
-        enrollment_limit: enrollUsage.max,
-        used_enrollments: enrollUsage.used,
-        requester_email: requesterEmail,
-      });
-    }
-    if (isEnrollRequest && !await validateEnrollmentTemplate(req, res, orderProfile, data)) return;
-    if (isEnrollRequest) {
-      try {
-        await recordEnrollment(req, orderProfile, data);
-      } catch (error) {
-        return res.status(502).json({ code: "template_catalog_sync_failed", detail: error.message || "Image catalog sync failed." });
+    } else {
+      const enrollUsage = isEnrollRequest ? await currentEnrollmentUsage(req, orderProfile) : { reached: false };
+      if (isOrderRequest && usage.reached) {
+        return res.status(429).json({
+          code: "max_instances_reached",
+          detail: `You have reached your maximum of ${usage.max} instance${usage.max === 1 ? "" : "s"} for this config.`,
+          max_instances: usage.max,
+          used_instances: usage.used,
+          requester_email: requesterEmail,
+        });
       }
-    }
-
-    const operationContext = { isOrderRequest, isEnrollRequest, orderProfile, authUser, billingRequired };
-    if (waitForRequest(data)) {
-      try {
-        req.paymentGuardStarted = true;
-        const ready = await createInstance(req, data, operationContext);
-        if (!ready && req.paymentGuardNoContainer) req.paymentGuardStarted = false;
-        if (ready && req.releasePaymentGuard) {
-          try { req.paymentGuardConfirmed = await paymentInventory.hasObservedInstance([req.paymentIdentity.email], data.instance || data.dns_name); } catch { /* Keep lock if inventory is uncertain. */ }
+      if (isEnrollRequest && enrollUsage.reached) {
+        return res.status(429).json({
+          code: "enrollment_limit_reached",
+          detail: `You have reached your maximum of ${enrollUsage.max} enrolled image${enrollUsage.max === 1 ? "" : "s"} for this config.`,
+          enrollment_limit: enrollUsage.max,
+          used_enrollments: enrollUsage.used,
+          requester_email: requesterEmail,
+        });
+      }
+      const executeCreate = async () => {
+        const operationContext = { isOrderRequest, isEnrollRequest, orderProfile, authUser, billingRequired };
+        if (waitForRequest(data)) {
+          try {
+            req.paymentGuardStarted = true;
+            const ready = await createInstance(req, data, operationContext);
+            if (!ready && req.paymentGuardNoContainer) req.paymentGuardStarted = false;
+            if (ready && req.releasePaymentGuard) {
+              try { req.paymentGuardConfirmed = await paymentInventory.hasObservedInstance([req.paymentIdentity.email], data.instance || data.dns_name); } catch { /* Keep lock if inventory is uncertain. */ }
+            }
+            return res.status(ready ? 200 : 422).json({ status: ready ? "finished" : "failed" });
+          } catch (error) {
+            if (req.paymentGuardNoContainer) req.paymentGuardStarted = false;
+            isEnrollRequest && updateEnrollmentInstanceStatus(req, orderProfile, data.template_name || data.order_template || data.instance || "", "failed");
+            logLine(`ERROR : ${error.message || "operation failed"} payload=${JSON.stringify(error.payload || {}).slice(0, 240)}`);
+            return res.status(error.statusCode || 502).json({ detail: error.message || "operation failed", payload: error.payload });
+          }
         }
-        return res.status(ready ? 200 : 422).json({ status: ready ? "finished" : "failed" });
-      } catch (error) {
-        if (req.paymentGuardNoContainer) req.paymentGuardStarted = false;
-        isEnrollRequest && updateEnrollmentInstanceStatus(req, orderProfile, data.template_name || data.order_template || data.instance || "", "failed");
-        logLine(`ERROR : ${error.message || "operation failed"} payload=${JSON.stringify(error.payload || {}).slice(0, 240)}`);
-        return res.status(error.statusCode || 502).json({ detail: error.message || "operation failed", payload: error.payload });
-      }
-    }
 
-    req.paymentGuardDeferred = Boolean(req.releasePaymentGuard);
-    asyncOperation(res, async () => {
-      req.paymentGuardStarted = true;
-      try {
-        const ready = await createInstance(req, data, operationContext);
-        if (!ready && req.paymentGuardNoContainer) req.paymentGuardStarted = false;
-        if (ready && req.releasePaymentGuard) {
-          try { req.paymentGuardConfirmed = await paymentInventory.hasObservedInstance([req.paymentIdentity.email], data.instance || data.dns_name); } catch { /* Keep lock if inventory is uncertain. */ }
-        }
-      } catch (error) {
-        if (req.paymentGuardNoContainer) req.paymentGuardStarted = false;
-        isEnrollRequest && updateEnrollmentInstanceStatus(req, orderProfile, data.template_name || data.order_template || data.instance || "", "failed");
-        throw error;
-      } finally {
-        if (req.releasePaymentGuard && (!req.paymentGuardStarted || req.paymentGuardConfirmed)) await req.releasePaymentGuard();
-      }
-    });
+        req.paymentGuardDeferred = Boolean(req.releasePaymentGuard);
+        asyncOperation(res, async () => {
+          req.paymentGuardStarted = true;
+          try {
+            const ready = await createInstance(req, data, operationContext);
+            if (!ready && req.paymentGuardNoContainer) req.paymentGuardStarted = false;
+            if (ready && req.releasePaymentGuard) {
+              try { req.paymentGuardConfirmed = await paymentInventory.hasObservedInstance([req.paymentIdentity.email], data.instance || data.dns_name); } catch { /* Keep lock if inventory is uncertain. */ }
+            }
+          } catch (error) {
+            if (req.paymentGuardNoContainer) req.paymentGuardStarted = false;
+            isEnrollRequest && updateEnrollmentInstanceStatus(req, orderProfile, data.template_name || data.order_template || data.instance || "", "failed");
+            throw error;
+          } finally {
+            if (req.releasePaymentGuard && (!req.paymentGuardStarted || req.paymentGuardConfirmed)) await req.releasePaymentGuard();
+          }
+        });
+      };
+      return isEnrollRequest ? (await prepareEnrollment(req, res, orderProfile, data) ? executeCreate() : undefined) : executeCreate();
+    }
   }
 
   async function guardedCreate(req, res) {

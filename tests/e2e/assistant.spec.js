@@ -75,6 +75,23 @@ test('makes the assistant enrollment link clickable and restores it from history
   await expect(page.locator('.message.assistant').last().getByRole('link', { name: 'My images / Enroll' })).toHaveAttribute('href', '/enroll');
 });
 
+test('renders bold assistant text safely and restores it from history', async ({ page }) => {
+  await mockAssistant(page);
+  await page.route('**/assistant/ai/config', route => route.fulfill({ json: { enabled: true, provider: 'openai' } }));
+  await page.route('**/assistant/ai/chat', route => route.fulfill({ contentType: 'text/plain', body: 'Choose **guide** or **[My images](/enroll)**. **<img src=x onerror=alert(1)>** Unclosed **text' }));
+  await page.goto('/assistant');
+  await expect(page.getByLabel('Message')).toBeEnabled();
+  await send(page, 'What can I install?');
+  const reply = page.locator('.message.assistant').last();
+  await expect(reply.locator('strong')).toHaveCount(3);
+  await expect(reply.locator('strong').first()).toHaveText('guide');
+  await expect(reply.locator('strong').nth(1).getByRole('link', { name: 'My images' })).toHaveAttribute('href', '/enroll');
+  await expect(reply.locator('img')).toHaveCount(0);
+  await expect(reply).toContainText('Unclosed **text');
+  await page.reload();
+  await expect(page.locator('.message.assistant').last().locator('strong').first()).toHaveText('guide');
+});
+
 test('uses the configured AI assistant and sends prior conversation on follow-up', async ({ page }) => {
   const toolCalls = await mockAssistant(page);
   const messages = [];
@@ -260,6 +277,28 @@ test('administrator can upload a project ZIP', async ({ page }) => {
   expect(uploaded.headers()['content-type']).toBe('application/zip');
   await progress.getByRole('button', { name: 'Close' }).click();
   await expect(progress).toBeHidden();
+});
+
+test('project upload waits for profiles to load every time the dialog opens', async ({ page }) => {
+  await mockAssistant(page);
+  await page.goto('/assistant');
+  let release;
+  await page.route('**/config', async route => {
+    await new Promise(resolve => { release = resolve; });
+    await route.fulfill({ json: { profiles: { primary: { saashup_visible: true } } } });
+  });
+  const dialog = page.getByRole('dialog', { name: 'Add a project' });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    release = undefined;
+    await page.getByRole('button', { name: 'Add project ZIP' }).click();
+    await expect(dialog.getByRole('button', { name: 'Upload and deploy' })).toBeDisabled();
+    await expect(dialog.locator('#projectInputStatus')).toHaveText('Loading profiles…');
+    await expect.poll(() => typeof release).toBe('function');
+    release();
+    await expect(dialog.locator('#projectProfile')).toHaveValue('primary');
+    await expect(dialog.getByRole('button', { name: 'Upload and deploy' })).toBeEnabled();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+  }
 });
 
 test('shows an HTTP error when the upload is rejected before SaaShup returns JSON', async ({ page }) => {

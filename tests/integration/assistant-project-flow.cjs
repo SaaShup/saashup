@@ -1,9 +1,12 @@
 const { test, expect } = require('@playwright/test');
 const path = require('node:path');
 const { withAssistantProvider } = require('./assistant-provider-test.cjs');
+const { waitForProjectProgress } = require('./project-progress.cjs');
 
 async function runAssistantProject(page, provider, { update = true } = {}) {
   test.setTimeout(900_000);
+  page.setDefaultNavigationTimeout(30_000);
+  page.setDefaultTimeout(30_000);
   const name = `it-project-${Date.now().toString(36)}`;
   const profile = process.env.INTEGRATION_PROFILE || 'integration';
   const domain = process.env.INTEGRATION_DOMAIN || process.env.INTEGRATION_CLOUDFLARE_ZONE || 'integration.localhost';
@@ -70,9 +73,20 @@ async function runAssistantProject(page, provider, { update = true } = {}) {
   await withAssistantProvider(page, provider, async () => {
   let cleanupNeeded = true;
   try {
+  const openProjectDialog = async () => {
+    const configResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/config' && response.request().method() === 'GET', { timeout: 30_000 });
+    await page.getByRole('button', { name: 'Add project ZIP' }).click();
+    expect((await configResponse).ok(), 'Load enrollment profiles').toBeTruthy();
+    const dialog = page.getByRole('dialog', { name: 'Add a project' });
+    const profileSelect = dialog.locator('#projectProfile');
+    await expect.poll(() => profileSelect.locator('option').evaluateAll(options => options.map(option => option.value)), { timeout: 15_000, message: `Profile ${profile} should be available for the project` }).toContain(profile);
+    if (await profileSelect.isVisible()) await profileSelect.selectOption(profile);
+    await expect(profileSelect).toHaveValue(profile);
+    await expect(dialog.getByRole('button', { name: 'Upload and deploy' })).toBeEnabled();
+    return dialog;
+  };
   await page.goto('/assistant');
-  await page.getByRole('button', { name: 'Add project ZIP' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Add a project' });
+  const dialog = await openProjectDialog();
   await dialog.getByLabel('Name', { exact: true }).fill(name);
   await dialog.getByLabel('Project ZIP').setInputFiles(path.join(__dirname, 'fixtures', 'assistant-rest-demo-volume.zip'));
   const uploadPromise = page.waitForResponse(response => response.url().includes('/assistant/projects/upload?') && response.request().method() === 'POST');
@@ -84,16 +98,7 @@ async function runAssistantProject(page, provider, { update = true } = {}) {
   expect(upload.status()).toBe(201);
   await expect.poll(() => page.evaluate(() => sessionStorage.getItem('saashup-project-progress:admin@local.test')), { timeout: 15_000 }).toBeTruthy();
   const id = await page.evaluate(() => sessionStorage.getItem('saashup-project-progress:admin@local.test'));
-  let project;
-  await expect.poll(async () => {
-    const response = await page.request.post(`/assistant/projects/${id}/status`, { headers: { Origin: new URL(page.url()).origin, 'Sec-Fetch-Site': 'same-origin' }, data: {} });
-    if (!response.ok()) throw new Error(`Project status failed: HTTP ${response.status()}`);
-    project = await response.json();
-    for (const stage of ['build', 'release', 'enrollment']) {
-      if (['failed', 'interrupted'].includes(project[stage]?.status)) throw new Error(`${stage} failed: ${project[stage].error}`);
-    }
-    return project.enrollment?.status || 'starting';
-  }, { timeout: 720_000, intervals: [2_000], message: 'Project should be built, released, enrolled and started' }).toBe('complete');
+  const project = await waitForProjectProgress(page, id, progress);
   expect(project.build).toMatchObject({ status: 'complete', version: 'v1.0.0', image: `127.0.0.1:3003/integration-publisher/${name}:v1.0.0` });
   expect(project.release).toMatchObject({ status: 'complete', version: 'v1.0.0', commit: project.build.commit });
   expect(project.enrollment).toMatchObject({ status: 'complete', version: 'v1.0.0', instance: name });
@@ -144,8 +149,7 @@ async function runAssistantProject(page, provider, { update = true } = {}) {
   // Forgejo package event upgrade the existing instance, without enrolling twice.
   expect(project.enrollment.webhook).toBe('configured');
   await page.goto('/assistant');
-  await page.getByRole('button', { name: 'Add project ZIP' }).click();
-  const updateDialog = page.getByRole('dialog', { name: 'Add a project' });
+  const updateDialog = await openProjectDialog();
   await updateDialog.getByLabel('Name', { exact: true }).fill(name);
   await updateDialog.getByLabel('Project ZIP').setInputFiles(path.join(__dirname, 'fixtures', 'assistant-rest-demo-volume-v2.zip'));
   const updatedUpload = page.waitForResponse(response => response.url().includes('/assistant/projects/upload?') && response.request().method() === 'POST');
@@ -154,9 +158,8 @@ async function runAssistantProject(page, provider, { update = true } = {}) {
   await expect.poll(() => page.evaluate(() => sessionStorage.getItem('saashup-project-progress:admin@local.test')), { timeout: 15_000 }).toBeTruthy();
   const updateId = await page.evaluate(() => sessionStorage.getItem('saashup-project-progress:admin@local.test'));
   const updateProgress = page.getByRole('dialog', { name: 'Deploying your project' });
-  await expect(updateProgress).toContainText('Forgejo will notify SaaShup to upgrade existing instances', { timeout: 720_000 });
-  const updateStatus = await page.request.post(`/assistant/projects/${updateId}/status`, { headers: { Origin: new URL(page.url()).origin, 'Sec-Fetch-Site': 'same-origin' }, data: {} });
-  expect(await updateStatus.json()).toMatchObject({ deployment: { mode: 'update', profile }, build: { status: 'complete', version: 'v1.1.0' }, release: { status: 'complete', version: 'v1.1.0' }, enrollment: null });
+  const updateStatus = await waitForProjectProgress(page, updateId, updateProgress, { update: true });
+  expect(updateStatus).toMatchObject({ deployment: { mode: 'update', profile }, build: { status: 'complete', version: 'v1.1.0' }, release: { status: 'complete', version: 'v1.1.0' }, enrollment: null });
   await expect.poll(async () => {
     const response = await page.request.get('/templates', { params: { profile } });
     if (!response.ok()) return '';
@@ -211,8 +214,8 @@ async function runAssistantProject(page, provider, { update = true } = {}) {
   } finally {
     // A failed assertion must not leave the test instance or template behind.
     if (cleanupNeeded) {
-      await page.request.post('/delete', { data: { wait: 'true', profile, config_profile: profile, instance: `${name}.${domain}` }, timeout: 180_000 }).catch(() => {});
-      await page.request.delete(`/enroll/template/${encodeURIComponent(name)}`, { params: { profile }, timeout: 60_000 }).catch(() => {});
+      await page.request.post('/delete', { data: { wait: 'true', profile, config_profile: profile, instance: `${name}.${domain}` }, timeout: 45_000 }).catch(error => test.info().annotations.push({ type: 'cleanup warning', description: `Instance cleanup could not be confirmed for ${name}: ${error.message}` }));
+      await page.request.delete(`/enroll/template/${encodeURIComponent(name)}`, { params: { profile }, timeout: 15_000 }).catch(error => test.info().annotations.push({ type: 'cleanup warning', description: `Template cleanup could not be confirmed for ${name}: ${error.message}` }));
     }
   }
   });

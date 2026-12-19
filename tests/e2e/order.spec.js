@@ -164,6 +164,7 @@ test("order page creates an instance from the requested template", async ({ page
   await expect(orderCard.locator(".order-instance-state")).toHaveText("Deleting");
   await expect(page.locator("#orderActions")).toBeHidden();
   await expect(page.locator("#orderStatus")).toContainText(`Delete requested for ${generatedName}.`);
+  await expect(page.locator("#orderStatus")).toHaveCSS("background-color", "rgb(255, 255, 255)");
   await expect(orderCard).toBeHidden({ timeout: 5000 });
   const submittedOrder = new URLSearchParams(createBody);
   expect(submittedOrder.get('profile')).toBe('tile');

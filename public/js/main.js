@@ -178,9 +178,7 @@ const authUserCacheKey = "saashup_auth_user";
 const enrollImportNotice = "Import a Docker run command or compose with a single service.";
 const enrollMultiComposeNotice = "Compose files on enroll must contain a single service.";
 const enrollDockerRunNotices = [
-  "Docker run image and port are required",
   "Docker run image is required",
-  "Docker run port is required",
   "Docker run image version is required",
   "Docker run image version cannot be latest",
   "Bind mounts are not allowed for enrollment. Use a named Docker volume like myimage-data:/data.",
@@ -486,7 +484,7 @@ const actions = {
     description: "Create and manage reusable instance templates.",
     submitLabel: "Create instance",
     buttonClass: "btn btn-primary",
-    fields: ["config_profile", "network", "traefik", "logging", "healthcheck", "max_instances", "monthly_price", "images_to_keep", "registry_webhook_secret", "image", "version", "env_vars", "labels", "ports", "volumes", "binds"],
+    fields: ["config_profile", "network", "traefik", "logging", "healthcheck", "max_instances", "monthly_price", "buyer_names", "images_to_keep", "registry_webhook_secret", "image", "version", "env_vars", "labels", "ports", "volumes", "binds"],
   },
   workflow: {
     endpoint: "",
@@ -3325,17 +3323,17 @@ function setNotice(message, type = "info", autoClear = true) {
   notif.classList.remove("hidden");
 
   if (type === "success") {
-    notif.style.backgroundColor = "#dcfce7";
-    notif.style.borderColor = "#bbf7d0";
-    notif.style.color = "#166534";
+    notif.style.backgroundColor = "var(--panel)";
+    notif.style.borderColor = "var(--border)";
+    notif.style.color = "var(--text)";
   } else if (type === "error") {
-    notif.style.backgroundColor = "#fee2e2";
-    notif.style.borderColor = "#fecaca";
-    notif.style.color = "#991b1b";
+    notif.style.backgroundColor = "var(--panel)";
+    notif.style.borderColor = "var(--border)";
+    notif.style.color = isEnrollPage ? "var(--danger)" : "#991b1b";
   } else {
-    notif.style.backgroundColor = "#e0f2fe";
-    notif.style.borderColor = "#bae6fd";
-    notif.style.color = "#075985";
+    notif.style.backgroundColor = isEnrollPage ? "var(--panel)" : "#e0f2fe";
+    notif.style.borderColor = isEnrollPage ? "var(--border)" : "#bae6fd";
+    notif.style.color = isEnrollPage ? "var(--text)" : "#075985";
   }
 
   if (noticeTimeout) clearTimeout(noticeTimeout);
@@ -4663,7 +4661,7 @@ function validateEnrollRunText(runText, { notify = true } = {}) {
 
   if (serviceCount === 1) return validateEnrollComposeText(runText, { notify });
 
-  if (!runText.trim()) {
+  if (!runText.trim() || /^\s*docker\s+run\s*$/i.test(runText)) {
     if (notify) {
       const notice = document.getElementById("notif");
       if ([enrollMultiComposeNotice, ...enrollDockerRunNotices].includes(notice?.textContent || "")) {
@@ -4676,14 +4674,11 @@ function validateEnrollRunText(runText, { notify = true } = {}) {
   const parsed = parseDockerRun(runText);
   const invalidVersion = String(parsed.version || "").trim().toLowerCase() === "latest";
   const hasBindMount = parsed.binds.length > 0;
-  const valid = Boolean(parsed.image && parsed.ports[0]?.value && parsed.version && !invalidVersion && !hasBindMount);
+  const valid = Boolean(parsed.image && parsed.version && !invalidVersion && !hasBindMount);
   if (!valid && notify) {
     const missingImage = !parsed.image;
-    const missingPort = !parsed.ports[0]?.value;
     let message = "Docker run image version is required";
-    if (missingImage && missingPort) message = "Docker run image and port are required";
-    else if (missingImage) message = "Docker run image is required";
-    else if (missingPort) message = "Docker run port is required";
+    if (missingImage) message = "Docker run image is required";
     else if (invalidVersion) message = "Docker run image version cannot be latest";
     else if (hasBindMount) message = "Bind mounts are not allowed for enrollment. Use a named Docker volume like myimage-data:/data.";
     setNotice(message, "error", false);
@@ -5855,6 +5850,8 @@ function currentCreateTemplate() {
       },
     } : {}),
     image: fieldValue("image"),
+    display_name: fieldValue("buyer_names").split(",").map(value => value.trim()).filter(Boolean)[0] || "",
+    aliases: fieldValue("buyer_names").split(",").map(value => value.trim()).filter(Boolean).slice(1),
     version: fieldValue("version") || existingTemplate.version,
     ...(templateCreatorEmailWrap && !templateCreatorEmailWrap.classList.contains("hidden") && !templateCreatorEmail?.disabled
       ? { creator_email: templateCreatorEmail?.value.trim() || "" }
@@ -5903,6 +5900,7 @@ function applyCreateTemplate(template) {
   if (currentAction === "create") ensureRandomCreateInstanceName();
   else syncCreateDnsName({ force: true });
   setFieldValue("image", template.image || "");
+  setFieldValue("buyer_names", [template.display_name, ...(template.aliases || [])].filter(Boolean).join(", "));
   syncCreateVersion();
   if (template.version) setFieldValue("version", template.version);
   setRepeatRows(template.env || [], clearEnvRows, addEnvRow, { key: "var_env_key", value: "var_env_value" });
@@ -7874,6 +7872,28 @@ form?.addEventListener("submit", async (event) => {
   if (currentAction === "create" && !isOrderPage && !(fieldValue("image") || selectedCreateTemplate?.template?.image)) {
     setSubmitValidationError("Image name is required");
     return;
+  }
+
+  if (isEnrollPage && currentImportTab === "run" && !fieldValue("port_value")) {
+    try {
+      const ref = `${fieldValue("image")}:${fieldValue("version")}`;
+      const query = new URLSearchParams({ image: ref, include_ports: "true" });
+      const response = await fetch(`/registry/lookup?${query}`, { headers: { Accept: "application/json" } });
+      const data = await readRegistryLookupPayload(response);
+      if (!response.ok || !data.exists || !Array.isArray(data.exposed_ports) || data.exposed_ports.length !== 1 || !Number.isInteger(data.exposed_ports[0]) || data.exposed_ports[0] < 1 || data.exposed_ports[0] > 65535) {
+        setEnrollSubmitInProgress(false);
+        setNotice("A container port is mandatory. Add -p host-port:container-port to the Docker run command.", "error", false);
+        updateEnrollSubmitState({ notify: false });
+        return;
+      }
+      setPortValue(String(data.exposed_ports[0]));
+      enrollSetImportedSummary(`Detected exposed port ${data.exposed_ports[0]}`);
+    } catch {
+      setEnrollSubmitInProgress(false);
+      setNotice("Could not check the image's exposed ports. A container port is mandatory; add -p host-port:container-port.", "error", false);
+      updateEnrollSubmitState({ notify: false });
+      return;
+    }
   }
 
   const selectedTemplatePort = selectedCreateTemplate?.template?.ports?.[0]?.value || selectedCreateTemplate?.template?.ports?.[0]?.key;

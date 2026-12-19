@@ -69,14 +69,20 @@ function saveHistory() {
 
 function renderAssistantText(element, text) {
   element.replaceChildren();
-  const links = /\[([^\]\n]+)\]\(\/enroll\)|(^|[\s(])\/enroll(?=$|[\s.,!?):])/g;
+  const tokens = /\*\*([^*\n]+?)\*\*|\[([^\]\n]+)\]\(\/enroll\)|(^|[\s(])\/enroll(?=$|[\s.,!?):])/g;
   let start = 0;
-  for (const match of text.matchAll(links)) {
-    element.append(document.createTextNode(text.slice(start, match.index) + (match[2] || '')));
-    const link = document.createElement('a');
-    link.href = '/enroll';
-    link.textContent = match[1] || '/enroll';
-    element.append(link);
+  for (const match of text.matchAll(tokens)) {
+    element.append(document.createTextNode(text.slice(start, match.index) + (match[3] || '')));
+    if (match[1] !== undefined) {
+      const strong = document.createElement('strong');
+      renderAssistantText(strong, match[1]);
+      element.append(strong);
+    } else {
+      const link = document.createElement('a');
+      link.href = '/enroll';
+      link.textContent = match[2] || '/enroll';
+      element.append(link);
+    }
     start = match.index + match[0].length;
   }
   element.append(document.createTextNode(text.slice(start)));
@@ -217,6 +223,9 @@ addProject.addEventListener('click', async () => {
   const select = document.getElementById('projectProfile');
   const field = document.getElementById('projectProfileField');
   const status = document.getElementById('projectInputStatus');
+  document.getElementById('uploadProject').disabled = true;
+  select.replaceChildren();
+  status.textContent = 'Loading profiles…';
   try {
     const response = await fetch('/config', { credentials: 'same-origin' });
     if (!response.ok) throw new Error('Unable to load profiles.');

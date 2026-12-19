@@ -6521,7 +6521,7 @@ test('templates require OIDC and expose only names and profiles to non-admin use
   const owner = await asUser('owner@example.com');
   for (const query of [{ profile: 'prod' }, { profile: 'prod', include_workflows: 'true' }, { profile: 'prod', owner_only: 'true' }]) {
     const response = await owner.get('/templates').query(query).expect(200);
-    expect(query.include_workflows ? response.body.templates : response.body).toEqual({ Example: { config_profile: 'prod', payment_required: false } });
+    expect(query.include_workflows ? response.body.templates : response.body).toEqual({ Example: { display_name: 'image', aliases: [], config_profile: 'prod', payment_required: false } });
     expect(JSON.stringify(response.body)).not.toMatch(/fixture-secret|fixture-password|fixture-workflow-token|example\/image/);
     if (query.include_workflows) expect(response.body.workflows).toEqual({});
   }

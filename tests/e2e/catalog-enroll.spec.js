@@ -132,6 +132,18 @@ test("enroll page imports docker run and submits creation", async ({ page }) => 
     "-v guide-data:/app/data saashup/guide:v1.2.3",
   ].join(" "));
   await expect(page.locator("#submitBtn")).toBeEnabled();
+  await expect(page.locator("#notif")).toBeVisible();
+  for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    const panels = await Promise.all(["#notif", "#enrollInstances", "#instanceForm"].map(selector => page.locator(selector).boundingBox()));
+    expect(panels.every(Boolean)).toBe(true);
+    expect(Math.abs(panels[0].width - panels[1].width)).toBeLessThan(1);
+    expect(Math.abs(panels[1].width - panels[2].width)).toBeLessThan(1);
+    expect(Math.abs(panels[0].x - panels[2].x)).toBeLessThan(1);
+  }
+  await expect(page.locator("#notif")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect(page.getByLabel("Buyer-facing names")).toHaveCount(0);
   await page.locator("#submitBtn").click();
   await expect(page.locator("#submitBtn")).toBeHidden();
   await expect(page.locator("#instanceForm")).toBeHidden();
@@ -161,6 +173,7 @@ test("enroll page imports docker run and submits creation", async ({ page }) => 
   expect(createBody).toContain("enroll_request=true");
   expect(createBody).toContain("enrollment_limit=2");
   await expect(page.locator("#notif")).toContainText("Enrollment completed for guide-app.");
+  await expect(page.locator("#notif")).toHaveCSS("background-color", "rgb(255, 255, 255)");
   expect(await page.evaluate(() => sessionStorage.getItem('saashup_pending_enrollment'))).toBeNull();
   await expect(page.locator("#notif")).not.toContainText("Use Save template");
   await expect(page.locator("#enrollInstances")).toBeVisible();
@@ -473,7 +486,7 @@ test("catalog page shows enroll menu for admins when public images are disabled"
   await expect(page.locator("#adminLink")).toBeVisible();
 });
 
-test("enroll page reports only missing port when docker run has image", async ({ page }) => {
+test("enroll page validates image and version while allowing port detection", async ({ page }) => {
   await page.route("**/enroll/limit*", async (route) => {
     await route.fulfill({
       status: 200,
@@ -506,12 +519,15 @@ test("enroll page reports only missing port when docker run has image", async ({
     { instance: "guide-app", networks: ["bridge", "traefik-net"] },
   ], undefined, "/enroll.html");
 
+  await page.locator("#dockerRunInput").fill("docker run");
+  await expect(page.locator("#notif")).toHaveText("Import a Docker run command or compose with a single service.");
+  await expect(page.locator("#submitBtn")).toBeDisabled();
   const commandBase = "docker run --name some-nginx -v nginx-content:/usr/share/nginx/html:ro -d";
   const command = `${commandBase} nginx`;
   await expect.poll(() => page.evaluate((value) => window.parseDockerRun(value).image, command)).toBe("nginx");
   await page.locator("#dockerRunInput").fill(command);
   await expect(page.locator("#submitBtn")).toBeDisabled();
-  await expect(page.locator("#notif")).toHaveText("Docker run port is required");
+  await expect(page.locator("#notif")).toHaveText("Docker run image version is required");
 
   await page.locator("#dockerRunInput").fill(`${commandBase} -p 8080:80 nginx`);
   await expect(page.locator("#submitBtn")).toBeDisabled();
@@ -524,10 +540,32 @@ test("enroll page reports only missing port when docker run has image", async ({
   await page.locator("#dockerRunInput").fill(`${commandBase} -p 8080:80 nginx:1.27`);
   await expect(page.locator("#submitBtn")).toBeEnabled();
 
+  await page.locator("#dockerRunInput").fill("nginx:1.27");
+  await expect(page.locator("#submitBtn")).toBeEnabled();
+
   const copiedCommand = "copied from a shell prompt\n$ docker run --name guide-app -p 8080:3000 saashup/guide:v1.2.3";
   await page.locator("#dockerRunInput").fill(copiedCommand);
   await expect(page.locator("#dockerRunInput")).toHaveValue("docker run --name guide-app -p 8080:3000 saashup/guide:v1.2.3");
   await expect(page.locator("#submitBtn")).toBeEnabled();
+});
+
+test("enrollment detects one exposed port and requires an explicit port otherwise", async ({ page }) => {
+  let ports = [];
+  let createBody = '';
+  await page.route('**/enroll/limit*', route => route.fulfill({ json: { profile: 'production', used: 0, max: 2, remaining: 2, reached: false, instances: [] } }));
+  await page.route('**/registry/lookup?**', route => route.fulfill({ json: { exists: true, exposed_ports: ports } }));
+  await page.route('**/create', route => { createBody = route.request().postData() || ''; return route.fulfill({ status: 400, json: { detail: 'test stop' } }); });
+  await openAdmin(page, { profile: 'production', profiles: JSON.stringify({ production: { netbox: 'https://netbox.example.com', token: 'secret', domain: 'example.com', tag: 'production', enrollment_limit: 2, saashup_default: true } }) }, {}, [], undefined, '/enroll.html');
+  await page.locator('#dockerRunInput').fill('saashup/guide:v1.2.3');
+  await expect(page.locator('#submitBtn')).toBeEnabled();
+  await page.locator('#submitBtn').click();
+  await expect(page.locator('#notif')).toContainText('container port is mandatory');
+  await expect(page.locator('#notif')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  expect(createBody).toBe('');
+  ports = [3000];
+  await page.locator('#submitBtn').click();
+  await expect.poll(() => new URLSearchParams(createBody).get('port_value')).toBe('3000');
+  expect(new URLSearchParams(createBody).get('instance')).toBeTruthy();
 });
 
 test("enroll page restores enrolled templates when creation fails", async ({ page }) => {
