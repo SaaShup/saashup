@@ -132,6 +132,7 @@ test("enroll page imports docker run and submits creation", async ({ page }) => 
     "-v guide-data:/app/data saashup/guide:v1.2.3",
   ].join(" "));
   await expect(page.locator("#submitBtn")).toBeEnabled();
+  await page.getByLabel("Buyer-facing names").fill("Guide, city guide, audio guide");
   await page.locator("#submitBtn").click();
   await expect(page.locator("#submitBtn")).toBeHidden();
   await expect(page.locator("#instanceForm")).toBeHidden();
@@ -150,6 +151,8 @@ test("enroll page imports docker run and submits creation", async ({ page }) => 
   await expect(page.locator("#orderProgressLabel")).toHaveText("Step 3/5 — Creating container");
   await expect(page.locator("#instanceForm")).toBeHidden();
   enrollmentReady = true;
+  expect(new URLSearchParams(createBody).get("display_name")).toBe("Guide");
+  expect(new URLSearchParams(createBody).get("aliases")).toBe("city guide,audio guide");
   expect(createBody).toContain("version=v1.2.3");
   expect(createBody).toContain("instance=guide-app");
   expect(createBody).toContain("dns_name=guide-app.example.com");

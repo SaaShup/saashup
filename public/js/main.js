@@ -486,7 +486,7 @@ const actions = {
     description: "Create and manage reusable instance templates.",
     submitLabel: "Create instance",
     buttonClass: "btn btn-primary",
-    fields: ["config_profile", "network", "traefik", "logging", "healthcheck", "max_instances", "monthly_price", "images_to_keep", "registry_webhook_secret", "image", "version", "env_vars", "labels", "ports", "volumes", "binds"],
+    fields: ["config_profile", "network", "traefik", "logging", "healthcheck", "max_instances", "monthly_price", "buyer_names", "images_to_keep", "registry_webhook_secret", "image", "version", "env_vars", "labels", "ports", "volumes", "binds"],
   },
   workflow: {
     endpoint: "",
@@ -5855,6 +5855,8 @@ function currentCreateTemplate() {
       },
     } : {}),
     image: fieldValue("image"),
+    display_name: fieldValue("buyer_names").split(",").map(value => value.trim()).filter(Boolean)[0] || "",
+    aliases: fieldValue("buyer_names").split(",").map(value => value.trim()).filter(Boolean).slice(1),
     version: fieldValue("version") || existingTemplate.version,
     ...(templateCreatorEmailWrap && !templateCreatorEmailWrap.classList.contains("hidden") && !templateCreatorEmail?.disabled
       ? { creator_email: templateCreatorEmail?.value.trim() || "" }
@@ -5903,6 +5905,7 @@ function applyCreateTemplate(template) {
   if (currentAction === "create") ensureRandomCreateInstanceName();
   else syncCreateDnsName({ force: true });
   setFieldValue("image", template.image || "");
+  setFieldValue("buyer_names", [template.display_name, ...(template.aliases || [])].filter(Boolean).join(", "));
   syncCreateVersion();
   if (template.version) setFieldValue("version", template.version);
   setRepeatRows(template.env || [], clearEnvRows, addEnvRow, { key: "var_env_key", value: "var_env_value" });
@@ -7213,6 +7216,10 @@ async function submitAction(config, submitter) {
     body.set("order_template", orderTemplateName);
   }
   if (isEnrollPage) {
+    const buyerNames = String(body.get("buyer_names") || "").split(",").map(value => value.trim()).filter(Boolean);
+    body.delete("buyer_names");
+    body.set("display_name", buyerNames[0] || "");
+    body.set("aliases", buyerNames.slice(1).join(","));
     body.set("enroll_request", "true");
     const versionCheck = enrollImageVersionAllowed(body.get("image"), body.get("version"));
     if (!versionCheck.ok) {

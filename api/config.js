@@ -1,3 +1,4 @@
+const { templateNames, validTemplateNames } = require('../lib/template-names');
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
@@ -796,7 +797,7 @@ function registerConfigRoutes(app, {
       const profile = template?.config_profile || template?.profile || req.query.profile || req.query.config_profile;
       const paymentRequired = selectedProfileConfig({ profile, config_profile: profile }).payment_required === true;
       const price = template?.monthly_price_cents;
-      return [name, { ...(typeof profile === 'string' && profile.trim() ? { config_profile: profile.trim() } : {}), payment_required: paymentRequired, ...(paymentRequired && Number.isSafeInteger(price) && price >= 0 ? { monthly_price_cents: price } : {}) }];
+      return [name, { ...templateNames(template), ...(typeof profile === 'string' && profile.trim() ? { config_profile: profile.trim() } : {}), payment_required: paymentRequired, ...(paymentRequired && Number.isSafeInteger(price) && price >= 0 ? { monthly_price_cents: price } : {}) }];
     }));
     return res.json(includeTemplateWorkflows(req.query) ? { templates: names, workflows: {}, profiles: [] } : names);
   });
@@ -811,6 +812,7 @@ function registerConfigRoutes(app, {
     if (Object.values(templates).some((template) => template.monthly_price_cents !== undefined && (!Number.isSafeInteger(template.monthly_price_cents) || template.monthly_price_cents < 0 || template.monthly_price_cents > 100000000))) {
       return res.status(400).json({ detail: "Template monthly price must be a non-negative number of cents." });
     }
+    if (Object.values(templates).some((template) => !validTemplateNames(template))) return res.status(400).json({ detail: "Invalid buyer-facing name or aliases." });
     const templatesByProfile = catalogEntriesByProfile(templates, profile, plainObject);
     const workflowsByProfile = catalogEntriesByProfile(workflows, profile, plainObject);
     const visibleProfiles = visibleProfileNames();
@@ -859,7 +861,8 @@ function registerConfigRoutes(app, {
     if (!creator) return res.status(403).json({ detail: "A verified email is required" });
     const profile = String(req.query.profile || req.query.config_profile || readState().config?.profile || readState().config?.config_profile || "");
     const changes = plainObject(req.body);
-    const allowed = new Set(["image", "version", "instance", "dns_name", "network", "log_driver", "log_driver_options", "traefik", "all_hosts", "saashup_enabled", "max_instances", "images_to_keep", "env", "labels", "ports"]);
+    const allowed = new Set(["image", "version", "instance", "dns_name", "network", "log_driver", "log_driver_options", "traefik", "all_hosts", "saashup_enabled", "max_instances", "images_to_keep", "env", "labels", "ports", "display_name", "aliases"]);
+    if (!validTemplateNames(changes)) return res.status(400).json({ detail: "Invalid buyer-facing name or aliases." });
     if (!Object.keys(changes).length || Object.keys(changes).some((key) => !allowed.has(key))) return res.status(400).json({ detail: "Unsupported or empty template changes" });
     try {
       const templates = await templatesForRequest(req, profile);

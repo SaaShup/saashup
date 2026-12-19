@@ -703,6 +703,8 @@ describe("api/enroll helpers", () => {
     const data = {
       image: "saashup/tile:2.0",
       version: "2.0",
+      display_name: "Guide",
+      aliases: "city guide, audio guide",
       var_env_key: ["env"],
       var_env_value: ["prod"],
       label_key: ["env"],
@@ -721,6 +723,8 @@ describe("api/enroll helpers", () => {
       image: "saashup/tile:2.0",
       version: "2.0",
       creator_email: "owner@example.com",
+      display_name: "Guide",
+      aliases: ["city guide", "audio guide"],
       saashup_enabled: false,
       env: [{ key: "env", value: "prod" }],
       ports: [{ value: "8080" }],

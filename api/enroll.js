@@ -1,3 +1,4 @@
+const { templateNames, validTemplateNames } = require('../lib/template-names');
 const { randomBytes } = require('node:crypto');
 
 function createEnrollHelpers({
@@ -108,6 +109,11 @@ function createEnrollHelpers({
   }
 
   async function validateEnrollmentTemplate(req, res, profile = "", data = {}) {
+    const aliases = typeof data.aliases === "string" ? data.aliases.split(",").map(value => value.trim()).filter(Boolean) : data.aliases;
+    if (!validTemplateNames({ display_name: data.display_name, aliases })) {
+      res.status(400).json({ detail: "Invalid buyer-facing name or aliases." });
+      return false;
+    }
     const templateKey = templateNameFromEnrollmentData(data).toLowerCase();
     const otherProfiles = templateKey ? visibleProfileNames().filter((name) => name !== String(profile || "")) : [];
     for (const otherProfile of otherProfiles) {
@@ -206,6 +212,7 @@ function createEnrollHelpers({
       instance: name,
       dns_name: "",
       image: template.image || "",
+      ...templateNames(template),
       version: template.version || "",
       profile: itemProfile,
       config_profile: itemProfile,
@@ -286,6 +293,8 @@ function createEnrollHelpers({
       dns_name: data.dns_name || existing.dns_name || "",
       image: data.image || existing.image || "",
       version: data.version || existing.version || "",
+      display_name: data.display_name ?? existing.display_name ?? "",
+      aliases: typeof data.aliases === "string" ? data.aliases.split(",").map(value => value.trim()).filter(Boolean) : (data.aliases ?? existing.aliases ?? []),
       max_instances: maxInstancesValue(data.max_instances ?? existing.max_instances),
       images_to_keep: imagesToKeepValue(data.images_to_keep ?? existing.images_to_keep),
       registry_webhook_secret: data.registry_webhook_secret || data.dockerhub_webhook_secret || existing.registry_webhook_secret || existing.dockerhub_webhook_secret || (Object.keys(existing).length ? "" : randomBytes(24).toString('hex')),

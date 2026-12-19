@@ -299,7 +299,7 @@ describe('browser assistant MCP bridge', () => {
       if (req.query.profile === 'primitive') return res.json('secret-canary');
       return req.query.profile === 'array'
         ? res.json([{ name: 'demo', image: { display: 'demo-image' }, version: 'v1', env: { TOKEN: 'secret-canary' } }])
-        : res.json({ demo: { image: 'demo-image', env: { TOKEN: 'secret-canary' } } });
+        : res.json({ demo: { image: 'demo-image', display_name: 'Guide', aliases: ['audio guide'], env: { TOKEN: 'secret-canary' } } });
     });
     browserApp.get('/session/user', (_req, res) => res.json({ email: 'alice@example.com', admin: false, token: 'secret-canary' }));
     browserApp.post('/create', (req, res) => res.status(202).json({ accepted: req.body }));
@@ -353,7 +353,7 @@ describe('browser assistant MCP bridge', () => {
       const called = await apply(send(rpc('tools/call', { name, arguments: {} }))).expect(200);
       const output = called.body.result.content[0].text;
       expect(output).not.toContain('secret-canary');
-      expect(JSON.parse(JSON.parse(output).body)[0]).toMatchObject(name === 'get_instances' ? { instance: 'demo.example', status: 'running' } : { name: 'demo', image: 'demo-image' });
+      expect(JSON.parse(JSON.parse(output).body)[0]).toMatchObject(name === 'get_instances' ? { instance: 'demo.example', status: 'running' } : { name: 'demo', image: 'demo-image', display_name: 'Guide', aliases: ['audio guide'] });
     }
   });
   it('sanitizes alternate inventory formats and malformed API responses', async () => {
@@ -380,7 +380,7 @@ describe('browser assistant MCP bridge', () => {
       .set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin').set('Cookie', 'session=alice').expect(200);
     const output = called.body.result.content[0].text;
     expect(output).not.toContain('secret-canary');
-    expect(JSON.parse(JSON.parse(output).body)).toEqual([{ name: 'demo', image: 'demo-image', version: 'v1' }]);
+    expect(JSON.parse(JSON.parse(output).body)).toEqual([{ name: 'demo', display_name: '', aliases: [], image: 'demo-image', version: 'v1' }]);
   });
   it('does not expose malformed or primitive template responses', async () => {
     for (const profile of ['malformed', 'primitive']) {

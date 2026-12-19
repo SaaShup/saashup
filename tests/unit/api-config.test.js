@@ -983,7 +983,7 @@ describe("api config routes", () => {
     });
     const res = mockResponse();
     await routes['GET /templates']({ query: {} }, res);
-    expect(res.body).toEqual({ Paid: { config_profile: 'paid', payment_required: true, monthly_price_cents: 3950 }, Free: { config_profile: 'free', payment_required: false } });
+    expect(res.body).toEqual({ Paid: { display_name: '', aliases: [], config_profile: 'paid', payment_required: true, monthly_price_cents: 3950 }, Free: { display_name: '', aliases: [], config_profile: 'free', payment_required: false } });
     expect(JSON.stringify(res.body)).not.toContain('secret');
   });
 
@@ -999,9 +999,9 @@ describe("api config routes", () => {
     });
     const res = mockResponse();
     await routes['GET /templates']({ query: { profile: 'prod' } }, res);
-    expect(res.body.Negative).toEqual({ config_profile: 'prod', payment_required: true });
-    expect(res.body.Fractional).toEqual({ config_profile: 'prod', payment_required: true });
-    expect(res.body.Free).toEqual({ config_profile: 'prod', payment_required: true, monthly_price_cents: 0 });
+    expect(res.body.Negative).toEqual({ display_name: '', aliases: [], config_profile: 'prod', payment_required: true });
+    expect(res.body.Fractional).toEqual({ display_name: '', aliases: [], config_profile: 'prod', payment_required: true });
+    expect(res.body.Free).toEqual({ display_name: '', aliases: [], config_profile: 'prod', payment_required: true, monthly_price_cents: 0 });
     expect(JSON.stringify(res.body)).not.toContain('private');
   });
 
@@ -1013,7 +1013,19 @@ describe("api config routes", () => {
     });
     const res = mockResponse();
     await routes['GET /templates']({ query: { config_profile: 'paid' } }, res);
-    expect(res.body).toEqual({ Legacy: { config_profile: 'paid', payment_required: true, monthly_price_cents: 500 } });
+    expect(res.body).toEqual({ Legacy: { display_name: '', aliases: [], config_profile: 'paid', payment_required: true, monthly_price_cents: 500 } });
+  });
+
+  test('buyers receive friendly names and aliases without private template data', async () => {
+    const { routes } = createRoutes({
+      authorization: { isProtectedAdmin: () => false },
+      templatesForRequest: async () => ({ Guide: { image: 'registry:5000/curioo/city-guide:v1', display_name: 'Guide', aliases: ['audio guide', 'city guide'], env: ['private'] }, Tiles: { image: 'curioo/tile-server:v1' } }),
+    });
+    const res = mockResponse();
+    await routes['GET /templates']({ query: { profile: 'prod' } }, res);
+    expect(res.body.Guide).toMatchObject({ display_name: 'Guide', aliases: ['audio guide', 'city guide'] });
+    expect(res.body.Tiles).toMatchObject({ display_name: 'tile-server', aliases: [] });
+    expect(JSON.stringify(res.body)).not.toContain('private');
   });
 
   test("rejects invalid monthly template prices", async () => {
