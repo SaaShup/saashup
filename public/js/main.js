@@ -296,6 +296,10 @@ const profileFieldHelp = {
     title: "Enrollment limit",
     body: "Limits how many images each user can enroll for this profile. Set it to 0 to block new enrollments for the profile.",
   },
+  enrollment_instance_limit: {
+    title: "Instance limit per enrollment",
+    body: "Shared by all users for each enrolled image. Leave blank for unlimited.",
+  },
   owner_env_var: {
     title: "Owner env var",
     body: "The environment variable name used to store the requester email on newly created containers. The default is SAASHUP_OWNER.",
@@ -414,7 +418,7 @@ const profileFieldHelp = {
   },
 };
 
-const configFields = ["config_profile", "config_name", "customer_name", "netbox", "token", "proxy", "domain", "tag", "enrollment_limit", "owner_env_var", "cloudflare_filter", "parallel_upgrade", "smtp_config", "profile_branding", "payment_required"];
+const configFields = ["config_profile", "config_name", "customer_name", "netbox", "token", "proxy", "domain", "tag", "enrollment_limit", "enrollment_instance_limit", "cpu_limit", "memory_limit", "owner_env_var", "cloudflare_filter", "parallel_upgrade", "smtp_config", "profile_branding", "payment_required"];
 
 function isCreateFormAction(action = currentAction) {
   return action === "create" || action === "template";
@@ -454,7 +458,7 @@ const actions = {
     description: "Save the PaaShup URL, token, optional proxy, domain and host tag used by the automation.",
     submitLabel: "Save config",
     buttonClass: "btn btn-primary",
-    fields: ["config_profile", "config_name", "customer_name", "netbox", "token", "proxy", "domain", "tag", "enrollment_limit", "owner_env_var", "cloudflare_filter", "parallel_upgrade", "smtp_config", "profile_branding", "payment_required"],
+    fields: ["config_profile", "config_name", "customer_name", "netbox", "token", "proxy", "domain", "tag", "enrollment_limit", "enrollment_instance_limit", "cpu_limit", "memory_limit", "owner_env_var", "cloudflare_filter", "parallel_upgrade", "smtp_config", "profile_branding", "payment_required"],
   },
   branding: {
     endpoint: "/admin/brandings",
@@ -588,6 +592,9 @@ const allFieldNames = [
   "max_instances",
   "images_to_keep",
   "enrollment_limit",
+  "enrollment_instance_limit",
+  "cpu_limit",
+  "memory_limit",
   "owner_env_var",
   "config_profile",
   "operate_action",
@@ -1136,6 +1143,9 @@ function normalizedProfileForSync(profile = {}) {
     domain: normalizeDomain(profile.domain || ""),
     tag: profile.tag || "",
     enrollment_limit: enrollmentLimitValue(profile),
+    enrollment_instance_limit: profile.enrollment_instance_limit ?? "",
+    cpu_limit: Number(profile.cpu_limit ?? 0),
+    memory_limit: Number(profile.memory_limit ?? 0),
     owner_env_var: ownerEnvVarValue(profile.owner_env_var),
     cloudflare_filter: checkboxValue(profile.cloudflare_filter, true),
     parallel_upgrade: checkboxValue(profile.parallel_upgrade, false),
@@ -1160,6 +1170,9 @@ function currentProfileFieldValues() {
     domain: fieldValue("domain"),
     tag: fieldValue("tag"),
     enrollment_limit: fieldValue("enrollment_limit"),
+    enrollment_instance_limit: fieldValue("enrollment_instance_limit"),
+    cpu_limit: Number(fieldValue("cpu_limit")),
+    memory_limit: Number(fieldValue("memory_limit")),
     owner_env_var: fieldValue("owner_env_var"),
     cloudflare_filter: fieldChecked("cloudflare_filter", true),
     parallel_upgrade: fieldChecked("parallel_upgrade", false),
@@ -1768,6 +1781,9 @@ function profileCredentials(name = currentConfigProfile) {
     domain: profile.domain || "",
     tag: profile.tag || "",
     enrollment_limit: enrollmentLimitValue(profile),
+    enrollment_instance_limit: profile.enrollment_instance_limit ?? (name && knownProfileEntries()[name] ? "" : 5),
+    cpu_limit: Number(profile.cpu_limit ?? (name && knownProfileEntries()[name] ? 0 : 0.25)),
+    memory_limit: Number(profile.memory_limit ?? (name && knownProfileEntries()[name] ? 0 : 268435456)),
     owner_env_var: ownerEnvVarValue(profile.owner_env_var),
     cloudflare_filter: checkboxValue(profile.cloudflare_filter, true),
     parallel_upgrade: checkboxValue(profile.parallel_upgrade, false),
@@ -2449,8 +2465,10 @@ async function toggleErrorPageBranding(checked) {
   }
 }
 
+let profileNameWasNew = false;
 function applyProfileToFields(name = currentConfigProfile, { syncNetwork = true } = {}) {
   currentConfigProfile = name || "";
+  profileNameWasNew = false;
   const credentials = profileCredentials(currentConfigProfile);
 
   setFieldValue("config_profile", currentConfigProfile);
@@ -2476,6 +2494,9 @@ function applyProfileToFields(name = currentConfigProfile, { syncNetwork = true 
   setFieldValue("max_instances", "1");
   setFieldValue("images_to_keep", "2");
   setFieldValue("enrollment_limit", credentials.enrollment_limit);
+  setFieldValue("enrollment_instance_limit", String(credentials.enrollment_instance_limit));
+  setFieldValue("cpu_limit", String(credentials.cpu_limit));
+  setFieldValue("memory_limit", String(credentials.memory_limit));
   setFieldValue("owner_env_var", credentials.owner_env_var);
   setFieldValue("cloudflare_filter", credentials.cloudflare_filter);
   setFieldValue("parallel_upgrade", credentials.parallel_upgrade);
@@ -3402,6 +3423,7 @@ function setOrderDeleteStatus(instance) {
 }
 
 function orderLimitMessage(limit) {
+  if (limit?.enrollment_reached) return `The shared instance limit for this enrollment has been reached (${limit.enrollment_used} of ${limit.enrollment_max} across all users).`;
   const max = Number(limit?.max || 0);
   return `You have reached your maximum of ${max} instance${max === 1 ? "" : "s"}.`;
 }
@@ -6632,6 +6654,10 @@ async function saveConfig() {
   const domain = normalizeDomain(fieldValue("domain"));
   const tag = fieldValue("tag").trim();
   const enrollment_limit = normalizeMaxInstances(fieldValue("enrollment_limit"));
+  const instanceLimitText = fieldValue("enrollment_instance_limit").trim();
+  const enrollment_instance_limit = instanceLimitText === "" ? null : Number(instanceLimitText);
+  const cpu_limit = Number(fieldValue("cpu_limit"));
+  const memory_limit = Number(fieldValue("memory_limit"));
   const owner_env_var = ownerEnvVarValue(fieldValue("owner_env_var"));
   const cloudflare_filter = fieldChecked("cloudflare_filter", true);
   const parallel_upgrade = fieldChecked("parallel_upgrade", false);
@@ -6644,6 +6670,10 @@ async function saveConfig() {
 
   if (!profile) {
     setNotice("Profile name is required", "error");
+    return;
+  }
+  if (enrollment_instance_limit !== null && (!Number.isSafeInteger(enrollment_instance_limit) || enrollment_instance_limit < 0)) {
+    setNotice("Enter a valid instance limit per enrollment", "error");
     return;
   }
 
@@ -6678,6 +6708,9 @@ async function saveConfig() {
     domain,
     tag,
     enrollment_limit,
+    enrollment_instance_limit,
+    cpu_limit,
+    memory_limit,
     owner_env_var,
     cloudflare_filter,
     parallel_upgrade,
@@ -8266,7 +8299,22 @@ field("image")?.addEventListener("input", () => {
   templateVersionOverride = "";
   updateOldVersionOptions();
 });
-field("config_name")?.addEventListener("input", updateConfigDefaultControl);
+field("config_name")?.addEventListener("input", () => {
+  const name = fieldValue("config_name").trim();
+  const isNew = Boolean(name) && !Object.prototype.hasOwnProperty.call(knownProfileEntries(), name);
+  if (isNew && !profileNameWasNew) {
+    setFieldValue("enrollment_instance_limit", "5");
+    setFieldValue("cpu_limit", 0.25);
+    setFieldValue("memory_limit", 268435456);
+  } else if (!isNew && profileNameWasNew && name) {
+    const existing = profileCredentials(name);
+    setFieldValue("enrollment_instance_limit", String(existing.enrollment_instance_limit));
+    setFieldValue("cpu_limit", String(existing.cpu_limit));
+    setFieldValue("memory_limit", String(existing.memory_limit));
+  }
+  profileNameWasNew = isNew;
+  updateConfigDefaultControl();
+});
 field("payment_required")?.addEventListener("change", updatePaymentToggleAvailability);
 field("image")?.addEventListener("change", () => {
   templateVersionOverride = "";

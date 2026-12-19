@@ -200,6 +200,17 @@ describe('model-backed assistant', () => {
     expect((await send('/assistant/ai/pending').send({}).expect(200)).body.actions).toEqual([]);
   });
 
+  it('explains a shared enrollment limit rather than the buyer limit', async () => {
+    await send('/assistant/ai/chat').send({ messages: [{ role: 'user', content: 'Create another instance' }] }).expect(200);
+    fetchImpl.mockImplementation(async (_url, options) => {
+      const params = JSON.parse(options.body).params;
+      const body = params.name === 'get_templates' ? [{ name: 'httpd', profile: 'prod' }] : { reached: true, used: 0, max: 1, enrollment_reached: true, enrollment_used: 5, enrollment_max: 5 };
+      return { ok: true, json: async () => ({ result: { content: [{ type: 'text', text: JSON.stringify({ status: 200, body: JSON.stringify(body) }) }] } }) };
+    });
+    expect(await captured.options.tools.propose_create.execute({ instance: 'titi', template: 'httpd' })).toContain('5 of 5 across all users');
+    expect((await send('/assistant/ai/pending').send({}).expect(200)).body.actions).toEqual([]);
+  });
+
   it('checks order limits directly and handles unavailable services', async () => {
     await send('/assistant/ai/chat').send({ messages: [{ role: 'user', content: 'Can I order?' }] }).expect(200);
     expect(await captured.options.tools.get_order_limit.execute({ template: 'app', profile: 'prod' })).toContain('202');

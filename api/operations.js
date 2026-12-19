@@ -21,6 +21,8 @@ function requesterEmailFor(authUser) {
 }
 
 function registerOperationRoutes(app, {
+  enrollmentInstanceLimit,
+  templateNameFromEnrollmentData,
   paymentGuard,
   paymentInventory,
   stripeConfigured = () => false,
@@ -193,11 +195,18 @@ function registerOperationRoutes(app, {
     let orderProfile = data.profile || data.config_profile || "";
     const isOrderRequest = req.body.order_request === "true" || req.body.order_request === true;
     const isEnrollRequest = req.body.enroll_request === "true" || req.body.enroll_request === true;
+    if (isEnrollRequest) {
+      const trustedLimits = selectedProfileConfig({ profile: orderProfile, config_profile: orderProfile });
+      data.cpu_limit = Number(trustedLimits.cpu_limit ?? 0);
+      data.memory_limit = Number(trustedLimits.memory_limit ?? 0);
+    }
     let billingRequired = false;
+    let quotaTemplate = isEnrollRequest ? templateNameFromEnrollmentData?.(data) : '';
     if (isOrderRequest) {
       if (hasMounts(req.body)) return res.status(400).json({ code: 'mount_not_allowed', detail: 'Mounts are not allowed for orders' });
       const entry = await validateOrderTemplate(req, res, orderProfile);
       if (entry) {
+        quotaTemplate = entry.name;
         const defaultProfile = selectedProfileConfig({});
         const templateProfile = String(entry.template.config_profile || entry.template.profile || defaultProfile.profile || defaultProfile.config_profile || '').trim();
         const requestedProfile = String(req.body.profile || req.body.config_profile || '').trim();
@@ -222,6 +231,20 @@ function registerOperationRoutes(app, {
         }
         data = orderDataFromTemplate(req.body, entry, selectedProfileConfig(profile ? { profile, config_profile: profile } : {}), authUser.email);
       } else return;
+    }
+    if ((isOrderRequest || isEnrollRequest) && enrollmentInstanceLimit) {
+      const config = selectedProfileConfig({ profile: orderProfile, config_profile: orderProfile });
+      try {
+        const maximum = enrollmentInstanceLimit.limit(config);
+        if (maximum !== null) {
+          if ([true, 'true', 'on'].includes(data.all_hosts)) return res.status(400).json({ code: 'enrollment_limit_all_hosts_unsupported', detail: 'Creating on all hosts is unavailable when an enrollment instance limit is set.' });
+          req.releaseEnrollmentInstanceLimit = enrollmentInstanceLimit.acquire(config, orderProfile, quotaTemplate);
+          const used = await enrollmentInstanceLimit.count(config, quotaTemplate);
+          if (used >= maximum) return res.status(429).json({ code: 'enrollment_instance_limit_reached', detail: 'The instance limit for this enrollment has been reached.', max_instances: maximum, used_instances: used });
+        }
+      } catch (error) {
+        return res.status(error.status === 409 ? 409 : 503).json({ code: 'enrollment_instance_limit_unavailable', detail: error.status === 409 ? error.message : 'Unable to verify the instance limit for this enrollment.' });
+      }
     }
     const usage = await currentUsage(req, orderProfile);
     if (isEnrollRequest && !(canCreatePublicImage?.(req) || isAdminAllowed?.(req))) {
@@ -265,14 +288,18 @@ function registerOperationRoutes(app, {
         if (waitForRequest(data)) {
           try {
             req.paymentGuardStarted = true;
+            req.enrollmentInstanceLimitStarted = true;
             const ready = await createInstance(req, data, operationContext);
+            if (ready) req.enrollmentInstanceLimitConfirmed = true;
             if (!ready && req.paymentGuardNoContainer) req.paymentGuardStarted = false;
+            if (!ready && req.paymentGuardNoContainer) req.enrollmentInstanceLimitStarted = false;
             if (ready && req.releasePaymentGuard) {
               try { req.paymentGuardConfirmed = await paymentInventory.hasObservedInstance([req.paymentIdentity.email], data.instance || data.dns_name); } catch { /* Keep lock if inventory is uncertain. */ }
             }
             return res.status(ready ? 200 : 422).json({ status: ready ? "finished" : "failed" });
           } catch (error) {
             if (req.paymentGuardNoContainer) req.paymentGuardStarted = false;
+            if (req.paymentGuardNoContainer) req.enrollmentInstanceLimitStarted = false;
             isEnrollRequest && updateEnrollmentInstanceStatus(req, orderProfile, data.template_name || data.order_template || data.instance || "", "failed");
             logLine(`ERROR : ${error.message || "operation failed"} payload=${JSON.stringify(error.payload || {}).slice(0, 240)}`);
             return res.status(error.statusCode || 502).json({ detail: error.message || "operation failed", payload: error.payload });
@@ -280,20 +307,26 @@ function registerOperationRoutes(app, {
         }
 
         req.paymentGuardDeferred = Boolean(req.releasePaymentGuard);
+        req.enrollmentInstanceLimitDeferred = Boolean(req.releaseEnrollmentInstanceLimit);
         asyncOperation(res, async () => {
           req.paymentGuardStarted = true;
+          req.enrollmentInstanceLimitStarted = true;
           try {
             const ready = await createInstance(req, data, operationContext);
+            if (ready) req.enrollmentInstanceLimitConfirmed = true;
             if (!ready && req.paymentGuardNoContainer) req.paymentGuardStarted = false;
+            if (!ready && req.paymentGuardNoContainer) req.enrollmentInstanceLimitStarted = false;
             if (ready && req.releasePaymentGuard) {
               try { req.paymentGuardConfirmed = await paymentInventory.hasObservedInstance([req.paymentIdentity.email], data.instance || data.dns_name); } catch { /* Keep lock if inventory is uncertain. */ }
             }
           } catch (error) {
             if (req.paymentGuardNoContainer) req.paymentGuardStarted = false;
+            if (req.paymentGuardNoContainer) req.enrollmentInstanceLimitStarted = false;
             isEnrollRequest && updateEnrollmentInstanceStatus(req, orderProfile, data.template_name || data.order_template || data.instance || "", "failed");
             throw error;
           } finally {
             if (req.releasePaymentGuard && (!req.paymentGuardStarted || req.paymentGuardConfirmed)) await req.releasePaymentGuard();
+            if (req.releaseEnrollmentInstanceLimit && (!req.enrollmentInstanceLimitStarted || req.enrollmentInstanceLimitConfirmed)) req.releaseEnrollmentInstanceLimit();
           }
         });
       };
@@ -318,6 +351,7 @@ function registerOperationRoutes(app, {
     try { return await createHandler(req, res); }
     finally {
       if (req.releasePaymentGuard && !req.paymentGuardDeferred && (!req.paymentGuardStarted || req.paymentGuardConfirmed)) await req.releasePaymentGuard();
+      if (req.releaseEnrollmentInstanceLimit && !req.enrollmentInstanceLimitDeferred && (!req.enrollmentInstanceLimitStarted || req.enrollmentInstanceLimitConfirmed)) req.releaseEnrollmentInstanceLimit();
     }
   }
 

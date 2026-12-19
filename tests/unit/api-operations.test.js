@@ -97,6 +97,53 @@ test("create blocks public enrollment but allows orders when disabled for non-ad
 });
 
 describe("api operation routes", () => {
+  test('shared enrollment limit blocks orders across buyers and releases the lock', async () => {
+    const release = vi.fn();
+    const enrollmentInstanceLimit = { limit: () => 5, acquire: vi.fn(() => release), count: vi.fn().mockResolvedValue(5) };
+    const createInstance = vi.fn();
+    const { routes } = createRoutes({ enrollmentInstanceLimit, createInstance });
+    const res = mockResponse();
+    await routes['/create']({ body: { wait: 'true', order_request: 'true', order_template: 'demo', profile: 'prod' } }, res);
+    expect(res.statusCode).toBe(429);
+    expect(res.body).toMatchObject({ code: 'enrollment_instance_limit_reached', max_instances: 5, used_instances: 5 });
+    expect(createInstance).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  test('shared enrollment limit fails closed when inventory is unavailable', async () => {
+    const release = vi.fn();
+    const enrollmentInstanceLimit = { limit: () => 5, acquire: () => release, count: vi.fn().mockRejectedValue(new Error('offline')) };
+    const { routes } = createRoutes({ enrollmentInstanceLimit });
+    const res = mockResponse();
+    await routes['/create']({ body: { order_request: 'true', order_template: 'demo', profile: 'prod' } }, res);
+    expect(res.statusCode).toBe(503);
+    expect(res.body.code).toBe('enrollment_instance_limit_unavailable');
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  test('shared limit remains locked while an asynchronous creation is pending', async () => {
+    const release = vi.fn();
+    let finish;
+    const createInstance = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+    const enrollmentInstanceLimit = { limit: () => 5, acquire: () => release, count: vi.fn().mockResolvedValue(4) };
+    const { routes, asyncOperations } = createRoutes({ enrollmentInstanceLimit, createInstance });
+    const res = mockResponse();
+    await routes['/create']({ body: { order_request: 'true', order_template: 'demo', profile: 'prod' } }, res);
+    expect(res.statusCode).toBe(202);
+    expect(release).not.toHaveBeenCalled();
+    finish(true);
+    await asyncOperations.at(-1);
+    expect(release).toHaveBeenCalledOnce();
+  });
+  test('enrollment uses trusted profile resource limits instead of request values', async () => {
+    const createInstance = vi.fn().mockResolvedValue(true);
+    const selectedProfileConfig = (body) => ({ ...body, profile: body.profile || 'prod', profiles: { prod: { saashup_visible: true } }, netbox: 'https://paashup.test', token: 'token', cpu_limit: body.enroll_request ? body.cpu_limit : 0.25, memory_limit: body.enroll_request ? body.memory_limit : 268435456 });
+    const { routes } = createRoutes({ createInstance, selectedProfileConfig });
+    const res = mockResponse();
+    await routes['/create']({ body: { wait: 'true', enroll_request: 'true', profile: 'prod', template_name: 'tile', cpu_limit: 4, memory_limit: 0 } }, res);
+    expect(res.statusCode).toBe(200);
+    expect(createInstance.mock.calls[0][1]).toMatchObject({ cpu_limit: 0.25, memory_limit: 268435456 });
+  });
   test('waited recreation reports completion, incomplete work and errors', async () => {
     const recreateContainers = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('pull failed'));
     const { routes } = createRoutes({ recreateContainers, waitForRequest: (data) => data.wait === true });

@@ -123,6 +123,9 @@ function publicConfigForResponse(config, selectedProfileConfig, parseProfiles, p
     "domain",
     "tag",
     "enrollment_limit",
+    "enrollment_instance_limit",
+    "cpu_limit",
+    "memory_limit",
     "max_instances",
     "owner_env_var",
     "cloudflare_filter",
@@ -700,6 +703,23 @@ function registerConfigRoutes(app, {
     }
     const selectedInputProfile = plainObject(parsedProfiles[profileName]);
     const existingProfile = plainObject(storedProfiles[profileName]);
+    if (profileName) {
+      const isExisting = Object.prototype.hasOwnProperty.call(storedProfiles, profileName);
+      const instanceLimit = selectedInputProfile.enrollment_instance_limit === undefined
+        ? (existingProfile.enrollment_instance_limit ?? (isExisting ? null : 5))
+        : selectedInputProfile.enrollment_instance_limit;
+      if (instanceLimit === null || instanceLimit === '') selectedInputProfile.enrollment_instance_limit = null;
+      else if (!Number.isSafeInteger(Number(instanceLimit)) || Number(instanceLimit) < 0) return res.status(400).json({ detail: 'Invalid instance limit per enrollment.' });
+      else selectedInputProfile.enrollment_instance_limit = Number(instanceLimit);
+      for (const [key, choices, defaultValue] of [
+        ['cpu_limit', [0, 0.25, 0.5, 1, 1.5, 2, 4], 0.25],
+        ['memory_limit', [0, 134217728, 268435456, 536870912, 1073741824, 2147483648, 4294967296], 268435456],
+      ]) {
+        const value = Number(selectedInputProfile[key] ?? existingProfile[key] ?? (isExisting ? 0 : defaultValue));
+        if (!choices.includes(value)) return res.status(400).json({ detail: `Invalid ${key} preset.` });
+        selectedInputProfile[key] = value;
+      }
+    }
     const secretValue = (key) => {
       const values = [input[key], selectedInputProfile[key], existingProfile[key], existingConfig[key]];
       return values.find((value) => String(value || "").trim()) || "";

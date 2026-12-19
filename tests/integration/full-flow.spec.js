@@ -27,6 +27,7 @@ const profile = process.env.INTEGRATION_PROFILE || "integration";
 const appPaashupUrl = process.env.INTEGRATION_APP_PAASHUP_URL || process.env.INTEGRATION_NETBOX_URL || "http://integration-paashup:8000";
 const paashupToken = process.env.INTEGRATION_PAASHUP_TOKEN || process.env.INTEGRATION_NETBOX_TOKEN || "integration";
 const paashupUrl = process.env.INTEGRATION_PAASHUP_URL || "http://localhost:8001";
+const agentInspectUrl = String(process.env.INTEGRATION_AGENT_INSPECT_URL || `http://127.0.0.1:${process.env.INTEGRATION_AGENT_PORT || '1881'}`).replace(/\/+$/, '');
 const integrationAppUrl = process.env.INTEGRATION_APP_URL || "http://127.0.0.1:3000";
 const imageName = process.env.INTEGRATION_IMAGE || "nginx";
 const imageVersion = process.env.INTEGRATION_IMAGE_VERSION || "1.30.8";
@@ -929,6 +930,18 @@ async function netBoxContainersByInstance(request, instance) {
   });
 }
 
+async function expectDockerResourceLimits(request, instance) {
+  await expect.poll(async () => {
+    const response = await request.get(`${agentInspectUrl}/api/containers`, {
+      headers: { Authorization: `Basic ${Buffer.from('admin:saashup').toString('base64')}` },
+    });
+    await expectOk(response, 'inspect agent containers');
+    const containers = await response.json();
+    const container = containers.find((item) => String(item.Name || '').replace(/^\//, '') === instanceShort(instance));
+    return container ? { cpu: container.HostConfig?.NanoCpus, memory: container.HostConfig?.Memory } : null;
+  }, { timeout: 45_000, intervals: [2_000], message: `Docker limits for ${instance}` }).toEqual({ cpu: 250000000, memory: 268435456 });
+}
+
 async function netBoxContainersForTemplate(request, templateName, ownerEmail = "") {
   const response = await request.get(`${paashupUrl}/api/plugins/docker/containers/`, {
     params: { limit: 1000 },
@@ -1118,6 +1131,7 @@ test("enrolls an image, creates an instance from it", async ({ request }) => {
   test.slow();
   clearSmtpMessages();
   await expectAppAndPaaShupReady(request);
+  await saveIntegrationConfig(request, { cpu_limit: 0.25, memory_limit: 268435456, enrollment_instance_limit: 2 });
 
   const defaultUserRequest = await createUserRequestContext(defaultUserHeaders);
   const otherUserRequest = await createUserRequestContext(otherUserHeaders);
@@ -1147,6 +1161,7 @@ test("enrolls an image, creates an instance from it", async ({ request }) => {
       await expectOk(enrollResponse, "enroll image create");
       await expect(await enrollResponse.json()).toMatchObject({ status: "finished" });
       resolvedTemplateInstanceName = flow.templateInstanceName;
+      await expectDockerResourceLimits(request, flow.templateInstanceName);
 
       if (keycloakRealmId) {
         expect(await appLogText(defaultUserRequest)).toContain(`redirect urls registered for https://${flow.templateInstanceName}`);
@@ -1213,6 +1228,7 @@ test("enrolls an image, creates an instance from it", async ({ request }) => {
     }));
     await expectOk(orderResponse, "order instance create");
     await expect(await orderResponse.json()).toMatchObject({ status: "finished" });
+    await expectDockerResourceLimits(request, flow.orderInstanceName);
     await expect.poll(async () => {
       const containers = await netBoxContainersByInstance(request, flow.orderInstanceName);
       return containers.some((container) => (container.mounts || []).some((mount) =>
@@ -1226,6 +1242,13 @@ test("enrolls an image, creates an instance from it", async ({ request }) => {
     }));
     await expectOk(orderResponseOtherUser, "order instance create (other user)");
     await expect(await orderResponseOtherUser.json()).toMatchObject({ status: "finished" });
+
+    const sharedLimit = await postForm(defaultUserRequest, '/create', createFields(`${flow.orderInstance}-overflow`, {
+      order_request: 'true', order_template: resolvedTemplateName, template_name: resolvedTemplateName,
+    }));
+    expect(sharedLimit.status()).toBe(429);
+    expect(await sharedLimit.json()).toMatchObject({ code: 'enrollment_instance_limit_reached', max_instances: 2, used_instances: 2 });
+    await saveIntegrationConfig(request, { cpu_limit: 0.25, memory_limit: 268435456, enrollment_instance_limit: 5 });
 
     const orderResponseOtherUserSecond = await postForm(otherUserRequest, "/create", createFields(flow.orderInstanceOtherUser, {
       order_request: "true",

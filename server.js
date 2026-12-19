@@ -1317,12 +1317,14 @@ registerUsersRoutes(app, {
   setUserLimit,
 });
 
+const enrollmentInstanceLimit = require('./lib/enrollment-instance-limit').createEnrollmentInstanceLimit({ dataPath, PaaShupClient, hostIdQuery, labelMapFromContainer, templateLabelValue });
 const {
   currentUsage,
   hasMounts,
   orderDataFromTemplate,
   validateOrderTemplate,
 } = createOrderHelpers({
+  enrollmentInstanceLimit,
   authUserFromRequest,
   containerEnvValue,
   hostIdQuery,
@@ -1529,6 +1531,8 @@ const { createInstance } = createCreateHelpers({
 });
 
 const { guardedCreate } = registerOperationRoutes(app, {
+  enrollmentInstanceLimit,
+  templateNameFromEnrollmentData,
   paymentGuard,
   paymentInventory,
   stripeConfigured: () => stripeSettings.status().configured,

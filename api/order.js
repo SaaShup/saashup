@@ -1,6 +1,7 @@
 const { creationProgressFor } = require("../lib/creation-progress");
 
 function createOrderHelpers({
+  enrollmentInstanceLimit,
   authUserFromRequest,
   containerEnvValue,
   hostIdQuery,
@@ -91,14 +92,23 @@ function createOrderHelpers({
       : maxInstancesValue(template.max_instances ?? 1);
     const visibleInstances = await orderInstancesForUser(req, profile, requestedTemplate);
     const used = visibleInstances.length;
+    let shared = {};
+    if (requestedTemplate && enrollmentInstanceLimit) {
+      const maximum = enrollmentInstanceLimit.limit(selectedProfileConfig({ profile, config_profile: profile }));
+      if (maximum !== null) {
+        const total = await enrollmentInstanceLimit.count(selectedProfileConfig({ profile, config_profile: profile }), requestedTemplate);
+        shared = { enrollment_max: maximum, enrollment_used: total, enrollment_remaining: Math.max(0, maximum - total), enrollment_reached: total >= maximum };
+      }
+    }
     return {
       profile,
       template: requestedTemplate,
       used,
       total_used: visibleInstances.length || used,
       max,
-      remaining: Math.max(0, max - used),
-      reached: used >= max,
+      remaining: Math.min(Math.max(0, max - used), shared.enrollment_remaining ?? Infinity),
+      reached: used >= max || shared.enrollment_reached === true,
+      ...shared,
       instances: visibleInstances,
     };
   }
@@ -222,7 +232,9 @@ function registerOrderRoutes(app, {
   currentUsage,
 }) {
   app.get("/order/limit", async (req, res) => {
-    const usage = await currentUsage(req, req.query.profile || req.query.config_profile || "");
+    let usage;
+    try { usage = await currentUsage(req, req.query.profile || req.query.config_profile || ""); }
+    catch { return res.status(503).json({ code: 'enrollment_instance_limit_unavailable', detail: 'Unable to verify the instance limit for this enrollment.' }); }
     usage.instances = (usage.instances || []).map((item) => {
       const progress = creationProgressFor(item.dns_name || item.instance);
       return progress ? { ...item, progress } : item;
