@@ -132,7 +132,18 @@ test("enroll page imports docker run and submits creation", async ({ page }) => 
     "-v guide-data:/app/data saashup/guide:v1.2.3",
   ].join(" "));
   await expect(page.locator("#submitBtn")).toBeEnabled();
-  await page.getByLabel("Buyer-facing names").fill("Guide, city guide, audio guide");
+  await expect(page.locator("#notif")).toBeVisible();
+  for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    const panels = await Promise.all(["#notif", "#enrollInstances", "#instanceForm"].map(selector => page.locator(selector).boundingBox()));
+    expect(panels.every(Boolean)).toBe(true);
+    expect(Math.abs(panels[0].width - panels[1].width)).toBeLessThan(1);
+    expect(Math.abs(panels[1].width - panels[2].width)).toBeLessThan(1);
+    expect(Math.abs(panels[0].x - panels[2].x)).toBeLessThan(1);
+  }
+  await expect(page.locator("#notif")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect(page.getByLabel("Buyer-facing names")).toHaveCount(0);
   await page.locator("#submitBtn").click();
   await expect(page.locator("#submitBtn")).toBeHidden();
   await expect(page.locator("#instanceForm")).toBeHidden();
@@ -151,8 +162,6 @@ test("enroll page imports docker run and submits creation", async ({ page }) => 
   await expect(page.locator("#orderProgressLabel")).toHaveText("Step 3/5 — Creating container");
   await expect(page.locator("#instanceForm")).toBeHidden();
   enrollmentReady = true;
-  expect(new URLSearchParams(createBody).get("display_name")).toBe("Guide");
-  expect(new URLSearchParams(createBody).get("aliases")).toBe("city guide,audio guide");
   expect(createBody).toContain("version=v1.2.3");
   expect(createBody).toContain("instance=guide-app");
   expect(createBody).toContain("dns_name=guide-app.example.com");

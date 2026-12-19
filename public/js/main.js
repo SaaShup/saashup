@@ -7216,10 +7216,6 @@ async function submitAction(config, submitter) {
     body.set("order_template", orderTemplateName);
   }
   if (isEnrollPage) {
-    const buyerNames = String(body.get("buyer_names") || "").split(",").map(value => value.trim()).filter(Boolean);
-    body.delete("buyer_names");
-    body.set("display_name", buyerNames[0] || "");
-    body.set("aliases", buyerNames.slice(1).join(","));
     body.set("enroll_request", "true");
     const versionCheck = enrollImageVersionAllowed(body.get("image"), body.get("version"));
     if (!versionCheck.ok) {
