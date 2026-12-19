@@ -75,6 +75,23 @@ test('makes the assistant enrollment link clickable and restores it from history
   await expect(page.locator('.message.assistant').last().getByRole('link', { name: 'My images / Enroll' })).toHaveAttribute('href', '/enroll');
 });
 
+test('renders bold assistant text safely and restores it from history', async ({ page }) => {
+  await mockAssistant(page);
+  await page.route('**/assistant/ai/config', route => route.fulfill({ json: { enabled: true, provider: 'openai' } }));
+  await page.route('**/assistant/ai/chat', route => route.fulfill({ contentType: 'text/plain', body: 'Choose **guide** or **[My images](/enroll)**. **<img src=x onerror=alert(1)>** Unclosed **text' }));
+  await page.goto('/assistant');
+  await expect(page.getByLabel('Message')).toBeEnabled();
+  await send(page, 'What can I install?');
+  const reply = page.locator('.message.assistant').last();
+  await expect(reply.locator('strong')).toHaveCount(3);
+  await expect(reply.locator('strong').first()).toHaveText('guide');
+  await expect(reply.locator('strong').nth(1).getByRole('link', { name: 'My images' })).toHaveAttribute('href', '/enroll');
+  await expect(reply.locator('img')).toHaveCount(0);
+  await expect(reply).toContainText('Unclosed **text');
+  await page.reload();
+  await expect(page.locator('.message.assistant').last().locator('strong').first()).toHaveText('guide');
+});
+
 test('uses the configured AI assistant and sends prior conversation on follow-up', async ({ page }) => {
   const toolCalls = await mockAssistant(page);
   const messages = [];

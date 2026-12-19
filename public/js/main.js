@@ -3333,9 +3333,9 @@ function setNotice(message, type = "info", autoClear = true) {
     notif.style.borderColor = "#fecaca";
     notif.style.color = "#991b1b";
   } else {
-    notif.style.backgroundColor = "#e0f2fe";
-    notif.style.borderColor = "#bae6fd";
-    notif.style.color = "#075985";
+    notif.style.backgroundColor = isEnrollPage ? "var(--panel)" : "#e0f2fe";
+    notif.style.borderColor = isEnrollPage ? "var(--border)" : "#bae6fd";
+    notif.style.color = isEnrollPage ? "var(--text)" : "#075985";
   }
 
   if (noticeTimeout) clearTimeout(noticeTimeout);
