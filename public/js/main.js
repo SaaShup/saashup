@@ -6845,6 +6845,8 @@ async function deleteConfig() {
     applyProfileToFields(currentConfigProfile);
     setNotice(`Config "${profileLabel(profile)}" deleted (${response.status})`, "success");
   } catch {
+    forgetDeletedProfile(profile);
+    await loadSavedConfig();
     setNotice("Config delete failed", "error");
   }
 }

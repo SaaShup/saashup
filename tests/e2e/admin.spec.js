@@ -817,6 +817,24 @@ test("delete config removes the profile and keeps it gone after reload", async (
   await expect(page.locator("#config_profile option")).toHaveText("No config saved");
 });
 
+test("failed profile deletion restores the profile and clears the pending deletion", async ({ page }) => {
+  const profiles = {
+    production: { netbox: "https://netbox.example.com", tag: "production" },
+    shared: { netbox: "https://netbox.example.com", tag: "shared" },
+  };
+  await page.addInitScript((profiles) => {
+    localStorage.setItem("config_profiles", JSON.stringify(profiles));
+    localStorage.setItem("current_config_profile", "production");
+  }, profiles);
+  await page.route("**/webhook?**", (route) => route.fulfill({ status: 409, json: { detail: "The shared storage profile must be preserved." } }));
+  await openAdmin(page, { profile: "production", netbox: "https://netbox.example.com", profiles: JSON.stringify(profiles) });
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.locator("#deleteConfigBtn").click();
+  await expect(page.locator("#notif")).toContainText("Config delete failed");
+  await expect(page.locator('#config_profile option[value="production"]')).toHaveCount(1);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("deleted_config_profiles") || "[]"))).not.toContain("production");
+});
+
 test("saving config refreshes templates for that profile", async ({ page }) => {
   const templateProfiles = [];
   let savedConfig;
