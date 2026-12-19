@@ -2396,7 +2396,7 @@ describe("server routes", () => {
     expect(contextWrites[1].body.data.saashup_owner).toBeUndefined();
   });
 
-  test("templates route merges workflows across visible profiles", async () => {
+  test("administrator templates route includes hidden profiles", async () => {
     const { dataPath, request } = await loadAuthenticatedServer();
     writeState(dataPath, {
       config: {
@@ -2421,12 +2421,37 @@ describe("server routes", () => {
       .query({ include_workflows: "true" })
       .expect(200)
       .expect((res) => {
-        expect(res.body.profiles).toEqual(["alpha", "beta"]);
+        expect(res.body.profiles).toEqual(["alpha", "beta", "hidden"]);
         expect(res.body.workflows.deploy).toMatchObject({
           config_profile: "alpha",
           steps: [{ template: "Tile" }],
         });
       });
+    await request.get("/templates")
+      .query({ include_workflows: "true", enroll: "true" })
+      .expect(200)
+      .expect((res) => expect(res.body.profiles).toEqual(["alpha", "beta"]));
+  });
+
+  test("hidden profile templates are available to administrators without appearing in buyer listings", async () => {
+    const { dataPath, fetchMock, request, asUser } = await loadAuthenticatedServer();
+    const state = multiProfileState();
+    state.config.profiles.upgrade = { netbox: multiProfilePaaShupUrl, token: "secret", tag: "upgrade", saashup_visible: false };
+    writeState(dataPath, state);
+    setupMultiProfilePaaShup(fetchMock, { contexts: [
+      catalogContext(1, "alpha", { app: { image: "example/app" } }),
+      catalogContext(2, "upgrade", { service: { image: "example/service", registry_webhook_secret: "secret" } }),
+    ] });
+    const admin = await request.get("/templates").query({ include_workflows: "true" }).expect(200);
+    expect(admin.body.templates).toHaveProperty("service");
+    expect(admin.body.templates.service.config_profile).toBe("upgrade");
+    const buyer = await asUser("customer@example.com");
+    const publicListing = await buyer.get("/templates").expect(200);
+    expect(publicListing.body).toHaveProperty("app");
+    expect(publicListing.body).not.toHaveProperty("service");
+    await request.post("/templates").query({ profile: "alpha", include_workflows: "true" })
+      .send({ templates: admin.body.templates, workflows: admin.body.workflows }).expect(200);
+    expect(catalogWritesByProfile(fetchMock).upgrade.saashup_templates).toHaveProperty("service");
   });
 
   test("templates save writes each visible profile's entries into its own config context", async () => {
