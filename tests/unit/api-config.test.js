@@ -917,6 +917,28 @@ describe("api config helpers", () => {
       });
   });
 
+  test("administrator template listings include hidden profiles without including them in buyer enrollment", async () => {
+    const dependencies = {
+      readState: () => ({ config: { profile: "public", profiles: JSON.stringify({ public: {}, upgrade: {} }) } }),
+      templatesForRequest: vi.fn(),
+      templatesForVisibleProfiles: vi.fn(async (_req, options) => options.includeHidden
+        ? { service: { config_profile: "upgrade" } }
+        : { app: { config_profile: "public" } }),
+      workflowsForRequest: vi.fn(),
+      workflowsForVisibleProfiles: vi.fn(async (_req, options) => options.includeHidden ? { internal: {} } : {}),
+      visibleProfileNames: () => ["public"],
+    };
+    const admin = await configHelpers.templatesResponseForRequest({ query: { include_workflows: "true" } }, { ...dependencies, includeHidden: true });
+    expect(admin.profiles).toEqual(["public", "upgrade"]);
+    expect(admin.templates).toHaveProperty("service");
+    expect(admin.workflows).toHaveProperty("internal");
+    const buyer = await configHelpers.templatesResponseForRequest({ query: { include_workflows: "true" } }, dependencies);
+    expect(buyer.profiles).toEqual(["public"]);
+    expect(buyer.templates).not.toHaveProperty("service");
+    const enrollment = await configHelpers.templatesResponseForRequest({ query: { enroll: "true" } }, { ...dependencies, includeHidden: true });
+    expect(enrollment).not.toHaveProperty("service");
+  });
+
   test("workflowsForVisibleTemplates filters steps based on visible templates", () => {
     const workflows = {
       prod: { steps: [{ template: "nginx" }, { template: "missing" }, "simple" ] },

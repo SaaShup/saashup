@@ -182,6 +182,10 @@ function visibleProfileNames() {
     .sort((a, b) => a.localeCompare(b));
 }
 
+function configuredProfileNames() {
+  return Object.keys(parseProfiles(plainObject(readState().config).profiles)).sort((a, b) => a.localeCompare(b));
+}
+
 function labelMapFromContainer(container) {
   const labels = plainObject(container?.labels);
   const entries = Array.isArray(container?.labels)
@@ -516,7 +520,7 @@ async function templatesForRequest(req, profile = "", options = {}) {
 
 async function templatesForVisibleProfiles(req, options = {}) {
   const merged = new Map();
-  for (const profile of visibleProfileNames()) {
+  for (const profile of (options.includeHidden ? configuredProfileNames() : visibleProfileNames())) {
     const templates = await templatesForRequest(req, profile, options);
     Object.entries(templates).forEach(([name, template]) => {
       const key = name.toLowerCase();
@@ -557,9 +561,9 @@ async function workflowsForRequest(req, profile = "") {
   return Object.fromEntries([...merged.values()].map(({ name, workflow }) => [name, workflow]));
 }
 
-async function workflowsForVisibleProfiles(req) {
+async function workflowsForVisibleProfiles(req, options = {}) {
   const merged = new Map();
-  for (const profile of visibleProfileNames()) {
+  for (const profile of (options.includeHidden ? configuredProfileNames() : visibleProfileNames())) {
     const workflows = await workflowsForRequest(req, profile);
     Object.entries(workflows).forEach(([name, workflow]) => {
       const key = name.toLowerCase();

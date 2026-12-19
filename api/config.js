@@ -1,4 +1,5 @@
 const { templateNames, validTemplateNames } = require('../lib/template-names');
+const { parseProfiles: parseStoredProfiles } = require('../lib/state');
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
@@ -322,14 +323,16 @@ async function templatesWithWorkflowsResponse({
   workflowsForRequest,
   workflowsForVisibleProfiles,
   visibleProfileNames,
+  profileNames,
+  includeHidden,
 }) {
   const workflows = requestedProfile
     ? await workflowsForRequest(req, profile)
-    : await workflowsForVisibleProfiles(req);
+    : await workflowsForVisibleProfiles(req, { includeHidden });
   return {
     templates,
     workflows: ownerOnly ? workflowsForVisibleTemplates(workflows, templates) : workflows,
-    profiles: requestedProfile ? [requestedProfile] : visibleProfileNames(),
+    profiles: requestedProfile ? [requestedProfile] : (profileNames || visibleProfileNames()),
   };
 }
 
@@ -341,14 +344,16 @@ async function templatesResponseForRequest(req, {
   workflowsForVisibleProfiles,
   visibleProfileNames,
   allowWorkflows = true,
+  includeHidden = false,
 }) {
   const state = readState();
   const requestedProfile = req.query.profile || req.query.config_profile || "";
   const profile = requestedProfile || state.config?.profile || state.config?.config_profile || "";
   const ownerOnly = req.query.owner_only === "true" || req.query.enroll === "true";
+  includeHidden = includeHidden && !ownerOnly;
   const templates = requestedProfile
     ? await templatesForRequest(req, requestedProfile, { ownerOnly })
-    : await templatesForVisibleProfiles(req, { ownerOnly });
+    : await templatesForVisibleProfiles(req, { ownerOnly, includeHidden });
 
   const responseBuilder = {
     false: templatesOnlyResponse,
@@ -363,6 +368,8 @@ async function templatesResponseForRequest(req, {
     workflowsForRequest,
     workflowsForVisibleProfiles,
     visibleProfileNames,
+    profileNames: includeHidden ? Object.keys(parseStoredProfiles(state.config?.profiles)).sort() : undefined,
+    includeHidden,
   });
 }
 
@@ -789,6 +796,7 @@ function registerConfigRoutes(app, {
       workflowsForVisibleProfiles,
       visibleProfileNames,
       allowWorkflows: admin,
+      includeHidden: admin,
     });
     if (admin) return res.json(result);
     // Profile identifiers let the order page select the right catalog without
@@ -815,9 +823,9 @@ function registerConfigRoutes(app, {
     if (Object.values(templates).some((template) => !validTemplateNames(template))) return res.status(400).json({ detail: "Invalid buyer-facing name or aliases." });
     const templatesByProfile = catalogEntriesByProfile(templates, profile, plainObject);
     const workflowsByProfile = catalogEntriesByProfile(workflows, profile, plainObject);
-    const visibleProfiles = visibleProfileNames();
+    const configuredProfiles = Object.keys(parseProfiles(plainObject(state.config).profiles));
     try {
-      const existingTemplates = visibleProfiles.length > 1 ? await templatesForVisibleProfiles(req) : {};
+      const existingTemplates = configuredProfiles.length > 1 ? await templatesForVisibleProfiles(req, { includeHidden: true }) : {};
       const conflict = templateNameConflict(templatesByProfile, catalogEntriesByProfile(existingTemplates, profile, plainObject));
       if (conflict) {
         res.status(409).json({
@@ -833,7 +841,7 @@ function registerConfigRoutes(app, {
         ...Object.keys(templatesByProfile),
         ...Object.keys(workflowsByProfile),
         ...Object.values(existingTemplates).map((template) => String(plainObject(template).config_profile || "")),
-      ])].filter((name) => name !== String(profile) && visibleProfiles.includes(name));
+      ])].filter((name) => name !== String(profile) && configuredProfiles.includes(name));
 
       const syncResult = await syncTemplatesToPaaShupConfigContext(req, profile, templatesByProfile[profile] || {}, workflowsByProfile[profile] || {});
       for (const otherProfile of otherProfiles) {
