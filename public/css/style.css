@@ -1397,15 +1397,15 @@ body.enroll-page .order-instances.hidden {
 }
 
 body.order-page .order-status.success {
-  color: #166534;
-  background: #dcfce7;
-  border: 1px solid #bbf7d0;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
 }
 
 body.order-page .order-status.error {
-  color: #991b1b;
-  background: #fee2e2;
-  border: 1px solid #fecaca;
+  color: var(--danger);
+  background: var(--panel);
+  border: 1px solid var(--border);
 }
 
 body.order-page .order-question {

@@ -304,6 +304,21 @@ test('updating an owned enrollment template updates matching workflow steps', as
   const missing = mockResponse(); await routes['PUT /enroll/template/:name']({ query: { profile: 'other' }, params: { name: 'app' }, body: { version: 'v3' } }, missing); expect(missing.statusCode).toBe(404);
 });
 
+test('rejects invalid buyer-facing names in template updates before saving', async () => {
+  const save = vi.fn();
+  const { routes } = createRoutes({
+    authorization: { email: () => 'owner@example.test', isAdmin: () => false },
+    syncTemplatesToPaaShupConfigContext: save,
+  });
+  for (const body of [{ display_name: 'x'.repeat(121) }, { aliases: [''] }, { aliases: 'not-an-array' }]) {
+    const res = mockResponse();
+    await routes['PUT /enroll/template/:name']({ query: { profile: 'prod' }, params: { name: 'app' }, body }, res);
+    expect(res.statusCode).toBe(400);
+    expect(res.body.detail).toBe('Invalid buyer-facing name or aliases.');
+  }
+  expect(save).not.toHaveBeenCalled();
+});
+
 test('updating an enrollment template rejects unverified and non-owner callers', async () => {
   const anonymous = createRoutes({ authorization: { email: () => '', isAdmin: () => false } });
   const rejected = mockResponse(); await anonymous.routes['PUT /enroll/template/:name']({ query: {}, params: { name: 'app' }, body: {} }, rejected); expect(rejected.statusCode).toBe(403);
@@ -1019,12 +1034,13 @@ describe("api config routes", () => {
   test('buyers receive friendly names and aliases without private template data', async () => {
     const { routes } = createRoutes({
       authorization: { isProtectedAdmin: () => false },
-      templatesForRequest: async () => ({ Guide: { image: 'registry:5000/curioo/city-guide:v1', display_name: 'Guide', aliases: ['audio guide', 'city guide'], env: ['private'] }, Tiles: { image: 'curioo/tile-server:v1' } }),
+      templatesForRequest: async () => ({ Guide: { image: 'registry:5000/curioo/city-guide:v1', display_name: 'Guide', aliases: ['audio guide', 'city guide'], env: ['private'] }, Tiles: { image: 'curioo/tile-server:v1' }, Disabled: { image: 'hidden:v1', saashup_enabled: false } }),
     });
     const res = mockResponse();
     await routes['GET /templates']({ query: { profile: 'prod' } }, res);
     expect(res.body.Guide).toMatchObject({ display_name: 'Guide', aliases: ['audio guide', 'city guide'] });
     expect(res.body.Tiles).toMatchObject({ display_name: 'tile-server', aliases: [] });
+    expect(res.body.Disabled.saashup_enabled).toBe(false);
     expect(JSON.stringify(res.body)).not.toContain('private');
   });
 

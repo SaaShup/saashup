@@ -797,7 +797,7 @@ function registerConfigRoutes(app, {
       const profile = template?.config_profile || template?.profile || req.query.profile || req.query.config_profile;
       const paymentRequired = selectedProfileConfig({ profile, config_profile: profile }).payment_required === true;
       const price = template?.monthly_price_cents;
-      return [name, { ...templateNames(template), ...(typeof profile === 'string' && profile.trim() ? { config_profile: profile.trim() } : {}), payment_required: paymentRequired, ...(paymentRequired && Number.isSafeInteger(price) && price >= 0 ? { monthly_price_cents: price } : {}) }];
+      return [name, { ...templateNames(template), ...([false, "false", "0", "off", "no", "disabled"].includes(template?.saashup_enabled) ? { saashup_enabled: false } : {}), ...(typeof profile === 'string' && profile.trim() ? { config_profile: profile.trim() } : {}), payment_required: paymentRequired, ...(paymentRequired && Number.isSafeInteger(price) && price >= 0 ? { monthly_price_cents: price } : {}) }];
     }));
     return res.json(includeTemplateWorkflows(req.query) ? { templates: names, workflows: {}, profiles: [] } : names);
   });

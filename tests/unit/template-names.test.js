@@ -10,4 +10,15 @@ describe('buyer-facing template names', () => {
     expect(validTemplateNames({ aliases: [''] })).toBe(false);
     expect(validTemplateNames({ aliases: Array(21).fill('guide') })).toBe(false);
   });
+  it('validates display names and alternative names at their boundaries', () => {
+    expect(validTemplateNames({})).toBe(true);
+    expect(validTemplateNames({ display_name: '', aliases: ['a'.repeat(120)] })).toBe(true);
+    expect(validTemplateNames({ display_name: 'a'.repeat(121) })).toBe(false);
+    expect(validTemplateNames({ display_name: 42 })).toBe(false);
+    expect(validTemplateNames({ aliases: 'guide' })).toBe(false);
+    expect(validTemplateNames({ aliases: [42] })).toBe(false);
+    expect(validTemplateNames({ aliases: ['a'.repeat(121)] })).toBe(false);
+    expect(templateNames({ aliases: [1, '', ' guide '] }).aliases).toEqual(['guide']);
+    expect(templateNames().display_name).toBe('');
+  });
 });

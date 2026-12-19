@@ -55,7 +55,7 @@ describe('model-backed assistant', () => {
     const result = await send('/assistant/ai/chat').set('Cookie', 'session=example').send({ messages: [{ role: 'user', content: 'List my instances' }] }).expect(200);
     expect(result.text).toBe('A streamed answer');
     expect(captured.options.model).toEqual({ provider: 'openai', model: 'test-model' });
-    expect(Object.keys(captured.options.tools)).toEqual(['get_instances', 'get_templates', 'get_version', 'get_session_user', 'propose_restart', 'propose_delete', 'propose_create']);
+    expect(Object.keys(captured.options.tools)).toEqual(['get_instances', 'get_templates', 'get_version', 'get_session_user', 'get_order_limit', 'propose_restart', 'propose_delete', 'propose_create']);
     await captured.options.tools.get_instances.execute({});
     expect(fetchImpl.mock.calls[0][1].headers.cookie).toBe('session=example');
     expect(JSON.parse(fetchImpl.mock.calls[0][1].body).params.name).toBe('get_instances');
@@ -157,14 +157,49 @@ describe('model-backed assistant', () => {
   });
   it('proposes an order with profile and pricing, and permits only one proposal per response', async () => {
     await send('/assistant/ai/chat').send({ messages: [{ role: 'user', content: 'Order an app' }] }).expect(200);
+    fetchImpl.mockResolvedValueOnce({ ok: true, json: async () => ({ result: { content: [{ type: 'text', text: JSON.stringify({ status: 200, body: JSON.stringify([{ name: 'App', profile: 'prod' }]) }) }] } }) });
+    fetchImpl.mockResolvedValueOnce({ ok: true, json: async () => ({ result: { content: [{ type: 'text', text: JSON.stringify({ status: 200, body: JSON.stringify({ reached: false, used: 0, max: 1, remaining: 1 }) }) }] } }) });
     const result = await captured.options.tools.propose_create.execute({ instance: 'demo', template: 'App', profile: 'prod' });
     expect(result).toContain('not been executed');
     expect(await captured.options.tools.propose_restart.execute({ instance: 'other', profile: 'prod' })).toContain('already awaiting');
     const pending = await send('/assistant/ai/pending').send({}).expect(200);
     expect(pending.body.actions[0].description).toContain('Template pricing may apply');
     await send('/assistant/ai/action').send({ id: pending.body.actions[0].id, confirm: true }).expect(200);
-    expect(JSON.parse(fetchImpl.mock.calls[0][1].body).params).toEqual({ name: 'post_create', arguments: { body: { instance: 'demo', order_request: true, order_template: 'App', profile: 'prod' } } });
+    expect(JSON.parse(fetchImpl.mock.calls[2][1].body).params).toEqual({ name: 'post_create', arguments: { body: { instance: 'demo', order_request: true, order_template: 'App', profile: 'prod' } } });
   });
+  it('does not propose invented templates and uses the catalog profile for valid ones', async () => {
+    await send('/assistant/ai/chat').send({ messages: [{ role: 'user', content: 'Create a web server' }] }).expect(200);
+    const catalog = [{ name: 'httpd', display_name: 'httpd', profile: 'integration' }];
+    const response = { ok: true, json: async () => ({ result: { content: [{ type: 'text', text: JSON.stringify({ status: 200, body: JSON.stringify(catalog) }) }] } }) };
+    fetchImpl.mockImplementation(async (_url, options) => {
+      const name = JSON.parse(options.body).params.name;
+      if (name === 'get_templates') return response;
+      return { ok: true, json: async () => ({ result: { content: [{ type: 'text', text: JSON.stringify({ status: 200, body: JSON.stringify({ reached: false, used: 0, max: 1, remaining: 1 }) }) }] } }) };
+    });
+    expect(await captured.options.tools.propose_create.execute({ instance: 'toto', template: 'web server' })).toContain('httpd');
+    expect((await send('/assistant/ai/pending').send({}).expect(200)).body.actions).toEqual([]);
+    expect(await captured.options.tools.propose_create.execute({ instance: 'toto', template: 'httpd' })).toContain('not been executed');
+    const pending = await send('/assistant/ai/pending').send({}).expect(200);
+    expect(pending.body.actions[0].description).toContain('integration');
+  });
+
+  it('does not propose creation when the template limit is reached or cannot be checked', async () => {
+    await send('/assistant/ai/chat').send({ messages: [{ role: 'user', content: 'Create another instance' }] }).expect(200);
+    let reached = true;
+    fetchImpl.mockImplementation(async (_url, options) => {
+      const params = JSON.parse(options.body).params;
+      const body = params.name === 'get_templates' ? [{ name: 'httpd', profile: 'prod' }] : { reached, used: 1, max: 1, remaining: 0 };
+      return { ok: true, json: async () => ({ result: { content: [{ type: 'text', text: JSON.stringify({ status: 200, body: JSON.stringify(body) }) }] } }) };
+    });
+    expect(await captured.options.tools.propose_create.execute({ instance: 'titi', template: 'httpd' })).toContain('limit for template httpd has been reached');
+    expect((await send('/assistant/ai/pending').send({}).expect(200)).body.actions).toEqual([]);
+    const request = JSON.parse(fetchImpl.mock.calls[1][1].body).params;
+    expect(request).toEqual({ name: 'get_order_limit', arguments: { query: { template: 'httpd', profile: 'prod' } } });
+    reached = undefined;
+    expect(await captured.options.tools.propose_create.execute({ instance: 'titi', template: 'httpd' })).toContain('could not be checked');
+    expect((await send('/assistant/ai/pending').send({}).expect(200)).body.actions).toEqual([]);
+  });
+
   it('expires old proposals and validates action inputs', async () => {
     await send('/assistant/ai/action').expect(400);
     await send('/assistant/ai/chat').send({ messages: [{ role: 'user', content: 'Delete an instance' }] }).expect(200);
@@ -190,6 +225,15 @@ describe('model-backed assistant', () => {
     const result = await send('/assistant/ai/action').send({ id: pending.body.actions[0].id, confirm: true }).expect(502);
     expect(result.body.error).toBe(expected);
   });
+  it('returns a safe explanation for known operation errors', async () => {
+    await send('/assistant/ai/chat').send({ messages: [{ role: 'user', content: 'Restart' }] }).expect(200);
+    await captured.options.tools.propose_restart.execute({ instance: 'demo' });
+    const pending = await send('/assistant/ai/pending').send({}).expect(200);
+    fetchImpl.mockResolvedValueOnce({ ok: true, json: async () => ({ result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ status: 404, body: JSON.stringify({ code: 'template_not_found' }) }) }] } }) });
+    const result = await send('/assistant/ai/action').send({ id: pending.body.actions[0].id, confirm: true }).expect(502);
+    expect(result.body.error).toContain('selected template was not found');
+  });
+
   it('handles an MCP network failure and a confirmed completed operation', async () => {
     for (const [fail, status] of [[true, 502], [false, 200]]) {
       await send('/assistant/ai/chat').send({ messages: [{ role: 'user', content: 'Restart' }] }).expect(200);

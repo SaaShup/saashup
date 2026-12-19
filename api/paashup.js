@@ -84,7 +84,8 @@ function registerPaaShupRoutes(app, {
 
   app.get("/registry/lookup", async (req, res) => {
     try {
-      const result = await checkRegistryImageExists(req.query.image || req.query.ref || "");
+      const ref = req.query.image || req.query.ref || "";
+      const result = req.query.include_ports === "true" ? await checkRegistryImageExists(ref, { includePorts: true }) : await checkRegistryImageExists(ref);
       res.json(result);
     } catch (error) {
       res.status(error.statusCode || 502).json({ detail: registryCheckErrorMessage(error) });

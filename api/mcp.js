@@ -8,6 +8,8 @@ const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
 const spec = require('./openapi');
 const { version } = require('../package.json');
+const { assistantErrorMessage } = require('../lib/assistant-errors');
+const { templateNames } = require('../lib/template-names');
 
 // Browser pages, login redirects, static assets and webhook receivers are not MCP operations.
 const excludedTags = new Set(['Pages', 'Registry webhooks', 'Public API']);
@@ -19,7 +21,7 @@ function operations() {
     .map(([method, op]) => ({ path, method, op, name: `${method}_${path.replace(/[{}]/g, '').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '')}` })));
 }
 
-const ownerTools = new Set(['get_version', 'get_session_user', 'get_instances', 'get_templates', 'post_restart', 'post_delete', 'put_enroll_template_name', 'delete_enroll_template_name']);
+const ownerTools = new Set(['get_version', 'get_session_user', 'get_instances', 'get_templates', 'get_order_limit', 'post_restart', 'post_delete', 'put_enroll_template_name', 'delete_enroll_template_name']);
 
 async function mcpToolDocumentation(publisherEnabled, { serverFactory = createMcpServer } = {}) {
   const unavailable = () => { throw new Error('Documentation cannot invoke tools'); };
@@ -188,7 +190,7 @@ function createMcpServer(callApi, { admin = true, allowedTools, sanitizeResult, 
   return server;
 }
 
-const assistantTools = new Set(['get_config', 'get_version', 'get_session_user', 'get_templates', 'get_instances', 'post_create', 'post_restart', 'post_delete', 'put_enroll_template_name', 'delete_enroll_template_name']);
+const assistantTools = new Set(['get_config', 'get_version', 'get_session_user', 'get_templates', 'get_instances', 'get_order_limit', 'post_create', 'post_restart', 'post_delete', 'put_enroll_template_name', 'delete_enroll_template_name']);
 
 // Only send fields needed for display to the browser. API responses can contain
 // container environment variables, registry credentials and other secrets.
@@ -201,7 +203,7 @@ function sanitizeAssistantResult(name, result) {
   let body = {};
   if (name === 'post_restart' && (data?.status === 'finished' || data?.status === 'timeout')) {
     body = { status: data.status, events: Array.isArray(data.events) ? data.events.filter((event) => ['requested', 'ready', 'timeout'].includes(event)).slice(0, 3) : [] };
-  } else if (result.status >= 400) body = { error: 'Request failed.' };
+  } else if (result.status >= 400) body = assistantErrorMessage(data?.code) ? { code: data.code } : { error: 'Request failed.' };
   else if (name === 'get_config') {
     body = { profiles: Object.keys(data?.profiles || {}) };
   } else if (name === 'get_instances') {
@@ -211,7 +213,11 @@ function sanitizeAssistantResult(name, result) {
     }));
   } else if (name === 'get_templates') {
     const entries = Array.isArray(data) ? data.map((item) => [item?.name, item]) : Object.entries(data && typeof data === 'object' ? data : {});
-    body = entries.map(([key, item]) => ({ name: text(key), display_name: text(item?.display_name), aliases: Array.isArray(item?.aliases) ? item.aliases.map(text).filter(Boolean) : [], image: field(item?.image), version: text(item?.version) }));
+    body = entries.map(([key, item]) => ({ name: text(key), display_name: text(item?.display_name) || text(templateNames({ image: field(item?.image) }).display_name), aliases: Array.isArray(item?.aliases) ? item.aliases.map(text).filter(Boolean) : [], image: field(item?.image), version: text(item?.version), ...(text(item?.config_profile || item?.profile) ? { profile: text(item.config_profile || item.profile) } : {}), ...([false, "false", "0", "off", "no", "disabled"].includes(item?.saashup_enabled) ? { enabled: false } : {}) }));
+  } else if (name === 'get_order_limit') {
+    body = typeof data?.reached === 'boolean' && Number.isSafeInteger(data?.used) && Number.isSafeInteger(data?.max) && Number.isSafeInteger(data?.remaining)
+      ? { reached: data.reached, used: data.used, max: data.max, remaining: data.remaining }
+      : {};
   } else if (name === 'get_version') {
     body = { version: text(data?.version) };
   } else if (name === 'get_session_user') {

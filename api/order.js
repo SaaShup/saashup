@@ -182,8 +182,11 @@ function createOrderHelpers({
     const binds = Array.isArray(template.binds) ? template.binds.filter((b) => b && (b.host_path || b.host || b.key) && (b.container_path || b.container || b.value)) : [];
     const volumeName = (instance, index) => `${String(instance || 'instance').split('.')[0]}-${index === 0 ? 'data' : `data-${index + 1}`}`;
     const health = plainObject(template.healthcheck);
+    const instance = String(body.instance || '').trim();
+    const domain = String(config.domain || '').trim().replace(/^\.+|\.+$/g, '');
+    const dnsName = body.dns_name || (instance && domain && !instance.includes('.') ? `${instance}.${domain}` : instance);
     return {
-      ...config, instance: body.instance, dns_name: body.dns_name, wait: body.wait,
+      ...config, instance: body.instance, dns_name: dnsName, wait: body.wait,
       order_request: 'true', order_template: entry.name, saashup_owner: email || '',
       image: template.image, version: template.version, network: template.network,
       traefik: template.traefik, log_driver: template.log_driver, log_driver_options: template.log_driver_options,

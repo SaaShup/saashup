@@ -1096,3 +1096,36 @@ test('enrollment requires a DNS domain only when Traefik is enabled', async () =
     expect(response.body.code).toBe('enrollment_domain_required');
   }
 });
+
+test('enrollment rejects invalid DNS names before creating an instance', async () => {
+  const createInstance = vi.fn();
+  const { routes } = createRoutes({ createInstance });
+  const res = mockResponse();
+  await routes['/create']({ body: { enroll_request: true, profile: 'prod', traefik: true, instance: 'https://[' } }, res);
+  expect(res.statusCode).toBe(400);
+  expect(res.body.code).toBe('enrollment_dns_invalid');
+  expect(createInstance).not.toHaveBeenCalled();
+});
+
+test('enrollment stops if permission is revoked while the request is being checked', async () => {
+  const canCreatePublicImage = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+  const createInstance = vi.fn();
+  const { routes } = createRoutes({ canCreatePublicImage, createInstance });
+  const res = mockResponse();
+  await routes['/create']({ body: { enroll_request: true, profile: 'prod', instance: 'demo' } }, res);
+  expect(res.statusCode).toBe(403);
+  expect(res.body.code).toBe('public_image_disabled');
+  expect(createInstance).not.toHaveBeenCalled();
+});
+
+test('enrollment rejects bind mounts inherited from profile configuration', async () => {
+  const createInstance = vi.fn();
+  const selectedProfileConfig = body => ({ ...body, profile: 'prod', domain: 'example.com', profiles: { prod: { saashup_visible: true, domain: 'example.com' } }, ...(body.enroll_request && { inheritedBind: true }) });
+  const bindPayloadsFromForm = body => body.inheritedBind ? [{ host_path: '/private', container_path: '/data' }] : [];
+  const { routes } = createRoutes({ selectedProfileConfig, bindPayloadsFromForm, createInstance });
+  const res = mockResponse();
+  await routes['/create']({ body: { enroll_request: true, profile: 'prod', instance: 'demo' } }, res);
+  expect(res.statusCode).toBe(400);
+  expect(res.body.code).toBe('bind_mount_not_allowed');
+  expect(createInstance).not.toHaveBeenCalled();
+});

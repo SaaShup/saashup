@@ -56,7 +56,7 @@
       <form id="instanceForm" action="/create" method="post" class="enroll-card hidden" novalidate>
         <div class="card-header">
           <h3>Enroll image</h3>
-          <p>Import a Docker Run command or Docker Compose service, then submit the creation request.</p>
+          <p>Enter an image with its version, Docker run options, or a Docker Compose service. The Docker run prefix is optional.</p>
         </div>
 
         <label id="enrollProfileField" class="field hidden" for="importProfileSelect">Profile<select id="importProfileSelect" aria-label="Profile"></select></label>
@@ -67,7 +67,7 @@
         </div>
 
         <div id="dockerRunPanel" data-import-panel="run" role="tabpanel" aria-labelledby="dockerRunTab">
-          <textarea id="dockerRunInput" class="modal-textarea" spellcheck="false" placeholder="docker run --name app --network mgmt -e APP_ENV=production -p 8080:3000 -v app-data:/app/data saashup/app:v1.0.0"></textarea>
+          <textarea id="dockerRunInput" class="modal-textarea" spellcheck="false" placeholder="--name app --network mgmt -e APP_ENV=production -p 8080:3000 -v app-data:/app/data saashup/app:v1.0.0"></textarea>
         </div>
 
         <div id="dockerComposePanel" class="hidden" data-import-panel="compose" role="tabpanel" aria-labelledby="dockerComposeTab">

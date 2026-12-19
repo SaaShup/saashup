@@ -80,11 +80,13 @@ function createEnroll(overrides = {}) {
 
 describe("api/enroll helpers", () => {
   test('updates matching template versions in the correct profile and workflow', async () => {
-    let state = { templates: { app: { image: 'registry/app', config_profile: 'one', version: 'v1' }, other: { image: 'registry/app', config_profile: 'two', version: 'v1' } } };
+    let state = { templates: { app: { image: 'registry/app', config_profile: 'one', version: 'v1' }, other: { image: 'registry/app', config_profile: 'two', version: 'v1' }, legacy: { image: 'registry/app', profile: 'one', version: 'v1' }, legacyOther: { image: 'registry/app', profile: 'two', version: 'v1' } } };
     const local = createEnroll({ writeState: fn => { state = fn(state); } });
     await local.updateEnrollmentImageVersion({}, 'one', 'registry/app', 'v2');
     expect(state.templates.app.version).toBe('v2');
     expect(state.templates.other.version).toBe('v1');
+    expect(state.templates.legacy.version).toBe('v2');
+    expect(state.templates.legacyOther.version).toBe('v1');
     const sync = vi.fn();
     const shared = createEnroll({ profileUsesPaaShupTemplates: () => true, templatesForRequest: async () => ({ app: { image: 'registry/app', version: 'v1' } }), syncTemplatesToPaaShupConfigContext: sync });
     await shared.updateEnrollmentImageVersion({}, 'one', 'registry/app', 'v2');
@@ -117,6 +119,18 @@ describe("api/enroll helpers", () => {
       expect.objectContaining({ instance: 'disabled', saashup_enabled: false }),
     ]));
   });
+  test('enrollment validates buyer-facing names in both form and JSON input', async () => {
+    const helpers = createEnroll();
+    for (const data of [{ display_name: 'x'.repeat(121) }, { aliases: ['valid', ''] }, { aliases: Array(21).fill('guide') }, { aliases: 'valid, ' + 'x'.repeat(121) }]) {
+      const res = mockResponse();
+      expect(await helpers.validateEnrollmentTemplate({}, res, 'prod', data)).toBe(false);
+      expect(res.statusCode).toBe(400);
+      expect(res.body.detail).toBe('Invalid buyer-facing name or aliases.');
+    }
+    const ok = mockResponse();
+    expect(await helpers.validateEnrollmentTemplate({}, ok, 'prod', { image: 'repo/guide:v1', display_name: 'Guide', aliases: 'city guide, audio guide' })).toBe(true);
+  });
+
   test("validateEnrollmentTemplate rejects missing version, latest, and duplicate entries", async () => {
     const helpers = createEnroll({
       readState: () => ({
@@ -809,6 +823,14 @@ describe("api/order helpers", () => {
 
     return createOrderHelpers({ ...defaultDependencies, ...overrides });
   }
+
+  test('order requests derive a DNS name from the selected profile when omitted', () => {
+    const helpers = createOrder();
+    const entry = { name: 'httpd', template: { image: 'httpd', version: '2.4' } };
+    expect(helpers.orderDataFromTemplate({ instance: 'toto' }, entry, { domain: 'example.com' }, '').dns_name).toBe('toto.example.com');
+    expect(helpers.orderDataFromTemplate({ instance: 'toto', dns_name: 'custom.example.com/path' }, entry, { domain: 'example.com' }, '').dns_name).toBe('custom.example.com/path');
+    expect(helpers.orderDataFromTemplate({ instance: 'full.example.com' }, entry, { domain: 'example.com' }, '').dns_name).toBe('full.example.com');
+  });
 
   test("validateOrderTemplate rejects disabled templates", async () => {
     const helpers = createOrder({
