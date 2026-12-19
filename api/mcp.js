@@ -253,8 +253,11 @@ function registerMcpRoutes(app, { oidcAuth, isAdminAllowed, adminAllowedEmails, 
     const admin = isAdminAllowed(req);
     if (!browser && !admin) return res.status(403).json({ detail: 'Administrator access is required for external MCP connections' });
     if (!browser) {
-      const error = await new Promise(resolve => mcpJsonParser(req, res, resolve));
-      if (error) return res.status(error.status || 400).json({ detail: error.type === 'entity.too.large' ? 'MCP request exceeds the upload limit.' : 'Invalid MCP request body.' });
+      try {
+        await new Promise((resolve, reject) => mcpJsonParser(req, res, error => error ? reject(error) : resolve()));
+      } catch (error) {
+        return res.status(error.status || 400).json({ detail: error.type === 'entity.too.large' ? 'MCP request exceeds the upload limit.' : 'Invalid MCP request body.' });
+      }
     }
     const address = req.socket.localAddress?.includes(':') && !req.socket.localAddress.includes('.') ? '[::1]' : '127.0.0.1';
     const port = req.socket.localPort;

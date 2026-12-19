@@ -279,6 +279,28 @@ test('administrator can upload a project ZIP', async ({ page }) => {
   await expect(progress).toBeHidden();
 });
 
+test('project upload waits for profiles to load every time the dialog opens', async ({ page }) => {
+  await mockAssistant(page);
+  await page.goto('/assistant');
+  let release;
+  await page.route('**/config', async route => {
+    await new Promise(resolve => { release = resolve; });
+    await route.fulfill({ json: { profiles: { primary: { saashup_visible: true } } } });
+  });
+  const dialog = page.getByRole('dialog', { name: 'Add a project' });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    release = undefined;
+    await page.getByRole('button', { name: 'Add project ZIP' }).click();
+    await expect(dialog.getByRole('button', { name: 'Upload and deploy' })).toBeDisabled();
+    await expect(dialog.locator('#projectInputStatus')).toHaveText('Loading profiles…');
+    await expect.poll(() => typeof release).toBe('function');
+    release();
+    await expect(dialog.locator('#projectProfile')).toHaveValue('primary');
+    await expect(dialog.getByRole('button', { name: 'Upload and deploy' })).toBeEnabled();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+  }
+});
+
 test('shows an HTTP error when the upload is rejected before SaaShup returns JSON', async ({ page }) => {
   await mockAssistant(page);
   await page.route('**/assistant/projects/upload?*', route => route.fulfill({ status: 413, contentType: 'text/html', body: '<html>Request too large</html>' }));

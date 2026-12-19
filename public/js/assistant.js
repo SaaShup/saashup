@@ -223,6 +223,9 @@ addProject.addEventListener('click', async () => {
   const select = document.getElementById('projectProfile');
   const field = document.getElementById('projectProfileField');
   const status = document.getElementById('projectInputStatus');
+  document.getElementById('uploadProject').disabled = true;
+  select.replaceChildren();
+  status.textContent = 'Loading profiles…';
   try {
     const response = await fetch('/config', { credentials: 'same-origin' });
     if (!response.ok) throw new Error('Unable to load profiles.');

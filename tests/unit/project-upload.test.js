@@ -136,6 +136,102 @@ describe('project ZIP upload', () => {
     save();
     return { id: uploaded.body.id, metadata, metadataPath, post, save };
   }
+  function catalogApp(templatesForRequest, profiles = { primary: { saashup_visible: true, domain: 'example.test' } }, selectedProfileConfig = ({ profile } = {}) => ({ profiles, ...profiles[profile] })) {
+    const catalog = express();
+    catalog.use(express.json());
+    catalog.use((req, _res, next) => { req.authUser = { email: 'admin@example.com' }; next(); });
+    registerProjectUploadRoutes(catalog, {
+      dataPath: dir, publicBaseUrl: 'https://app.example', publisherSecret: 'internal-secret',
+      publisherUrl: 'http://publisher.internal:18888', fetchImpl, guardedCreate, templatesForRequest,
+      selectedProfileConfig,
+      authorization: { requireProtectedAdmin: (_req, _res, next) => next() },
+    });
+    return (id, suffix) => request(catalog).post(`/assistant/projects/${id}${suffix}`).set('Origin', 'https://app.example').set('Sec-Fetch-Site', 'same-origin');
+  }
+  it('requires a profile before creating a repository when several profiles are available', async () => {
+    const { id } = await preparedProject();
+    const templates = vi.fn();
+    const post = catalogApp(templates, { first: { saashup_visible: true }, second: { saashup_visible: true } });
+    expect((await post(id, '/repository').send({}).expect(400)).body).toMatchObject({ code: 'enrollment_profile_required', profiles: ['first', 'second'] });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(templates).not.toHaveBeenCalled();
+  });
+  it('records a new deployment when the project is absent from the template catalog', async () => {
+    const { id, metadataPath } = await preparedProject();
+    const templates = vi.fn().mockResolvedValue({});
+    const post = catalogApp(templates);
+    const response = await post(id, '/repository').send({}).expect(200);
+    expect(response.body.deployment).toEqual({ mode: 'new', profile: 'primary' });
+    expect(JSON.parse(fs.readFileSync(metadataPath)).deployment).toEqual(response.body.deployment);
+    expect(templates).toHaveBeenCalledWith(expect.anything(), 'primary', { ownerOnly: false });
+  });
+  it('rejects a matching template that points to a different image', async () => {
+    const { id } = await preparedProject();
+    const post = catalogApp(vi.fn().mockResolvedValue({ 'my-project': { image: 'other/image' } }));
+    expect((await post(id, '/repository').send({}).expect(409)).body.error).toContain('different image');
+  });
+  it('uses the legacy webhook secret and refuses a template without a secret', async () => {
+    const { id } = await preparedProject();
+    const template = { image: '127.0.0.1:3003/integration-publisher/my-project', version: 'v1.0.0', dockerhub_webhook_secret: 'legacy' };
+    const post = catalogApp(vi.fn().mockResolvedValue({ 'my-project': template }));
+    await post(id, '/repository').send({}).expect(200);
+    expect(JSON.parse(fetchImpl.mock.calls[1][1].body).url).toContain('/my-project/legacy?');
+    delete template.dockerhub_webhook_secret;
+    await post(id, '/repository').send({}).expect(502);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+  it('reports a storage error before creating an upload directory', async () => {
+    const mkdir = vi.spyOn(fs.promises, 'mkdir').mockRejectedValueOnce(Object.assign(new Error('disk error'), { code: 'EIO' }));
+    try { expect((await upload().send(valid()).expect(500)).body.error).toBe('Unable to store project upload.'); }
+    finally { mkdir.mockRestore(); }
+  });
+  it('rejects commit responses without a commit hash after the archive has finished', async () => {
+    const { metadata, post } = await preparedProject();
+    fetchImpl.mockImplementationOnce(async (_url, options) => {
+      for await (const _chunk of options.body) { /* consume archive */ }
+      await new Promise(resolve => setTimeout(resolve, 50));
+      return { ok: true, json: async () => ({ name: metadata.name, changed: true }) };
+    });
+    expect((await post('/commit').expect(502)).body.error).toBe('Forgejo returned an invalid response.');
+  });
+  it('rejects releases without a version and records a successful release', async () => {
+    const { metadata, post, save } = await preparedProject();
+    metadata.build = { status: 'complete', commit: metadata.commit }; save();
+    await post('/release').expect(409);
+    const version = 'v1.0.0', image = `127.0.0.1:3003/integration-publisher/${metadata.name}:${version}`;
+    metadata.build = { status: 'complete', commit: metadata.commit, version, image }; save();
+    fetchImpl.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ name: metadata.name, commit: metadata.commit, version, image, releaseId: 7 }) });
+    await post('/release').expect(202);
+    await vi.waitFor(async () => expect((await post('/status')).body.release).toMatchObject({ status: 'complete', releaseId: 7 }));
+  });
+  it('reports an unexpected profile configuration failure during enrollment', async () => {
+    const { id, metadata, save } = await preparedProject();
+    const version = 'v1.0.0';
+    metadata.build = { status: 'complete', commit: metadata.commit, version, image: `127.0.0.1:3003/integration-publisher/${metadata.name}:${version}`, settings: { ports: [80], volumes: [] } };
+    metadata.release = { status: 'complete', commit: metadata.commit, version }; save();
+    const post = catalogApp(vi.fn(), undefined, () => { throw new Error('Profile configuration unavailable'); });
+    expect((await post(id, '/enroll').send({}).expect(500)).body.error).toBe('Profile configuration unavailable');
+    expect(guardedCreate).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['configured', { 'my-project': { version: 'v1.0.0', registry_webhook_secret: 'secret' } }, true],
+    ['failed when the template is missing', {}, false],
+    ['failed when the webhook request fails', { 'my-project': { version: 'v1.0.0', registry_webhook_secret: 'secret' } }, false],
+  ])('records webhook status after enrollment: %s', async (scenario, catalog, succeeds) => {
+    const { id, metadata, save } = await preparedProject();
+    const version = 'v1.0.0';
+    metadata.build = { status: 'complete', commit: metadata.commit, version, image: `127.0.0.1:3003/integration-publisher/${metadata.name}:${version}`, settings: { ports: [80], volumes: [] } };
+    metadata.release = { status: 'complete', commit: metadata.commit, version }; save();
+    const templates = vi.fn().mockResolvedValue(catalog);
+    if (scenario.includes('request fails')) fetchImpl.mockResolvedValueOnce({ ok: false });
+    const post = catalogApp(templates);
+    await post(id, '/enroll').send({}).expect(202);
+    await vi.waitFor(async () => expect((await post(id, '/status').send({})).body.enrollment).toMatchObject({ status: 'complete', webhook: succeeds ? 'configured' : 'failed' }));
+    expect(guardedCreate).toHaveBeenCalledOnce();
+    if (catalog['my-project']) {
+      expect(fetchImpl).toHaveBeenCalledWith('http://publisher.internal:18888/webhook', expect.objectContaining({ method: 'POST', body: JSON.stringify({ name: 'my-project', version, url: 'https://app.example/registry-webhook/primary/my-project/secret?delay=5s' }) }));
+    } else expect(fetchImpl).not.toHaveBeenCalled();
+  });
   it('stores validated text and binary files privately', async () => {
     const res = await upload().send(valid()).expect(201);
     const root = path.join(dir, 'project-uploads', res.body.id);

@@ -108,6 +108,10 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, webhoo
     if (metadata.owner !== owner) { res.status(404).json({ error: 'Project upload not found.' }); return null; }
     return { dir, metadata };
   }
+  async function withProject(req, res, handler) {
+    const project = await projectForRequest(req, res);
+    return project ? handler(project) : undefined;
+  }
   app.post('/assistant/projects/upload', authorization.requireProtectedAdmin, (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     if (!authorizeProjectRequest(req, res)) return;
@@ -148,7 +152,7 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, webhoo
     } catch (error) {
       const code = storageErrorCodes.has(error.code) ? error.code : 'none';
       uploadLogger.error(`[project-upload] Failed during ${stage}; status=${error.status || 500}; code=${code}.`);
-      if (dir) await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+      await (dir ? fsp.rm(dir, { recursive: true, force: true }).catch(() => {}) : Promise.resolve());
       return res.status(error.status || 500).json({ error: error.status ? error.message : 'Unable to store project upload.' });
     }
   });
@@ -222,117 +226,117 @@ function registerProjectUploadRoutes(app, { authorization, publicBaseUrl, webhoo
       await saveMetadata(dir, metadata);
       return res.json({ name: payload.name, commit: payload.commit, changed: payload.changed });
     } catch { return res.status(502).json({ error: 'Could not confirm the project commit. Please retry.' }); }
-    finally { if (archive && archive.exitCode === null) archive.kill(); }
+    finally { archive && archive.exitCode === null && archive.kill(); }
   });
   app.post('/assistant/projects/:id/status', authorization.requireProtectedAdmin, async (req, res) => {
     // Observe the lock on both sides of the metadata read. A completed result
     // is not actionable until the background operation has released its lock.
     const before = [activeBuilds.has(req.params.id), activeReleases.has(req.params.id), activeEnrollments.has(req.params.id)];
-    const project = await projectForRequest(req, res);
-    if (!project) return;
-    const { metadata } = project;
-    let build = metadata.build || null;
-    const building = before[0] || activeBuilds.has(req.params.id);
-    if (building && build && build.status !== 'running') build = { status: 'running', commit: build.commit };
-    else if (build?.status === 'running' && !building) build = { status: 'interrupted', error: 'Build status is unknown after a restart. Check the registry before retrying.' };
-    let release = metadata.release || null;
-    const releasing = before[1] || activeReleases.has(req.params.id);
-    if (releasing && release && release.status !== 'running') release = { status: 'running', commit: release.commit, version: release.version };
-    else if (release?.status === 'running' && !releasing) release = { status: 'interrupted', error: 'Release status is unknown after a restart. Retry to check Forgejo.' };
-    let enrollment = metadata.enrollment || null;
-    const enrolling = before[2] || activeEnrollments.has(req.params.id);
-    if (enrolling && enrollment && enrollment.status !== 'running') enrollment = { status: 'running', instance: enrollment.instance };
-    else if (enrollment?.status === 'running' && !enrolling) enrollment = { status: 'interrupted', error: 'Enrollment status is unknown after a restart. Check the enrollment page and instance list before trying again.' };
-    return res.json({ name: metadata.name, preparation: metadata.preparation, repositoryReady: Boolean(metadata.repository), deployment: metadata.deployment || null, commit: metadata.commit || null, build, release, enrollment });
+    return withProject(req, res, ({ metadata }) => {
+      let build = metadata.build || null;
+      const building = before[0] || activeBuilds.has(req.params.id);
+      if (building && build && build.status !== 'running') build = { status: 'running', commit: build.commit };
+      else if (build?.status === 'running' && !building) build = { status: 'interrupted', error: 'Build status is unknown after a restart. Check the registry before retrying.' };
+      let release = metadata.release || null;
+      const releasing = before[1] || activeReleases.has(req.params.id);
+      if (releasing && release && release.status !== 'running') release = { status: 'running', commit: release.commit, version: release.version };
+      else if (release?.status === 'running' && !releasing) release = { status: 'interrupted', error: 'Release status is unknown after a restart. Retry to check Forgejo.' };
+      let enrollment = metadata.enrollment || null;
+      const enrolling = before[2] || activeEnrollments.has(req.params.id);
+      if (enrolling && enrollment && enrollment.status !== 'running') enrollment = { status: 'running', instance: enrollment.instance };
+      else if (enrollment?.status === 'running' && !enrolling) enrollment = { status: 'interrupted', error: 'Enrollment status is unknown after a restart. Check the enrollment page and instance list before trying again.' };
+      return res.json({ name: metadata.name, preparation: metadata.preparation, repositoryReady: Boolean(metadata.repository), deployment: metadata.deployment || null, commit: metadata.commit || null, build, release, enrollment });
+    });
   });
   app.post('/assistant/projects/:id/enroll', authorization.requireProtectedAdmin, async (req, res) => {
     const { publisherSecret, publisherUrl, publisherImagePrefix } = getPublisher();
     let ownsEnrollment = false;
     try {
-      const project = await projectForRequest(req, res);
-      if (!project) return;
-      const { dir, metadata } = project;
-      if (metadata.deployment?.mode === 'update') return res.status(409).json({ error: 'The existing project is updated by its Forgejo webhook; do not create another instance.' });
-      if (activeEnrollments.has(req.params.id)) return res.status(409).json({ error: 'Enrollment is already in progress.' });
-      const build = metadata.build, release = metadata.release;
-      if (build?.status !== 'complete' || release?.status !== 'complete' || release.commit !== metadata.commit || release.version !== build.version || build.commit !== metadata.commit) return res.status(409).json({ error: 'Publish the image and release before enrollment.' });
-      if (metadata.enrollment?.status === 'complete' && metadata.enrollment.version === build.version) return res.json(metadata.enrollment);
-      if (metadata.enrollment) return res.status(409).json({ error: 'Check the enrollment page and instance list before retrying; enrollment may already have created resources.' });
-      if (!selectedProfileConfig || !guardedCreate) return res.status(503).json({ error: 'Project enrollment is unavailable.' });
-      const settings = build.settings;
-      if (!settings || !Array.isArray(settings.ports) || !Array.isArray(settings.volumes)) return res.status(422).json({ error: 'Image settings are unavailable. Enroll the image manually.' });
-      const ports = settings.ports;
-      const volumes = settings.volumes;
-      if (ports.length !== 1) return res.status(422).json({ error: 'The application port could not be determined. Enroll the image manually with its web port.' });
-      let resolved;
-      try { resolved = resolveEnrollmentProfile(selectedProfileConfig, req.body?.profile); }
-      catch (error) { return res.status(error.status || 500).json({ error: error.message, code: error.code, ...(error.profiles && { profiles: error.profiles }) }); }
-      const config = resolved.config;
-      const domain = String(config.domain || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
-      const instance = metadata.name.replace(/[._]+/g, '-');
-      if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(instance) || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]+$/i.test(domain)) return res.status(422).json({ error: 'A valid application name and configured domain are required for enrollment.' });
-      const image = `${publisherImagePrefix}/${metadata.name}`;
-      if (build.image !== `${image}:${build.version}`) return res.status(409).json({ error: 'The published image does not match the release.' });
-      const body = { enroll_request: true, profile: resolved.name, image, version: build.version, template_name: metadata.name, instance, dns_name: `${instance}.${domain}`, port_value: String(ports[0]), volume_source: volumes, volume_name: volumes.map((_volume, index) => `${instance}-data${index ? `-${index + 1}` : ''}`), max_instances: '1', traefik: true, wait: true };
-      activeEnrollments.add(req.params.id); ownsEnrollment = true;
-      metadata.enrollment = { status: 'running', version: build.version, instance, dnsName: body.dns_name };
-      await saveMetadata(dir, metadata);
-      res.status(202).json(metadata.enrollment);
-      void (async () => {
-        try {
-          const internalReq = Object.create(req);
-          internalReq.body = body;
-          let statusCode = 200, result;
-          const internalRes = { status(code) { statusCode = code; return this; }, json(value) { result = value; return this; } };
-          await guardedCreate(internalReq, internalRes);
-          if (statusCode !== 200 || result?.status !== 'finished') throw new Error(result?.detail || 'Enrollment or instance creation failed. Check the enrollment page and instance list.');
-          metadata.enrollment = { status: 'complete', version: build.version, instance, dnsName: body.dns_name };
-          if (templatesForRequest) {
-            try {
-              const templates = await templatesForRequest(req, resolved.name, { ownerOnly: false });
-              if (!templates[metadata.name]) throw new Error('Template not found.');
-              await configureProjectWebhook(req, metadata.name, resolved.name, templates[metadata.name]);
-              metadata.enrollment.webhook = 'configured';
-            } catch { metadata.enrollment.webhook = 'failed'; }
-          }
-        } catch (error) { metadata.enrollment = { status: 'failed', version: build.version, instance, dnsName: body.dns_name, error: String(error.message || 'Enrollment failed.').slice(0, 500) }; }
-        try { await saveMetadata(dir, metadata); } catch { /* Do not retry an uncertain create automatically. */ }
-        finally { activeEnrollments.delete(req.params.id); }
-      })();
+      return await withProject(req, res, async ({ dir, metadata }) => {
+        if (metadata.deployment?.mode === 'update') return res.status(409).json({ error: 'The existing project is updated by its Forgejo webhook; do not create another instance.' });
+        if (activeEnrollments.has(req.params.id)) return res.status(409).json({ error: 'Enrollment is already in progress.' });
+        const build = metadata.build, release = metadata.release;
+        if (build?.status !== 'complete' || release?.status !== 'complete' || release.commit !== metadata.commit || release.version !== build.version || build.commit !== metadata.commit) return res.status(409).json({ error: 'Publish the image and release before enrollment.' });
+        if (metadata.enrollment?.status === 'complete' && metadata.enrollment.version === build.version) return res.json(metadata.enrollment);
+        if (metadata.enrollment) return res.status(409).json({ error: 'Check the enrollment page and instance list before retrying; enrollment may already have created resources.' });
+        if (!selectedProfileConfig || !guardedCreate) return res.status(503).json({ error: 'Project enrollment is unavailable.' });
+        const settings = build.settings;
+        if (!settings || !Array.isArray(settings.ports) || !Array.isArray(settings.volumes)) return res.status(422).json({ error: 'Image settings are unavailable. Enroll the image manually.' });
+        const ports = settings.ports;
+        const volumes = settings.volumes;
+        if (ports.length !== 1) return res.status(422).json({ error: 'The application port could not be determined. Enroll the image manually with its web port.' });
+        let resolved;
+        try { resolved = resolveEnrollmentProfile(selectedProfileConfig, req.body?.profile); }
+        catch (error) { return res.status(error.status || 500).json({ error: error.message, code: error.code, ...(error.profiles && { profiles: error.profiles }) }); }
+        const config = resolved.config;
+        const domain = String(config.domain || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+        const instance = metadata.name.replace(/[._]+/g, '-');
+        if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(instance) || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]+$/i.test(domain)) return res.status(422).json({ error: 'A valid application name and configured domain are required for enrollment.' });
+        const image = `${publisherImagePrefix}/${metadata.name}`;
+        if (build.image !== `${image}:${build.version}`) return res.status(409).json({ error: 'The published image does not match the release.' });
+        const body = { enroll_request: true, profile: resolved.name, image, version: build.version, template_name: metadata.name, instance, dns_name: `${instance}.${domain}`, port_value: String(ports[0]), volume_source: volumes, volume_name: volumes.map((_volume, index) => `${instance}-data${index ? `-${index + 1}` : ''}`), max_instances: '1', traefik: true, wait: true };
+        activeEnrollments.add(req.params.id); ownsEnrollment = true;
+        metadata.enrollment = { status: 'running', version: build.version, instance, dnsName: body.dns_name };
+        await saveMetadata(dir, metadata);
+        res.status(202).json(metadata.enrollment);
+        void (async () => {
+          try {
+            const internalReq = Object.create(req);
+            internalReq.body = body;
+            let statusCode = 200, result;
+            const internalRes = { status(code) { statusCode = code; return this; }, json(value) { result = value; return this; } };
+            await guardedCreate(internalReq, internalRes);
+            if (statusCode !== 200 || result?.status !== 'finished') throw new Error(result?.detail || 'Enrollment or instance creation failed. Check the enrollment page and instance list.');
+            metadata.enrollment = { status: 'complete', version: build.version, instance, dnsName: body.dns_name };
+            if (templatesForRequest) {
+              try {
+                const templates = await templatesForRequest(req, resolved.name, { ownerOnly: false });
+                if (!templates[metadata.name]) throw new Error('Template not found.');
+                await configureProjectWebhook(req, metadata.name, resolved.name, templates[metadata.name]);
+                metadata.enrollment.webhook = 'configured';
+              } catch { metadata.enrollment.webhook = 'failed'; }
+            }
+          } catch (error) { metadata.enrollment = { status: 'failed', version: build.version, instance, dnsName: body.dns_name, error: String(error.message || 'Enrollment failed.').slice(0, 500) }; }
+          try { await saveMetadata(dir, metadata); } catch { /* Do not retry an uncertain create automatically. */ }
+          finally { activeEnrollments.delete(req.params.id); }
+        })();
+      });
     } catch { ownsEnrollment && activeEnrollments.delete(req.params.id); !res.headersSent && res.status(500).json({ error: 'Could not start enrollment.' }); }
   });
   app.post('/assistant/projects/:id/release', authorization.requireProtectedAdmin, async (req, res) => {
     const { publisherSecret, publisherUrl, publisherImagePrefix } = getPublisher();
     let ownsRelease = false;
     try {
-      const project = await projectForRequest(req, res);
-      if (!project) return;
-      if (activeReleases.has(req.params.id)) return res.status(409).json({ error: 'A release is already in progress.' });
-      const { dir, metadata } = project;
-      const build = metadata.build;
-      if (!publisherSecret) return res.status(503).json({ error: 'Publishing is waiting for PaaShup, Forgejo, or the publisher to become available.' });
-      if (build?.status !== 'complete' || build.commit !== metadata.commit || !/^v\d+\.\d+\.\d+$/.test(build.version || '') || build.image !== `${publisherImagePrefix}/${metadata.name}:${build.version}`) return res.status(409).json({ error: 'Build and publish the image before creating a release.' });
-      if (metadata.release?.status === 'complete' && metadata.release.commit === build.commit && metadata.release.version === build.version) return res.json(metadata.release);
-      activeReleases.add(req.params.id); ownsRelease = true;
-      metadata.release = { status: 'running', commit: build.commit, version: build.version };
-      await saveMetadata(dir, metadata);
-      res.status(202).json(metadata.release);
-      void (async () => {
-        try {
-          let response, payload;
-          for (let attempt = 0; attempt < 20; attempt++) {
-            response = await fetchImpl(`${publisherUrl}/release`, { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: metadata.name, commit: build.commit, version: build.version, image: build.image }), signal: AbortSignal.timeout(120000) });
-            payload = await response.json();
-            if (response.status !== 409 || payload.detail !== 'A project operation is already in progress.' || attempt === 19) break;
-            await new Promise(resolve => setTimeout(resolve, 500));
-          }
-          if (!response.ok) throw new Error(['The version tag points to a different commit.', 'The built image is unavailable in the registry.', 'Could not create the Forgejo release. Retry to check its status.', 'A project operation is already in progress.'].includes(payload.detail) ? payload.detail : 'Could not create the Forgejo release. Please retry.');
-          if (payload.name !== metadata.name || payload.commit !== build.commit || payload.version !== build.version || payload.image !== build.image || !Number.isInteger(payload.releaseId)) throw new Error('The publisher returned an invalid response.');
-          metadata.release = { status: 'complete', commit: build.commit, version: build.version, releaseId: payload.releaseId };
-        } catch (error) { metadata.release = { status: 'failed', commit: build.commit, version: build.version, error: error.message || 'Could not create the release.' }; }
-        try { await saveMetadata(dir, metadata); } catch { /* Retry can verify the release after a storage failure. */ }
-        finally { activeReleases.delete(req.params.id); }
-      })();
+      return await withProject(req, res, async ({ dir, metadata }) => {
+          if (activeReleases.has(req.params.id)) return res.status(409).json({ error: 'A release is already in progress.' });
+          const build = metadata.build;
+          if (!publisherSecret) return res.status(503).json({ error: 'Publishing is waiting for PaaShup, Forgejo, or the publisher to become available.' });
+          if (build?.status !== 'complete' || build.commit !== metadata.commit || !/^v\d+\.\d+\.\d+$/.test(build.version || '') || build.image !== `${publisherImagePrefix}/${metadata.name}:${build.version}`) return res.status(409).json({ error: 'Build and publish the image before creating a release.' });
+          if (metadata.release?.status === 'complete' && metadata.release.commit === build.commit && metadata.release.version === build.version) return res.json(metadata.release);
+          activeReleases.add(req.params.id); ownsRelease = true;
+          metadata.release = { status: 'running', commit: build.commit, version: build.version };
+          await saveMetadata(dir, metadata);
+          res.status(202).json(metadata.release);
+          void (async () => {
+            try {
+              let response, payload;
+              for (let attempt = 0; attempt < 20; attempt++) {
+                response = await fetchImpl(`${publisherUrl}/release`, { method: 'POST', headers: { authorization: `Bearer ${publisherSecret}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: metadata.name, commit: build.commit, version: build.version, image: build.image }), signal: AbortSignal.timeout(120000) });
+                payload = await response.json();
+                if (response.status !== 409 || payload.detail !== 'A project operation is already in progress.' || attempt === 19) break;
+                await new Promise(resolve => setTimeout(resolve, 500));
+              }
+              if (response.ok) {
+                if (payload.name !== metadata.name || payload.commit !== build.commit || payload.version !== build.version || payload.image !== build.image || !Number.isInteger(payload.releaseId)) throw new Error('The publisher returned an invalid response.');
+                metadata.release = { status: 'complete', commit: build.commit, version: build.version, releaseId: payload.releaseId };
+              } else {
+                throw new Error(['The version tag points to a different commit.', 'The built image is unavailable in the registry.', 'Could not create the Forgejo release. Retry to check its status.', 'A project operation is already in progress.'].includes(payload.detail) ? payload.detail : 'Could not create the Forgejo release. Please retry.');
+              }
+            } catch (error) { metadata.release = { status: 'failed', commit: build.commit, version: build.version, error: error.message || 'Could not create the release.' }; }
+            try { await saveMetadata(dir, metadata); } catch { /* Retry can verify the release after a storage failure. */ }
+            finally { activeReleases.delete(req.params.id); }
+          })();
+      });
     } catch { ownsRelease && activeReleases.delete(req.params.id); !res.headersSent && res.status(500).json({ error: 'Could not start the release.' }); }
   });
   app.post('/assistant/projects/:id/build', authorization.requireProtectedAdmin, async (req, res) => {

@@ -1,4 +1,4 @@
-const { test, expect } = require('@playwright/test');
+const { test, expect, request } = require('@playwright/test');
 
 // Select a real provider for the duration of a test and restore the admin settings.
 async function withAssistantProvider(page, provider, run) {
@@ -11,13 +11,12 @@ async function withAssistantProvider(page, provider, run) {
   const model = (anthropic ? process.env.INTEGRATION_ANTHROPIC_TEST_MODEL : process.env.INTEGRATION_OPENAI_TEST_MODEL)
     || (settings.ASSISTANT_AI_PROVIDER === provider && settings.ASSISTANT_AI_MODEL)
     || (anthropic ? 'claude-haiku-4-5' : 'gpt-4.1-mini');
-  const save = async (name, selectedModel) => page.evaluate(async ({ name, selectedModel }) => {
-    const result = await fetch('/admin/assistant-settings', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ASSISTANT_AI_PROVIDER: name, ASSISTANT_AI_MODEL: selectedModel }),
-    });
-    return result.status;
-  }, { name, selectedModel });
+  const origin = new URL(page.url()).origin;
+  const settingsRequest = await request.newContext({ baseURL: origin, storageState: await page.context().storageState(), extraHTTPHeaders: { Origin: origin, 'Sec-Fetch-Site': 'same-origin' } });
+  const save = async (name, selectedModel) => (await settingsRequest.post('/admin/assistant-settings', {
+    data: { ASSISTANT_AI_PROVIDER: name, ASSISTANT_AI_MODEL: selectedModel }, timeout: 10_000,
+  })).status();
+  let originalError;
   try {
     expect(await save(provider, model), `Select ${label}`).toBe(200);
     await page.goto('/assistant');
@@ -35,8 +34,16 @@ async function withAssistantProvider(page, provider, run) {
     }, { timeout: 60_000 }).not.toBe('');
     await expect(page.getByRole('status').filter({ hasText: 'Activity: Response received.' })).toBeVisible({ timeout: 60_000 });
     await run();
+  } catch (error) {
+    originalError = error;
+    throw error;
   } finally {
-    expect(await save(settings.ASSISTANT_AI_PROVIDER, settings.ASSISTANT_AI_MODEL), 'Restore assistant provider').toBe(200);
+    try {
+      expect(await save(settings.ASSISTANT_AI_PROVIDER, settings.ASSISTANT_AI_MODEL), 'Restore assistant provider').toBe(200);
+    } catch (error) {
+      if (!originalError) throw error;
+      test.info().annotations.push({ type: 'cleanup warning', description: `Could not restore assistant provider: ${error.message}` });
+    } finally { await settingsRequest.dispose(); }
   }
 }
 
