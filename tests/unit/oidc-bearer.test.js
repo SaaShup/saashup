@@ -33,6 +33,8 @@ describe('Keycloak bearer authentication', () => {
     const response = await request(localApp).get('/login?rd=%2Fadmin').set('Host', 'localhost:3000').expect(302);
     expect(response.headers.location).toBe('http://127.0.0.1:3000/login?rd=%2Fadmin');
     expect(response.headers['set-cookie']).toBeUndefined();
+    const withProvider = await request(localApp).get('/login?rd=%2Fenroll&provider=microsoft-entra').set('Host', 'localhost:3000').expect(302);
+    expect(withProvider.headers.location).toBe('http://127.0.0.1:3000/login?rd=%2Fenroll&provider=microsoft-entra');
   });
   it('accepts a verified access token and exposes its identity', async () => {
     const response = await request(app).get('/protected').set('Authorization', `Bearer ${await token()}`).expect(200);
