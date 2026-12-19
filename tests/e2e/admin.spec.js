@@ -116,6 +116,10 @@ test("config tab starts without a forced default profile", async ({ page }) => {
   await expect(page.locator("#owner_env_var")).toHaveValue("SAASHUP_OWNER");
   await expect(page.locator("#cloudflare_filter")).toBeChecked();
   await expect(page.locator("#parallel_upgrade")).not.toBeChecked();
+  await page.locator('[data-profile-help="enrollment_instance_limit"]').click();
+  await expect(page.locator("#profileHelpTitle")).toHaveText("Instance limit per enrollment");
+  await expect(page.locator("#profileHelpBody")).toHaveText("Shared by all users for each enrolled image. Leave blank for unlimited.");
+  await page.locator("#profileHelpOkBtn").click();
   await page.locator('[data-profile-help="parallel_upgrade"]').click();
   await expect(page.locator("#profileHelpTitle")).toHaveText("Parallel upgrade");
   await expect(page.locator("#profileHelpBody")).toContainText("different Docker hosts at the same time");
@@ -142,6 +146,24 @@ test("config tab starts without a forced default profile", async ({ page }) => {
   await expect(page.locator("#clearBtn")).toBeHidden();
   await expect(page.locator("#dockerRunBtn")).toBeHidden();
   await expect(page.locator("#saveTemplateBtn")).toBeHidden();
+});
+
+test('new profile resource presets default to 0.25 CPU and 256 MB', async ({ page }) => {
+  await openAdmin(page, {});
+  await page.locator('#config_name').fill('new-profile');
+  await expect(page.getByLabel('CPU limit per container')).toBeVisible();
+  await expect(page.locator('#cpu_limit')).toHaveValue('0.25');
+  await expect(page.locator('#memory_limit')).toHaveValue('268435456');
+  await expect(page.locator('#enrollment_instance_limit')).toHaveValue('5');
+  await expect(page.locator('#cpu_limit option')).toHaveCount(7);
+  await expect(page.locator('#memory_limit option')).toHaveCount(7);
+});
+
+test('existing profiles without resource limits display unlimited', async ({ page }) => {
+  await openAdmin(page, { profile: 'production', config_profile: 'production', profiles: JSON.stringify({ production: { netbox: 'https://netbox.example.com', token: 'secret', tag: 'prod' } }) });
+  await expect(page.locator('#cpu_limit')).toHaveValue('0');
+  await expect(page.locator('#memory_limit')).toHaveValue('0');
+  await expect(page.locator('#enrollment_instance_limit')).toHaveValue('');
 });
 
 test("environment menu shows read-only server environment variables", async ({ page }) => {

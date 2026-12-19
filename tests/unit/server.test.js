@@ -905,6 +905,8 @@ describe("server helpers", () => {
       image: 12,
       restart_policy: "unless-stopped",
     });
+    expect(containerCreatePayloadFromForm({ ...data, cpu_limit: 0.25, memory_limit: 268435456 }, 12)).toMatchObject({ cpu_limit: 0.25, memory_limit: 268435456 });
+    expect(containerConfigPayloadFromForm({ ...data, cpu_limit: 0.25, memory_limit: 268435456 }, 31)).toMatchObject({ cpu_limit: 0.25, memory_limit: 268435456 });
     expect(containerConfigPayloadFromForm(data, 31)).toEqual({
       id: 31,
       host: 42,

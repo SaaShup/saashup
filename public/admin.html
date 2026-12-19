@@ -254,6 +254,19 @@
                 <span class="field-label">Enrollment limit per user <span class="profile-help-btn" data-profile-help="enrollment_limit" role="button" tabindex="0" aria-label="Explain Enrollment limit">?</span></span>
                 <input type="number" id="enrollment_limit" name="enrollment_limit" min="0" max="100" value="1">
               </label>
+              <label class="field" data-field="enrollment_instance_limit">
+                <span class="field-label">Instance limit per enrollment <span class="profile-help-btn" data-profile-help="enrollment_instance_limit" role="button" tabindex="0" aria-label="Explain instance limit per enrollment">?</span></span>
+                <input type="number" id="enrollment_instance_limit" name="enrollment_instance_limit" min="0" step="1" placeholder="Unlimited">
+              </label>
+
+              <label class="field" data-field="cpu_limit">
+                <span class="field-label">CPU limit per container</span>
+                <select id="cpu_limit" name="cpu_limit"><option value="0">Unlimited</option><option value="0.25">0.25 CPU</option><option value="0.5">0.5 CPU</option><option value="1">1 CPU</option><option value="1.5">1.5 CPU</option><option value="2">2 CPUs</option><option value="4">4 CPUs</option></select>
+              </label>
+              <label class="field" data-field="memory_limit">
+                <span class="field-label">Memory limit per container</span>
+                <select id="memory_limit" name="memory_limit"><option value="0">Unlimited</option><option value="134217728">128 MB</option><option value="268435456">256 MB</option><option value="536870912">512 MB</option><option value="1073741824">1 GB</option><option value="2147483648">2 GB</option><option value="4294967296">4 GB</option></select>
+              </label>
 
               <label class="field" data-field="owner_env_var">
                 <span class="field-label">Owner env var <span class="profile-help-btn" data-profile-help="owner_env_var" role="button" tabindex="0" aria-label="Explain Owner env var">?</span></span>

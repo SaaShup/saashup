@@ -104,6 +104,21 @@ function createRoutes(overrides = {}) {
   };
 }
 
+test('new profile defaults resources while existing profiles stay unlimited', async () => {
+  const fixture = createRoutes();
+  fixture.setState({ config: { profiles: { old: { tag: 'old' } } } });
+  await fixture.routes['POST /webhook']({ method: 'POST', body: { profile: 'old', profiles: { old: { tag: 'old' } } } }, mockResponse());
+  expect(fixture.getState().config.profiles.old).toMatchObject({ cpu_limit: 0, memory_limit: 0 });
+  expect(fixture.getState().config.profiles.old.enrollment_instance_limit).toBeNull();
+  await fixture.routes['POST /webhook']({ method: 'POST', body: { profile: 'new', profiles: { old: { tag: 'old', cpu_limit: 0, memory_limit: 0 }, new: { tag: 'new' } } } }, mockResponse());
+  expect(fixture.getState().config.profiles.new).toMatchObject({ cpu_limit: 0.25, memory_limit: 268435456 });
+  expect(fixture.getState().config.profiles.new.enrollment_instance_limit).toBe(5);
+  const response = mockResponse();
+  await fixture.routes['POST /webhook']({ method: 'POST', body: { profile: 'new', profiles: { new: { cpu_limit: 0.3 } } } }, response);
+  expect(response.statusCode).toBe(400);
+  expect(fixture.getState().config.profiles.new.cpu_limit).toBe(0.25);
+});
+
 test('profile saves and imports wait for shared storage discovery to finish', async () => {
   const sharedStorage = { isInitializing: () => true, pendingError: () => null, readScope: () => null };
   const fixture = createRoutes({ sharedStorage });

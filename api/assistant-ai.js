@@ -140,6 +140,7 @@ function registerAssistantAiRoutes(app, { oidcAuth, publicBaseUrl, dataPath, env
         const limitEnvelope = JSON.parse(limitResult.result);
         const limit = JSON.parse(limitEnvelope.body);
         if (limitEnvelope.status !== 200 || typeof limit.reached !== 'boolean') return 'The instance limit could not be checked. Do not propose an order; ask the user to retry.';
+        if (limit.reached && limit.enrollment_reached) return `The shared instance limit for template ${matches[0].name} has been reached (${limit.enrollment_used} of ${limit.enrollment_max} across all users). Do not propose creation. Explain the limit and suggest asking an administrator for help.`;
         if (limit.reached) return `The instance limit for template ${matches[0].name} has been reached (${limit.used} of ${limit.max}). Do not propose creation. Explain the limit and suggest removing an existing instance or asking an administrator to increase it.`;
         return propose('post_create', { instance, order_request: true, order_template: matches[0].name, ...(selectedProfile && { profile: selectedProfile }) }, `Create instance ${instance} from template ${matches[0].name}${selectedProfile ? ` in profile ${selectedProfile}` : ''}. Template pricing may apply; review the catalog before confirming`);
       } catch { return 'The available templates could not be checked. Do not propose an order; ask the user to retry.'; }

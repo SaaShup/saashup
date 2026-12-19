@@ -227,6 +227,7 @@ The serial full-flow integration tests first verify Keycloak browser sign-in and
 1. Saves an integration config profile through the real admin config endpoint.
 2. Checks PaaShup/Paashup connectivity.
 3. Enrolls an image with `/create?wait=true`.
+   The integration profile sets 0.25 CPU and 256 MB; the test inspects the actual Docker configuration of newly enrolled and ordered containers through the agent. It also checks that a shared enrollment limit blocks orders across different buyers. Set `INTEGRATION_AGENT_INSPECT_URL` if the test runner cannot reach the local agent at `http://127.0.0.1:1881`.
 4. Verifies `/enroll/limit` returns the enrolled image.
 5. Creates an order instance from that enrolled image.
 6. Verifies `/order/limit` returns the created instance.

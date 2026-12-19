@@ -885,8 +885,8 @@ describe("api/order helpers", () => {
 
   test("order data uses the approved template and removes inherited mounts", () => {
     const helpers = createOrder();
-    const result = helpers.orderDataFromTemplate({ instance: 'demo', image: 'attacker/image', bind_host_path: ['/'] }, { name: 'Approved', template: { image: 'approved/image', version: 'v1', ports: [{ value: 8080 }], env: [{ key: 'SAFE', value: 'yes' }] } }, { netbox: 'https://trusted', volume_name: ['old'] }, 'owner@example.com');
-    expect(result).toMatchObject({ image: 'approved/image', version: 'v1', order_template: 'Approved', volume_name: [], bind_host_path: [], var_env_key: ['SAFE'], port_value: [8080] });
+    const result = helpers.orderDataFromTemplate({ instance: 'demo', image: 'attacker/image', bind_host_path: ['/'], cpu_limit: 4, memory_limit: 0 }, { name: 'Approved', template: { image: 'approved/image', version: 'v1', ports: [{ value: 8080 }], env: [{ key: 'SAFE', value: 'yes' }] } }, { netbox: 'https://trusted', volume_name: ['old'], cpu_limit: 0.25, memory_limit: 268435456 }, 'owner@example.com');
+    expect(result).toMatchObject({ image: 'approved/image', version: 'v1', order_template: 'Approved', volume_name: [], bind_host_path: [], var_env_key: ['SAFE'], port_value: [8080], cpu_limit: 0.25, memory_limit: 268435456 });
   });
 
   test('order data preserves approved mounts and substitutes generated volume names per instance', () => {

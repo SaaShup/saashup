@@ -8,6 +8,10 @@ Create, Upgrade, Operate, Delete, host refresh, instance refresh and image refre
 
 Each config also has an `Upgrade hosts in parallel` toggle (`parallel_upgrade`), off by default. When it is on, Upgrade and registry webhooks recreate containers on different Docker hosts at the same time, while containers on the same host are still recreated one at a time.
 
+Profiles also offer CPU and memory limits per container using the PaaShup presets. New profiles default to 0.25 CPU and 256 MB; profiles saved before these settings were introduced remain unlimited unless changed. SaaShup sends the selected limits to PaaShup when it creates a container, including the first container for an enrollment and later buyer orders. Changing a profile does not update existing containers.
+
+The instance limit per enrollment is shared across all users for that template, includes stopped instances and the first enrollment container, and is separate from the template's per-user limit. New profiles default to five; existing profiles remain unlimited until configured. Zero prevents new instances, and a blank value means unlimited. SaaShup refuses creation if it cannot verify the inventory. Replicas must share `DATAPATH` for creation locks. If a creation stops with an uncertain result, its lock remains under `enrollment-instance-locks`; investigate the PaaShup inventory and any in-flight operations before removing the corresponding lock directory. Its name is the SHA-256 hash of the JSON array of the lowercase profile and template names.
+
 Each config also has a `Max instances` value from 0 to 10, defaulting to 1. Orders are limited per signed-in user and config profile. The limit and usage counters are persisted in `app-state.json` under `DATAPATH` (`/data` in the Docker image). When a profile has SMTP config and `APP_OWNER_EMAIL` is set, ready emails are sent to the requester with the owner address copied.
 
 Enroll requests reject duplicate image names for the same user and config profile. To block specific images from `/enroll`, set `SAASHUP_ENROLL_BLOCKED_IMAGES` to a comma-separated list, for example `traefik,agent`.
